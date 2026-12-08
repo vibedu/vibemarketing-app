@@ -795,6 +795,134 @@ const effectiveWindow = (o) => {
   return { start, end: addDays(start, days - 1) };
 };
 
+/* =====================================================================
+   ERP 2.0 Phase 5 — Fleet: availability, compliance & maintenance
+   ---------------------------------------------------------------------
+   Three capabilities the blueprint asks for that the app did not have:
+
+   1. Date-aware AVAILABILITY. A vehicle on a confirmed campaign cannot be
+      double-booked onto another whose dates overlap. Bookings come from
+      synced orders (vehicleIds + effectiveWindow); nothing device-local.
+
+   2. COMPLIANCE that BLOCKS allocation. A vehicle whose mandatory papers
+      (FC / insurance / PUC / permit — admin pick which, via
+      settings.blockDocs) are expired or missing cannot be put on a
+      campaign until renewed. Hiding the chip is not the point; the
+      toggle itself refuses.
+
+   3. MAINTENANCE downtime. A workshop job can take the vehicle off road
+      for a date range, written to the synced vehicle record
+      (offRoadFrom / offRoadUntil) so every device's availability check
+      sees it — workshop jobs themselves are device-local and would not
+      sync.
+
+   All three read only synced records, so the gate holds across devices.
+   ===================================================================== */
+
+/* Which compliance docs block allocation when expired or missing.
+   Admin-configurable (settings.blockDocs = array of doc keys). Empty or
+   unset means every mandatory doc blocks — the safe default. */
+const blockDocKeys = (settings) => {
+  const cfg = settings && Array.isArray(settings.blockDocs) ? settings.blockDocs : null;
+  return cfg && cfg.length ? cfg : DOCS.map(d => d.k);
+};
+
+/* Compliance state of one vehicle, limited to the blocking docs:
+   { expired:[{doc,due,days}], missing:[doc], ok }. */
+const complianceState = (v, settings) => {
+  const keys = blockDocKeys(settings);
+  const expired = [], missing = [];
+  DOCS.forEach(doc => {
+    if (!keys.includes(doc.k)) return;
+    const due = v && v[doc.k];
+    if (!due) { missing.push(doc); return; }
+    const days = daysTo(due);
+    if (days !== null && days < 0) expired.push({ doc, due, days });
+  });
+  return { expired, missing, ok: expired.length === 0 && missing.length === 0 };
+};
+const complianceText = (comp) =>
+  comp.expired.map(e => e.doc.label + " expired")
+    .concat(comp.missing.map(d => d.label + " missing")).join(", ");
+
+/* Off-road (maintenance) window on a synced vehicle record. Either bound
+   may be open: no `until` means still in the workshop. */
+const offRoadWindow = (v) => {
+  if (!v || (!v.offRoadFrom && !v.offRoadUntil)) return null;
+  return { from: v.offRoadFrom || null, until: v.offRoadUntil || null };
+};
+const isOffRoadOn = (v, dayIso) => {
+  const w = offRoadWindow(v); if (!w) return false;
+  const d = String(dayIso).slice(0, 10);
+  if (w.from && d < String(w.from).slice(0, 10)) return false;
+  if (w.until && d > String(w.until).slice(0, 10)) return false;
+  return true;
+};
+
+/* Two inclusive [start,end] day windows overlap? */
+const windowsOverlap = (aStart, aEnd, bStart, bEnd) => {
+  const as = String(aStart).slice(0, 10), ae = String(aEnd).slice(0, 10);
+  const bs = String(bStart).slice(0, 10), be = String(bEnd).slice(0, 10);
+  return as <= be && bs <= ae;
+};
+const offRoadOverlaps = (v, start, end) => {
+  const w = offRoadWindow(v); if (!w) return false;
+  return windowsOverlap(w.from || "0000-01-01", w.until || "9999-12-31", start, end);
+};
+
+/* A vehicle is only truly "held" by a campaign that is confirmed and not
+   yet finished — a proforma does not reserve, a completed job releases. */
+const BOOKED_STAGES = ["Confirmed", "Advance paid", "Running"];
+
+/* Confirmed campaigns (other than the one being edited) that already hold
+   this vehicle on dates overlapping [start,end]. */
+const vehicleConflicts = (orders, vehicleId, start, end, excludeOrderId) =>
+  (orders || []).filter(o => {
+    if (o.id === excludeOrderId) return false;
+    if (!BOOKED_STAGES.includes(o.stage)) return false;
+    if (!(o.vehicleIds || []).includes(vehicleId)) return false;
+    const w = effectiveWindow(o);
+    return windowsOverlap(w.start, w.end, start, end);
+  });
+
+/* The headline check: can this vehicle go on a campaign running
+   [start,end]? Compliance first (hard, date-independent), then workshop
+   downtime, then double-booking.
+   Returns { free, reason:"compliance"|"offroad"|"booked"|null, detail, comp, conflict }. */
+const vehicleAvailability = (v, orders, start, end, settings, excludeOrderId) => {
+  const comp = complianceState(v, settings);
+  if (!comp.ok)
+    return { free: false, reason: "compliance", detail: complianceText(comp), comp };
+  if (offRoadOverlaps(v, start, end))
+    return { free: false, reason: "offroad", detail: "In the workshop for these dates", comp };
+  const conflict = vehicleConflicts(orders, v.id, start, end, excludeOrderId);
+  if (conflict.length)
+    return { free: false, reason: "booked", detail: "On " + conflict.map(c => c.no).join(", "), conflict, comp };
+  return { free: true, reason: null, comp };
+};
+
+/* Lifetime + this-month maintenance spend for one vehicle, from the
+   device-local jobs list. Display only. */
+const maintCost = (jobs, vehicleId) => {
+  const mine = (jobs || []).filter(j => j.vehicleId === vehicleId);
+  const mth = today().slice(0, 7);
+  return {
+    count: mine.length,
+    lifetime: mine.reduce((s, j) => s + (+j.cost || 0), 0),
+    month: mine.filter(j => String(j.date || "").slice(0, 7) === mth).reduce((s, j) => s + (+j.cost || 0), 0),
+    last: mine.map(j => j.date).filter(Boolean).sort().slice(-1)[0] || null,
+  };
+};
+
+/* Next service due for a vehicle: the latest job that recorded a
+   nextServiceDate, if any. Returns { date, days } or null. */
+const nextService = (jobs, vehicleId) => {
+  const dated = (jobs || []).filter(j => j.vehicleId === vehicleId && j.nextServiceDate);
+  if (!dated.length) return null;
+  const date = dated.map(j => j.nextServiceDate).sort().slice(-1)[0];
+  return { date, days: daysTo(date) };
+};
+
 /* photo capture: shrink + burn a GPS/time stamp into the image */
 const processShot = (file, lines) =>
   new Promise((resolve, reject) => {
@@ -3094,6 +3222,10 @@ function VehicleForm({ init, drivers, plates, canEdit = true, canDel = true, onS
         <F label="Pollution from"><input type="date" value={f.pucFrom || ""} onChange={u("pucFrom")} /></F>
         <F label="Tax valid"><input value={f.taxValid || ""} onChange={u("taxValid")} placeholder="Upto September" /></F>
       </div>
+      <div className="vz-2">
+        <F label="Off road from"><input type="date" value={f.offRoadFrom || ""} onChange={u("offRoadFrom")} /></F>
+        <F label="Back on road by"><input type="date" value={f.offRoadUntil || ""} onChange={u("offRoadUntil")} /></F>
+      </div>
       <F label="Board size"><input value={f.boardSize} onChange={u("boardSize")} /></F>
       {f.plate.trim() && plates.some(p => p.id !== f.id && p.plate.replace(/\s/g, "").toLowerCase() === f.plate.replace(/\s/g, "").toLowerCase()) && (
         <div className="vz-meta" style={{ color:"#B4262A", marginBottom:6 }}>Another vehicle already has this number.</div>
@@ -3714,21 +3846,45 @@ function PayLinkSheet({ order, vendor, math, paid, busy, status, onCreate, onClo
 }
 
 function JobForm({ vehicles, onSave, onClose }) {
-  const [f, set] = useState({ vehicleId: vehicles[0]?.id || "", type:"Painting", date: today(), cost:"", vendor:"", note:"", done:false });
+  const [f, set] = useState({ vehicleId: vehicles[0]?.id || "", type:"Painting", date: today(), cost:"", estimate:"", odo:"", vendor:"", note:"", downFrom:"", downUntil:"", nextServiceDate:"", nextServiceKm:"", done:false });
   const u = (k) => (e) => set({ ...f, [k]: e.target.value });
+  const est = +f.estimate || 0, act = +f.cost || 0;
+  const downBad = f.downFrom && f.downUntil && String(f.downUntil) < String(f.downFrom);
   return (
     <Sheet title="Log workshop job" onClose={onClose}>
       <F label="Vehicle"><select value={f.vehicleId} onChange={u("vehicleId")}>{vehicles.map(v => <option key={v.id} value={v.id}>{v.plate}</option>)}</select></F>
       <div className="vz-2">
-        <F label="Work type"><select value={f.type} onChange={u("type")}>{["Painting","Tinkering","FC renewal","Insurance renewal","Board / frame work","Service","Other"].map(k => <option key={k}>{k}</option>)}</select></F>
-        <F label="Cost ₹"><input type="number" value={f.cost} onChange={u("cost")} inputMode="numeric" /></F>
+        <F label="Work type"><select value={f.type} onChange={u("type")}>{["Painting","Tinkering","FC renewal","Insurance renewal","Board / frame work","Service","Accident repair","Other"].map(k => <option key={k}>{k}</option>)}</select></F>
+        <F label="Odometer (km)"><input type="number" value={f.odo} onChange={u("odo")} inputMode="numeric" placeholder="optional" /></F>
       </div>
+      <div className="vz-2">
+        <F label="Estimate ₹"><input type="number" value={f.estimate} onChange={u("estimate")} inputMode="numeric" placeholder="quoted" /></F>
+        <F label="Actual cost ₹"><input type="number" value={f.cost} onChange={u("cost")} inputMode="numeric" /></F>
+      </div>
+      {est > 0 && act > 0 && act !== est && (
+        <div className="vz-meta" style={{ marginTop:-4, marginBottom:6, color: act > est ? "#B4262A" : "#178951" }}>
+          {act > est ? "Over estimate by " + inr(act - est) : "Under estimate by " + inr(est - act)}
+        </div>
+      )}
       <div className="vz-2">
         <F label="Date"><input type="date" value={f.date} onChange={u("date")} /></F>
         <F label="Workshop"><input value={f.vendor} onChange={u("vendor")} /></F>
       </div>
+      <div className="vz-eyebrow" style={{ marginTop:4 }}>Off the road</div>
+      <div className="vz-meta" style={{ marginTop:-4, marginBottom:6 }}>Set these and the vehicle can&rsquo;t be booked onto a campaign for those dates. Leave blank if it stays available.</div>
+      <div className="vz-2">
+        <F label="Down from"><input type="date" value={f.downFrom} onChange={u("downFrom")} /></F>
+        <F label="Back by"><input type="date" value={f.downUntil} onChange={u("downUntil")} /></F>
+      </div>
+      <div className="vz-eyebrow" style={{ marginTop:4 }}>Next service</div>
+      <div className="vz-2">
+        <F label="Due date"><input type="date" value={f.nextServiceDate} onChange={u("nextServiceDate")} /></F>
+        <F label="Due at (km)"><input type="number" value={f.nextServiceKm} onChange={u("nextServiceKm")} inputMode="numeric" placeholder="optional" /></F>
+      </div>
       <F label="Note"><textarea rows={2} value={f.note} onChange={u("note")} /></F>
-      <button className="vz-btn" onClick={() => onSave({ ...f, id: uid(), cost: +f.cost || 0 })}>Save job</button>
+      {downBad && <div className="vz-meta" style={{ color:"#B4262A", marginBottom:6 }}>&ldquo;Back by&rdquo; is before &ldquo;Down from&rdquo;.</div>}
+      <button className="vz-btn" disabled={!f.vehicleId || downBad}
+        onClick={() => onSave({ ...f, id: uid(), cost: +f.cost || 0, estimate: +f.estimate || 0, odo: +f.odo || 0, nextServiceKm: +f.nextServiceKm || 0 })}>Save job</button>
     </Sheet>
   );
 }
@@ -9427,6 +9583,31 @@ function VibeCRM() {
     );
   };
 
+  /* Phase 5 — saving a workshop job. Jobs are device-local, so if a job
+     takes the vehicle off the road we also stamp the window onto the
+     synced vehicle record (offRoadFrom / offRoadUntil). That is what the
+     allocation gate reads, so downtime blocks bookings on every device.
+     A window entirely in the past clears any stale off-road state. */
+  const saveFleetJob = (job) => {
+    put("jobs", job);
+    if (job.downFrom || job.downUntil) {
+      const veh = db.vehicles.find(v => v.id === job.vehicleId);
+      if (veh) {
+        const current = isOffRoadOn(veh, today()) ||
+          (job.downFrom && String(job.downFrom).slice(0, 10) <= today() &&
+           (!job.downUntil || String(job.downUntil).slice(0, 10) >= today())) ||
+          (!!job.downFrom && !job.downUntil);
+        put("vehicles", {
+          ...veh,
+          offRoadFrom: job.downFrom || "",
+          offRoadUntil: job.downUntil || "",
+          status: current ? "Workshop" : (veh.status === "Workshop" ? "Idle" : veh.status),
+        });
+      }
+    }
+    setSheet(null);
+  };
+
   const OrderDetail = () => {
     const o = orderOf(openOrder);
     if (!o) return null;
@@ -9434,7 +9615,18 @@ function VibeCRM() {
     const idx = ORDER_STAGES.indexOf(o.stage);
     const assigned = o.vehicleIds || [];
     const proofs = db.proofs.filter(p => p.orderId === o.id);
-    const toggleVeh = (id) => put("orders", { ...o, vehicleIds: assigned.includes(id) ? assigned.filter(x => x !== id) : [...assigned, id] });
+    const vehWin = effectiveWindow(o);
+    const toggleVeh = (id) => {
+      if (assigned.includes(id)) { put("orders", { ...o, vehicleIds: assigned.filter(x => x !== id) }); return; }
+      const veh = db.vehicles.find(x => x.id === id);
+      const av = vehicleAvailability(veh, db.orders, vehWin.start, vehWin.end, db.settings, o.id);
+      if (!av.free) {
+        const plate = veh.plate.replace(/\s/g, "").slice(-4);
+        setToast(plate + " \u2014 " + (av.reason === "compliance" ? "papers expired/missing: " : av.reason === "booked" ? "already booked " : "") + av.detail);
+        return;
+      }
+      put("orders", { ...o, vehicleIds: [...assigned, id] });
+    };
     return (
       <Sheet title={o.title} onClose={() => setOpenOrder(null)}>
         <div className="vz-meta" style={{ marginTop:-8, marginBottom:12 }}>{o.no} · {v ? v.name : "—"} · raised {dmy(o.created || o.start)}</div>
@@ -9470,12 +9662,19 @@ function VibeCRM() {
 
         <div className="vz-eyebrow">Vehicles on this campaign <span style={{ textTransform:"none", letterSpacing:0 }}>{assigned.length}/{o.vehicles}</span></div>
         <div style={{ display:"flex", flexWrap:"wrap", gap:6, marginBottom:8 }}>
-          {db.vehicles.map(veh => (
-            <button key={veh.id} onClick={() => toggleVeh(veh.id)}
-              className={"vz-chip " + (assigned.includes(veh.id) ? "c-green" : "c-grey")}
-              style={{ fontFamily:"var(--mono)", fontSize:10.5 }}>{veh.plate.replace(/\s/g, "").slice(-4)}</button>
-          ))}
+          {db.vehicles.map(veh => {
+            const on = assigned.includes(veh.id);
+            const av = on ? { free:true } : vehicleAvailability(veh, db.orders, vehWin.start, vehWin.end, db.settings, o.id);
+            const cls = on ? "c-green" : av.free ? "c-grey" : av.reason === "compliance" ? "c-red" : "c-yellow";
+            const mark = on ? "" : av.free ? "" : av.reason === "compliance" ? " \u26a0" : av.reason === "offroad" ? " \ud83d\udd27" : " \u2022";
+            return (
+              <button key={veh.id} onClick={() => toggleVeh(veh.id)} title={av.free ? "" : av.detail}
+                className={"vz-chip " + cls}
+                style={{ fontFamily:"var(--mono)", fontSize:10.5 }}>{veh.plate.replace(/\s/g, "").slice(-4)}{mark}</button>
+            );
+          })}
         </div>
+        <div className="vz-meta" style={{ marginTop:-4, marginBottom:8 }}>Grey free · green on this campaign · red &amp; ⚠ papers expired (blocked) · yellow busy: • booked, 🔧 in the workshop, for {dmy(vehWin.start)}–{dmy(vehWin.end)}.</div>
 
         <div className="vz-eyebrow">Photo proof <span style={{ textTransform:"none", letterSpacing:0 }}>{proofs.length} shots</span></div>
         {proofs.length === 0 && <div className="vz-meta" style={{ marginBottom:6 }}>No photos submitted from the field yet.</div>}
@@ -9818,6 +10017,21 @@ function VibeCRM() {
                 </div>
               </div>
             </div>
+            {(() => {
+              const block = complianceState(v, db.settings);
+              const off = isOffRoadOn(v, today());
+              const mc = maintCost(db.jobs, v.id);
+              const ns = nextService(db.jobs, v.id);
+              if (block.ok && !off && !ns && mc.count === 0) return null;
+              return (
+                <div className="vz-inline" style={{ flexWrap:"wrap", gap:6, marginTop:8 }}>
+                  {!block.ok && <span className="vz-chip c-red">⚠ Can&rsquo;t allocate — {complianceText(block)}</span>}
+                  {off && <span className="vz-chip c-yellow">🔧 In workshop{v.offRoadUntil ? " to " + dmy(v.offRoadUntil) : ""}</span>}
+                  {ns && <span className="vz-chip" style={{ color: ns.days != null && ns.days <= 0 ? "#B4262A" : undefined }}>Service due {dmy(ns.date)}</span>}
+                  {mc.count > 0 && <span className="vz-meta">Upkeep {inr(mc.lifetime)} lifetime</span>}
+                </div>
+              );
+            })()}
           </button>
         );
       })}
@@ -10884,6 +11098,18 @@ function VibeCRM() {
         <F label="First warning (days)"><input type="number" value={db.settings.leadEarly} onChange={e => setSetting("leadEarly", +e.target.value)} inputMode="numeric" /></F>
         <F label="Final warning (days)"><input type="number" value={db.settings.leadFinal} onChange={e => setSetting("leadFinal", +e.target.value)} inputMode="numeric" /></F>
       </div>
+      <div className="vz-eyebrow" style={{ marginTop:4 }}>Papers that block allocation</div>
+      <div className="vz-meta" style={{ marginTop:-4, marginBottom:6 }}>A vehicle whose ticked papers are expired or missing can&rsquo;t be put on a campaign until they&rsquo;re renewed.</div>
+      <div className="vz-inline" style={{ flexWrap:"wrap", gap:12, marginBottom:8 }}>
+        {DOCS.map(doc => {
+          const on = blockDocKeys(db.settings).includes(doc.k);
+          const toggle = () => {
+            const cur = Array.isArray(db.settings.blockDocs) && db.settings.blockDocs.length ? db.settings.blockDocs : DOCS.map(x => x.k);
+            setSetting("blockDocs", on ? cur.filter(k => k !== doc.k) : Array.from(new Set([...cur, doc.k])));
+          };
+          return <label key={doc.k} className="vz-check" style={{ margin:0 }}><input type="checkbox" checked={on} onChange={toggle} />{doc.full}</label>;
+        })}
+      </div>
       <div className="vz-tog">
         <p>Notifications on this device<small>Shows an alert for overdue papers and payments while the app is open</small></p>
         <Toggle on={db.settings.browserAlerts} onChange={askNotify} />
@@ -11616,7 +11842,7 @@ function VibeCRM() {
             if (o && db.settings.autoReceipt) setTimeout(() => sendReceipt(o, x), 250);
           }} />
       )}
-      {sheet?.type === "job" && <JobForm vehicles={db.vehicles} onClose={() => setSheet(null)} onSave={(x) => { put("jobs", x); setSheet(null); }} />}
+      {sheet?.type === "job" && <JobForm vehicles={db.vehicles} onClose={() => setSheet(null)} onSave={saveFleetJob} />}
 
       {invAsk && (() => {
         const o = invAsk.order;
