@@ -7,6 +7,20 @@
    payments and vehicles — which previously existed on a single device. */
 require __DIR__ . '/db.php';
 require_admin();
+$role = role_of(current_admin());
+
+/* What each access level may read and change. Staff below Manager do not get
+   the whole book: a salesperson has no business receiving payroll or expenses,
+   and must not be able to push changes to them either. */
+const SALES_READ  = ['vendor', 'order', 'payment', 'followup', 'vehicle', 'kmlog'];
+const SALES_WRITE = ['vendor', 'order', 'followup'];
+function may_read($role, $kind)  { return $role !== 'Salesperson' || in_array($kind, SALES_READ, true); }
+function may_write($role, $kind) {
+  if ($role === 'Salesperson') return in_array($kind, SALES_WRITE, true);
+  if ($role === 'Finance')     return $kind !== 'vehicle';        // fleet is view-only for finance
+  return true;
+}
+function may_delete($role) { return $role !== 'Salesperson'; }
 
 const SYNC_KINDS = ['vendor', 'supplier', 'order', 'payment', 'vehicle', 'staff', 'advance', 'creditnote', 'expense', 'payrun', 'pettytopup', 'fuelcard', 'fueltxn', 'followup', 'tallymark', 'voucher', 'filing', 'bankclear', 'kmlog', 'staffout', 'wagerate', 'weeknote', 'dutyadj'];
 
@@ -45,6 +59,7 @@ if ($method === 'GET') {
       'data'      => json_decode($r['data'], true),
     ];
   }
+  $out = array_values(array_filter($out, function ($r) use ($role) { return may_read($role, $r['kind']); }));
   echo json_encode(['ok' => true, 'now' => str_replace(' ', 'T', $now) . 'Z', 'records' => $out]);
   exit;
 }
@@ -71,6 +86,7 @@ if ($method === 'POST') {
     $kind = (string) ($r['kind'] ?? '');
     $id   = (string) ($r['id'] ?? '');
     if ($id === '' || !in_array($kind, SYNC_KINDS, true)) { $skipped++; continue; }
+    if (!may_write($role, $kind) || (!empty($r['deleted']) && !may_delete($role))) { $skipped++; continue; }
 
     $ts = isset($r['updatedAt']) && $r['updatedAt'] !== ''
       ? gmdate('Y-m-d H:i:s', strtotime($r['updatedAt']))

@@ -12,7 +12,8 @@
 <link rel="manifest" href="manifest.json" />
 <script>if ("serviceWorker" in navigator) { window.addEventListener("load", function () { navigator.serviceWorker.register("sw.js").catch(function () {}); }); }</script>
 <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png" />
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2312192A'/%3E%3Ctext x='32' y='43' font-size='30' font-family='sans-serif' font-weight='bold' fill='%23FFC629' text-anchor='middle'%3EV%3C/text%3E%3C/svg%3E" />
+<link rel="icon" type="image/png" sizes="192x192" href="icon-192.png" />
+<link rel="icon" type="image/svg+xml" href="icon.svg" />
 <style>
   html,body { margin:0; padding:0; background:#F1F3F6; -webkit-text-size-adjust:100%; }
   #boot { font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; color:#12192A;
@@ -75,6 +76,12 @@ const { useState, useEffect, useMemo, useRef } = React;
 
 const KEY_DATA = "vibe-crm-v2";
 const KEY_PICS = "vibe-crm-pics-v2";
+/* The office login, kept in its own small entry. The main record can fail to
+   save when the device's storage is full; the login must not be lost with it,
+   or the app asks for the password on every open. */
+const KEY_SESSION = "vibe-session-v1";
+const sessionRead = () => { try { const s = JSON.parse(localStorage.getItem(KEY_SESSION) || "null"); return s && s.token ? s : null; } catch (e) { return null; } };
+const sessionWrite = (s) => { try { if (s && s.token) localStorage.setItem(KEY_SESSION, JSON.stringify(s)); else localStorage.removeItem(KEY_SESSION); } catch (e) {} };
 
 const CSS = `
 .vz * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -558,27 +565,44 @@ const DOCS = [
   { k:"permitDue", label:"Permit", full:"Permit", months:12 },
 ];
 const LEVEL_CHIP = { overdue:"c-red", final:"c-yellow", early:"c-blue" };
+/* Access levels.
+   Super Admin - the owner. Everything, including Admin logins and the
+                 restore / sample / erase controls that replace the whole company.
+   Admin       - runs the office. Everything except those controls, and can
+                 create and remove staff logins but not Admin or Super Admin ones.
+   Staff       - Manager, Finance, Salesperson; each sees what the job needs.
+   The first tab listed is where that role lands. The server applies the same
+   rules (api/db.php, api/sync.php, api/admin_users.php): hiding a button here
+   is a convenience, not the protection. */
 const ROLES = {
-  "Director":      { tabs:["home","vendors","orders","field","fleet","money"], money:true, settings:true, users:true,  fleetEdit:true,  del:true,  invoice:true,  campaign:true, renewals:true },
-  /* Finance opens on Money — the first tab listed is where she lands. What
-     she opens the app for is invoices, collections, payroll and GST.
-     Customers and Campaigns stay because a tax invoice cannot be raised
-     without them: the GSTIN and state decide the tax, and the invoice
-     itself is raised on the campaign. Fleet is on, view-only — she needs
-     to see which vehicle is out and who is driving it, for payroll and
-     for a customer call, without being able to add, edit or delete a
-     vehicle, driver or workshop job. fleetEdit is off and stays off.
-     Home and Field are also on (read-only, like Fleet) so she has the
-     same control-room overview and field-proof feed as everyone else. */
-  "Finance":       { tabs:["money","vendors","orders","fleet","home","field"],  money:true, settings:true, users:false, fleetEdit:false, del:true,  invoice:true,  campaign:true, renewals:false },
-  /* The manager runs sales as well as the field (Suresh, Oct 2026): he
-     raises proforma and tax invoices, records collections, and watches
-     client balances — so money and invoicing are on, full visibility,
-     same as Finance. Settings stay the admin's job, so settings is off. */
-  "Field manager": { tabs:["home","vendors","orders","field","fleet","money"], money:true,  settings:false, users:false, fleetEdit:true, del:true,  invoice:true,  campaign:true, renewals:true },
+  "Super Admin": { tabs:["home","vendors","orders","field","fleet","money"], money:true,  settings:true,  users:true,  danger:true,  fleetEdit:true,  del:true,  invoice:true,  campaign:true, renewals:true },
+  "Admin":       { tabs:["home","vendors","orders","field","fleet","money"], money:true,  settings:true,  users:true,  danger:false, fleetEdit:true,  del:true,  invoice:true,  campaign:true, renewals:true },
+  /* The manager runs sales as well as the field: he raises proforma and tax
+     invoices, records collections and watches client balances. Settings and
+     logins stay with the admins. */
+  "Manager":     { tabs:["home","vendors","orders","field","fleet","money"], money:true,  settings:false, users:false, danger:false, fleetEdit:true,  del:true,  invoice:true,  campaign:true, renewals:true },
+  /* Finance opens on Money. Customers and Campaigns stay because a tax invoice
+     cannot be raised without them. Fleet, Home and Field are view-only. */
+  "Finance":     { tabs:["money","vendors","orders","fleet","home","field"], money:true,  settings:true,  users:false, danger:false, fleetEdit:false, del:true,  invoice:true,  campaign:true, renewals:false },
+  /* Sales: customers, campaigns, quotations and proformas. No money pages, no
+     tax invoices, no deleting, no fleet changes. Fleet is view-only, to see
+     what is free. */
+  "Salesperson": { tabs:["orders","vendors","home","fleet"],                 money:false, settings:false, users:false, danger:false, fleetEdit:false, del:false, invoice:false, campaign:true, renewals:false },
 };
-// office roles a Director can assign to office users
-const ROLE_NAMES = ["Director", "Finance", "Field manager"];
+/* Names used before these levels existed. Accounts keep working unchanged. */
+const ROLE_ALIAS = { "Director":"Super Admin", "":"Super Admin", "Field manager":"Manager" };
+const roleKey = (r) => { const k = ROLE_ALIAS[r || ""] || r; return ROLES[k] ? k : "Salesperson"; };   // unknown role: least access
+const STAFF_ROLES = ["Manager", "Finance", "Salesperson"];
+// logins each level may create or remove
+const ROLE_NAMES = ["Super Admin", "Admin", ...STAFF_ROLES];
+const rolesManagedBy = (r) => roleKey(r) === "Super Admin" ? ROLE_NAMES : roleKey(r) === "Admin" ? STAFF_ROLES : [];
+const ROLE_HINT = {
+  "Super Admin": "everything, including Admin logins and erasing data",
+  "Admin":       "everything except Admin logins and erasing data",
+  "Manager":     "sales, invoices, money and fleet; no settings or logins",
+  "Finance":     "customers, campaigns, money and GST; fleet view-only",
+  "Salesperson": "customers, campaigns, quotations and proformas only",
+};
 
 /* ---- place of supply -------------------------------------------------------
    Tax on an invoice depends on where the customer is, not where we are: a
@@ -587,10 +611,13 @@ const ROLE_NAMES = ["Director", "Finance", "Field manager"];
    tax invoice is the customer's input-credit problem and our notice. */
 const STATES = [
   "33-Tamil Nadu", "32-Kerala", "29-Karnataka", "37-Andhra Pradesh", "36-Telangana",
-  "27-Maharashtra", "24-Gujarat", "07-Delhi", "29-Goa", "19-West Bengal", "09-Uttar Pradesh",
+  "27-Maharashtra", "24-Gujarat", "07-Delhi", "19-West Bengal", "09-Uttar Pradesh",
   "08-Rajasthan", "23-Madhya Pradesh", "10-Bihar", "21-Odisha", "03-Punjab", "06-Haryana",
   "02-Himachal Pradesh", "04-Chandigarh", "34-Puducherry", "30-Goa", "20-Jharkhand",
   "22-Chhattisgarh", "05-Uttarakhand", "18-Assam", "11-Sikkim",
+  "01-Jammu and Kashmir", "38-Ladakh", "12-Arunachal Pradesh", "13-Nagaland", "14-Manipur",
+  "15-Mizoram", "16-Tripura", "17-Meghalaya", "26-Dadra and Nagar Haveli and Daman and Diu",
+  "31-Lakshadweep", "35-Andaman and Nicobar Islands",
 ];
 const HOME_STATE = "33-Tamil Nadu";
 const stateOf = (v) => (v && v.state) || HOME_STATE;
@@ -891,7 +918,7 @@ const newDocPage = () => {
 const termsForOrder = (s, o) => {
   const pct = advanceRate(o);
   return String(s.invTerms || "").split("\n").map(t => t.trim()).filter(Boolean).map(line => {
-    if (!/^2[.)]/.test(line)) return line;
+    if (!/^2[.)]/.test(line)) return (o && o.igst) ? line.replace(/\(9% CGST \+ 9% SGST\)/, "(IGST)") : line;
     if (pct <= 0) return "2. No advance is required for this campaign. The full amount is due on or before the last day of the campaign.";
     return "2. An advance of " + pct + "% of the total is payable before the campaign begins; the balance is due on or before the last day of the campaign.";
   });
@@ -902,6 +929,19 @@ const termsForOrder = (s, o) => {
    invoice is not one of them: it is its own single-page document, drawn by
    taxInvoicePages() in the layout the accounts team already files. */
 const DOC_KIND_LABEL  = { proforma: "PROFORMA INVOICE", quotation: "QUOTATION" };
+const nextInvSeq = (db) => {
+  const fy = fyLabel(today()), st = db.settings || {};
+  const base = (st.invSeqFy && st.invSeqFy !== fy) ? 1 : (st.nextInvNo || 1);
+  let used = 0;
+  (db.orders || []).forEach(o => [o.invNo].concat((o.parts || []).map(p => p.invNo)).forEach(no => {
+    const s = String(no || "");
+    if (s.indexOf(fy + "/") !== 0) return;
+    const k = parseInt(s.slice(fy.length + 1), 10);
+    if (k > used) used = k;
+  }));
+  return Math.max(base, used + 1);
+};
+
 const DOC_KIND_PREFIX = { proforma: "Proforma# ", quotation: "Quotation# " };
 
 const docPages = async ({ kind, s, v, o, m }) => {
@@ -2192,7 +2232,11 @@ const seedInvoiceDefaults = (d) => {
   Object.keys(INVOICE_DEFAULTS).forEach(k => { if (s[k] === undefined || s[k] === "" || s[k] === null) s[k] = INVOICE_DEFAULTS[k]; });
   s._invSeeded = true;
   // Always keep the Terms & Conditions at the latest version (updates existing installs too).
-  if (s.invTermsVer !== INVOICE_DEFAULTS.invTermsVer) { s.invTerms = INVOICE_DEFAULTS.invTerms; s.invTermsVer = INVOICE_DEFAULTS.invTermsVer; }
+  // ...unless the office has edited them in Settings: their wording is theirs to keep.
+  if (s.invTermsVer !== INVOICE_DEFAULTS.invTermsVer) {
+    if (!s.invTermsCustom) s.invTerms = INVOICE_DEFAULTS.invTerms;
+    s.invTermsVer = INVOICE_DEFAULTS.invTermsVer;
+  }
   return { ...d, settings: s };
 };
 
@@ -3191,13 +3235,13 @@ function ChangePwSheet({ onSave, onClose }) {
   const [f, set] = useState({ cur:"", nw:"", nw2:"" });
   const [busy, setBusy] = useState(false);
   const u = (k) => (e) => set({ ...f, [k]: e.target.value });
-  const short = f.nw.length > 0 && f.nw.length < 6;
+  const short = f.nw.length > 0 && f.nw.length < 8;
   const mismatch = f.nw2.length > 0 && f.nw !== f.nw2;
-  const ready = f.cur && f.nw.length >= 6 && f.nw === f.nw2;
+  const ready = f.cur && f.nw.length >= 8 && f.nw === f.nw2;
   return (
     <Sheet title="Change admin password" onClose={onClose}>
       <F label="Current password"><input type="password" value={f.cur} onChange={u("cur")} autoComplete="current-password" /></F>
-      <F label="New password (at least 6 characters)"><input type="password" value={f.nw} onChange={u("nw")} autoComplete="new-password" /></F>
+      <F label="New password (at least 8 characters)"><input type="password" value={f.nw} onChange={u("nw")} autoComplete="new-password" /></F>
       <F label="Type the new password again"><input type="password" value={f.nw2} onChange={u("nw2")} autoComplete="new-password" /></F>
       {short && <div className="vz-meta" style={{ color:"#B4262A" }}>Use at least 6 characters.</div>}
       {mismatch && <div className="vz-meta" style={{ color:"#B4262A" }}>The two new passwords do not match.</div>}
@@ -3310,14 +3354,15 @@ function JobForm({ vehicles, onSave, onClose }) {
   );
 }
 
-/* Office logins, managed by a Director. The password is set here and never
+/* Office logins, managed by a Super Admin (any level) or an Admin (staff only). The password is set here and never
    comes back from the server, so it has to be handed over at the time — the
    sheet keeps it on screen until it is dismissed for exactly that reason. */
-function OfficeUsersSheet({ setToast, onClose }) {
+function OfficeUsersSheet({ setToast, onClose, myRole }) {
+  const canSet = rolesManagedBy(myRole);           // the levels this person may create or remove
   const [users, setUsers] = useState(null);        // null = still loading
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
-  const [f, set] = useState({ name:"", email:"", password:"", role:"Finance" });
+  const [f, set] = useState({ name:"", email:"", password:"", role:"Salesperson" });
   const [made, setMade] = useState(null);          // the account just created
 
   const load = async () => {
@@ -3333,7 +3378,7 @@ function OfficeUsersSheet({ setToast, onClose }) {
     setBusy(false);
     if (!res || res.error) { setToast(res && res.error ? res.error : "Could not create that login"); return; }
     setMade({ ...f });
-    set({ name:"", email:"", password:"", role:"Finance" });
+    set({ name:"", email:"", password:"", role:"Salesperson" });
     load();
   };
 
@@ -3379,10 +3424,12 @@ function OfficeUsersSheet({ setToast, onClose }) {
               <div className="vz-meta" style={{ wordBreak:"break-all" }}>{u.email}</div>
             </div>
             <div style={{ textAlign:"right" }}>
-              <Chip c={u.role === "Director" ? "c-blue" : "c-green"}>{u.role}</Chip>
+              <Chip c={roleKey(u.role) === "Super Admin" ? "c-red" : roleKey(u.role) === "Admin" ? "c-blue" : "c-green"}>{roleKey(u.role)}</Chip>
             </div>
           </div>
-          <button className="vz-btn warn" style={{ marginBottom:0 }} onClick={() => remove(u)}>Remove this login</button>
+          {canSet.includes(roleKey(u.role))
+            ? <button className="vz-btn warn" style={{ marginBottom:0 }} onClick={() => remove(u)}>Remove this login</button>
+            : <div className="vz-meta">Only a Super Admin can remove this login.</div>}
         </div>
       ))}
 
@@ -3396,9 +3443,7 @@ function OfficeUsersSheet({ setToast, onClose }) {
       </F>
       <F label="Role">
         <select value={f.role} onChange={e => set({ ...f, role: e.target.value })}>
-          <option value="Finance">Finance — customers, campaigns, money and GST</option>
-          <option value="Field manager">Manager — sales, invoices, money and fleet; no settings or logins</option>
-          <option value="Director">Director — everything, including these logins</option>
+          {[...canSet].reverse().map(r => <option key={r} value={r}>{r} — {ROLE_HINT[r]}</option>)}
         </select>
       </F>
       <button className="vz-btn" disabled={!ready || busy} onClick={create}>{busy ? "Creating…" : "Create login"}</button>
@@ -3635,7 +3680,7 @@ const dayBook = (db, month) => {
   (db.payruns || []).forEach(p => {
     if (!p.paidOn || !inMonth(p.paidOn)) return;
     out.push({ id: "pay_" + p.id, date: p.paidOn, type: "Payment", ref: "Week ending " + dmy(p.weekEnd),
-               party: LEDGERS.wages, narration: p.lines.length + " people",
+               party: LEDGERS.wages, narration: (p.lines || []).length + " people",
                amount: p.total, lines: [{ dr: LEDGERS.wages, amount: p.total }, { cr: modeLedger(p.mode), amount: p.total }] });
   });
 
@@ -7179,7 +7224,7 @@ function VibeCRM() {
      file the GST returns, see the commercial side only — no field work, no
      fleet, and they cannot add or remove office logins. */
   const me = (db.users || []).find(u => u.id === db.userId) || null;
-  const perm = ROLES[db.adminRole] || ROLES["Director"];
+  const perm = ROLES[roleKey(db.adminRole)];
   const mode = db.role || "";
   const setMode = (v) => setDb(d => ({ ...d, role: v }));
   const [gate, setGate] = useState({ step:"choose", userId:"", name:"", pin:"", pin2:"" });
@@ -7203,6 +7248,7 @@ function VibeCRM() {
   const [toast, setToast] = useState("");
   const [loaded, setLoaded] = useState(false);
   const [full, setFull] = useState(false);
+  const [saveFail, setSaveFail] = useState(false);   // the main record could not be written to this device
   const [locked, setLocked] = useState(false);   // admin session is locked until the PIN is re-entered
   const [lockPin, setLockPin] = useState("");
   const [adminCfg, setAdminCfg] = useState(null); // { configured, setup_enabled } from the server
@@ -7210,7 +7256,13 @@ function VibeCRM() {
 
   useEffect(() => {
     (async () => {
-      try { const r = await window.storage.get(KEY_DATA); const base = (r && r.value) ? JSON.parse(r.value) : blankData(); setDb(stampForSync(seedOccasionsIfEmpty(seedInvoiceDefaults(seedFleetIfEmpty(base)))));
+      try { const r = await window.storage.get(KEY_DATA); let base = (r && r.value) ? JSON.parse(r.value) : blankData();
+        // The main record lost the login (a save that failed) but the login itself is still good: carry on signed in.
+        const kept = sessionRead();
+        if (kept && !base.adminToken) base = { ...base, role: "manager", userId: "admin",
+          users: [{ id: "admin", name: kept.name || "Admin", role: kept.role || "Director", pin: "" }],
+          adminToken: kept.token, adminName: kept.name || "Admin", adminRole: kept.role || "Director" };
+        setDb(stampForSync(seedOccasionsIfEmpty(seedInvoiceDefaults(seedFleetIfEmpty(base)))));
         setAdminToken(base && base.adminToken ? base.adminToken : "");
         // If an admin was left signed in, lock the app on open so the PIN is required again.
         if (base && base.role === "manager" && base.userId && (base.users || []).some(u => u.id === base.userId && u.pin)) setLocked(true);
@@ -7236,7 +7288,9 @@ function VibeCRM() {
     document.addEventListener("visibilitychange", onVis);
     return () => { clearInterval(iv); window.removeEventListener("pointerdown", bump); window.removeEventListener("keydown", bump); document.removeEventListener("visibilitychange", onVis); };
   }, [mode, me]);
-  useEffect(() => { if (loaded) (async () => { try { await window.storage.set(KEY_DATA, JSON.stringify(db)); } catch (e) {} })(); }, [db, loaded]);
+  useEffect(() => { if (loaded) (async () => { try { await window.storage.set(KEY_DATA, JSON.stringify(db)); setSaveFail(false); } catch (e) { setSaveFail(true); } })(); }, [db, loaded]);
+  // Keep the login in its own entry, in step with the main record.
+  useEffect(() => { if (loaded) sessionWrite(db.adminToken ? { token: db.adminToken, name: db.adminName, role: db.adminRole } : null); }, [db.adminToken, db.adminName, db.adminRole, loaded]);
 
   // Keep the sender identity used by every outgoing message in step with Settings.
   useEffect(() => { if (loaded) setContact(db.settings || {}); }, [loaded, db.settings]);
@@ -7464,7 +7518,7 @@ function VibeCRM() {
           next = { ...next, payLinks: pay.filter(r => r.status === "created") };
         }
         if (Array.isArray(pr)) {
-          const have = new Set((d.proofs || []).map(p => p.id));
+          const have = new Set((d.proofs || []).map(p => p.id).concat(d.hiddenProofs || []));
           const add = pr.filter(r => !have.has(r.id)).map(r => ({
             id: r.id, at: srvISO(r.at), kind: r.kind, vehicleId: r.vehicle_id, driverName: r.driver_name,
             vehiclePlate: r.vehicle_plate || "", orderId: r.order_id || "", vendorName: r.vendor_name || "",
@@ -7870,7 +7924,7 @@ function VibeCRM() {
 
   const exportBackup = (withPhotos) => {
     const payload = { app:"vibe-marketing", version:2, exportedAt:new Date().toISOString(),
-      data: db, photos: withPhotos ? pics : {} };
+      data: { ...db, adminToken: "", adminName: "", adminRole: "" }, photos: withPhotos ? pics : {} };
     const text = JSON.stringify(payload);
     const stamp = today().replace(/-/g, "");
     try {
@@ -7893,7 +7947,9 @@ function VibeCRM() {
         const parsed = JSON.parse(String(reader.result));
         if (!parsed || parsed.app !== "vibe-marketing" || !parsed.data) throw new Error("bad file");
         if (!window.confirm("Replace everything on this phone with the backup from " + dmy(parsed.exportedAt) + "?")) return;
-        setDb({ ...blankData(), ...parsed.data });
+        setDb(d => ({ ...blankData(), ...parsed.data,
+          role: d.role, userId: d.userId,
+          adminToken: d.adminToken, adminName: d.adminName, adminRole: d.adminRole }));   // stay signed in
         if (parsed.photos) setPics(parsed.photos);
         setSheet(null);
         setToast("Backup restored");
@@ -8229,7 +8285,7 @@ function VibeCRM() {
           onClick={() => setSheet({ type:"paymentalerts" })}>
           <div className="vz-row">
             <div><div className="vz-title">💰 {stats.paymentAlerts.length} payment{stats.paymentAlerts.length === 1 ? "" : "s"} due soon</div>
-              <div className="vz-meta">Advance or midpoint balance — the next 2 days</div></div>
+              <div className="vz-meta">Advance or midpoint balance — the next {db.settings.paymentLead ?? 2} day{(db.settings.paymentLead ?? 2) === 1 ? "" : "s"}</div></div>
             <Chip c="c-yellow">Open</Chip>
           </div>
         </button>
@@ -8326,7 +8382,7 @@ function VibeCRM() {
             </div>
             <div style={{ textAlign:"right" }}>
               <Chip c={LEVEL_CHIP[a.level]}>{a.days < 0 ? Math.abs(a.days) + "d over" : a.days + "d left"}</Chip>
-              <div><button className="vz-chip c-green" style={{ marginTop:6 }} onClick={() => setSheet({ type:"renew", data:a })}>Renew</button></div>
+              {perm.renewals && <div><button className="vz-chip c-green" style={{ marginTop:6 }} onClick={() => setSheet({ type:"renew", data:a })}>Renew</button></div>}
             </div>
           </div>
         </div>
@@ -8353,7 +8409,7 @@ function VibeCRM() {
               <div><div className="vz-title">{j.type} · {v ? v.plate : "—"}</div><div className="vz-meta">{j.vendor || "Workshop TBD"} · {dmy(j.date)}{j.note ? " · " + j.note : ""}</div></div>
               <div style={{ textAlign:"right" }}>
                 <div className="vz-money">{inr(j.cost)}</div>
-                <button style={{ fontSize:11, color:"#2C6FD1", fontWeight:700, marginTop:5 }} onClick={() => put("jobs", { ...j, done: true })}>Mark done</button>
+                {perm.fleetEdit && <button style={{ fontSize:11, color:"#2C6FD1", fontWeight:700, marginTop:5 }} onClick={() => put("jobs", { ...j, done: true })}>Mark done</button>}
               </div>
             </div>
           </div>
@@ -8665,7 +8721,7 @@ function VibeCRM() {
        ("26-27/42"). It restarts at 1 each April; until then it carries on from
        the number in Settings, so set that to the next number in your Tally. */
     const invFy = fyLabel(today());
-    const invN = (db.settings.invSeqFy && db.settings.invSeqFy !== invFy) ? 1 : (db.settings.nextInvNo || 1);
+    const invN = nextInvSeq(db);   // never below a number an invoice already carries
     const invLabel = invFy + "/" + invN;
     const commitInvNo = () => { setSetting("nextInvNo", invN + 1); setSetting("invSeqFy", invFy); };
     // Re-read the customer at the moment of invoicing: their state and credit
@@ -8802,7 +8858,10 @@ function VibeCRM() {
         {p.lat && <a className="vz-btn alt" style={{ display:"block", textAlign:"center", textDecoration:"none" }} href={mapLink(p.lat, p.lng)} target="_blank" rel="noreferrer">Open location in Maps</a>}
         <button className="vz-btn pop" onClick={() => { setOpenProof(null); sendProof(p, "vendor"); }}>Share with customer</button>
         <button className="vz-btn alt" onClick={() => { setOpenProof(null); sendProof(p, "manager"); }}>Share with manager</button>
-        {perm.del && <button className="vz-btn warn" onClick={() => { drop("proofs", p.id); setOpenProof(null); }}>Delete</button>}
+        {perm.del && <button className="vz-btn warn" onClick={() => {
+          // remember it, or the 15-second pull would put it straight back
+          setDb(d => ({ ...d, hiddenProofs: [...(d.hiddenProofs || []).filter(x => x !== p.id), p.id].slice(-3000) }));
+          drop("proofs", p.id); setOpenProof(null); }}>Delete</button>}
       </Sheet>
     );
   };
@@ -9157,6 +9216,7 @@ function VibeCRM() {
   const Money = () => {
     const spend = db.jobs.reduce((s, j) => s + j.cost, 0);
     const mth = today().slice(0, 7);
+    const monthJobs = db.jobs.filter(j => String(j.date || "").slice(0, 7) === mth).reduce((s, j) => s + (+j.cost || 0), 0);
     const wages = effAttendance(db).filter(a => String(a.date).slice(0, 7) === mth)
       .reduce((s, a) => { const d = drvOf(a.driverId); return s + (d ? dayPay(db, d, a).pay : 0); }, 0);
     const rec = receivables(db, paidOn);
@@ -9288,7 +9348,7 @@ function VibeCRM() {
           <IconStat icon="order" label="Invoiced" value={inr(stats.billed)} sub="confirmed orders" />
           <IconStat icon="wallet" c="green" label="Received" value={inr(stats.collected)} sub={tdsYtd > 0 ? "plus " + inr(tdsYtd) + " TDS this FY" : "all modes"} />
           <IconStat icon="alert" c={rec.total > 0 ? "red" : "green"} label="Pending" value={inr(rec.total)} sub={rec.overdue > 0 ? inr(rec.overdue) + " past due" : "none past due"} />
-          <IconStat icon="trendDown" label="Monthly costs" value={inr(spend + wages + thisMonthSpend)} sub="wages, workshop & running" />
+          <IconStat icon="trendDown" label="Monthly costs" value={inr(monthJobs + wages + thisMonthSpend)} sub="wages, workshop & running" />
         </div>
 
         {stats.billed > 0 && (() => {
@@ -9747,7 +9807,7 @@ function VibeCRM() {
       <div className="vz-eyebrow">Invoice</div>
       <F label="Next tax invoice number"><input type="number" value={db.settings.nextInvNo || 1} onChange={e => setSetting("nextInvNo", +e.target.value)} inputMode="numeric" /></F>
       <div className="vz-meta" style={{ marginTop:-4, marginBottom:8 }}>
-        The next invoice prints as <b>{fyLabel(today())}/{(db.settings.invSeqFy && db.settings.invSeqFy !== fyLabel(today())) ? 1 : (db.settings.nextInvNo || 1)}</b> —
+        The next invoice prints as <b>{fyLabel(today())}/{nextInvSeq(db)}</b> —
         the financial year, then this number, the same way your Tally invoices are numbered. It restarts at 1 each April.
         Set it to the next number in your Tally so the two never clash.
       </div>
@@ -9755,7 +9815,7 @@ function VibeCRM() {
         <input type="number" value={db.settings.outRateDefault ?? ""} inputMode="numeric" min="0" placeholder="15"
           onChange={e => setSetting("outRateDefault", e.target.value === "" ? "" : Math.max(0, +e.target.value))} />
       </F>
-      <F label="Terms &amp; conditions (printed on invoices)"><textarea rows={7} value={db.settings.invTerms || ""} onChange={e => setSetting("invTerms", e.target.value)} /></F>
+      <F label="Terms &amp; conditions (printed on invoices)"><textarea rows={7} value={db.settings.invTerms || ""} onChange={e => { setSetting("invTerms", e.target.value); setSetting("invTermsCustom", true); }} /></F>
 
       <div className="vz-eyebrow">Invoices</div>
       <div className="vz-tog">
@@ -9791,12 +9851,8 @@ function VibeCRM() {
         <F label="Final warning (days)"><input type="number" value={db.settings.leadFinal} onChange={e => setSetting("leadFinal", +e.target.value)} inputMode="numeric" /></F>
       </div>
       <div className="vz-tog">
-        <p>Phone notifications<small>Alerts you even when the app is closed, if the phone allows it</small></p>
+        <p>Notifications on this device<small>Shows an alert for overdue papers and payments while the app is open</small></p>
         <Toggle on={db.settings.browserAlerts} onChange={askNotify} />
-      </div>
-      <div className="vz-tog">
-        <p>Weekly digest<small>Full list of what is due, ready to send to the manager</small></p>
-        <Toggle on={db.settings.weeklyDigest} onChange={v => setSetting("weeklyDigest", v)} />
       </div>
 
       <div className="vz-eyebrow">Manager contact</div>
@@ -9807,10 +9863,7 @@ function VibeCRM() {
 
       <div className="vz-eyebrow">Business details</div>
       <F label="Company name"><input value={db.settings.company || ""} onChange={e => setSetting("company", e.target.value)} /></F>
-      <div className="vz-2">
-        <F label="Your GSTIN"><input value={db.settings.gstin || ""} onChange={e => setSetting("gstin", e.target.value)} /></F>
-        <F label="Invoice prefix"><input value={db.settings.invPrefix || ""} onChange={e => setSetting("invPrefix", e.target.value)} /></F>
-      </div>
+      <F label="Your GSTIN"><input value={db.settings.gstin || ""} onChange={e => setSetting("gstin", e.target.value)} /></F>
 
       {perm.money && (
         <>
@@ -9866,9 +9919,9 @@ function VibeCRM() {
         </div>
         <div className="vz-kv" style={{ marginTop:8 }}>
           <span>Records mirrored</span>
-          <b>{(db.vendors || []).length + (db.orders || []).length + (db.payments || []).length + (db.vehicles || []).length}</b>
+          <b>{Object.keys(SYNC_KEYS).reduce((sum, k) => sum + (db[k] || []).length, 0)}</b>
         </div>
-        <div className="vz-meta">Customers, campaigns, payments and vehicles. Photos and settings stay on this phone.</div>
+        <div className="vz-meta">Customers, campaigns, payments, vehicles, expenses and payroll records. Settings, photos, workshop jobs and renewal history stay on this device.</div>
         <button className="vz-btn alt" style={{ marginTop:10 }} disabled={syncState.busy} onClick={() => runSync()}>
           {syncState.busy ? "Syncing…" : "Sync now"}
         </button>
@@ -9927,9 +9980,9 @@ function VibeCRM() {
           <div className="vz-eyebrow">Office logins</div>
           <div className="vz-card">
             <div className="vz-meta" style={{ marginTop:0 }}>
-              The finance team sit elsewhere and file the GST returns. Give them their own login
-              rather than sharing yours — they see customers, campaigns and money, but not the
-              field work, the fleet, or this list.
+              Give every person their own login rather than sharing yours. Levels: Super Admin and
+              Admin run the app; Manager, Finance and Salesperson are staff and see only what the
+              job needs. {perm.danger ? "As Super Admin you can create any level." : "As Admin you can create and remove staff logins."}
             </div>
             <button className="vz-btn alt" style={{ marginTop:10 }} onClick={() => setSheet({ type:"users" })}>Manage office logins</button>
           </div>
@@ -9939,8 +9992,9 @@ function VibeCRM() {
       <div className="vz-eyebrow">Backup</div>
       <div className="vz-card" style={{ background:"#FFF9E6", borderColor:"#F5DFA0" }}>
         <div className="vz-meta" style={{ marginTop:0, color:"#8A6100" }}>
-          Everything lives on this phone only. If the browser data is cleared or the phone is lost, it is gone.
-          Take a backup every week and keep it somewhere safe.
+          Records are synced to the server, but settings, photos, workshop jobs and renewal history live on
+          this device only — if the browser data is cleared or the device is lost, those are gone.
+          Take a backup every week and keep the file somewhere safe: it holds drivers' ID and bank details.
         </div>
       </div>
       <button className="vz-btn" onClick={() => exportBackup(true)}>Back up everything (with photos)</button>
@@ -9949,12 +10003,14 @@ function VibeCRM() {
       {/* Taking a backup is everyone's business; replacing the books with one is
           not. Restoring, seeding and erasing all overwrite the whole company —
           on the server as well — so they stay with whoever owns it. */}
-      {perm.users && <>
+      {perm.danger && <>
         <button className="vz-btn alt" onClick={() => importRef.current && importRef.current.click()}>Restore from a backup file</button>
         <input ref={importRef} className="vz-hidden" type="file" accept="application/json,.json" onChange={importBackup} />
 
         <div className="vz-eyebrow">Danger zone</div>
-        <button className="vz-btn alt" onClick={() => { setDb(d => ({ ...seedData(), users: d.users, userId: d.userId, role: d.role })); setPics({}); setSheet(null); setToast("Sample data loaded"); }}>Load sample data (overwrites everything)</button>
+        <button className="vz-btn alt" onClick={() => {
+          if (!window.confirm("Replace EVERYTHING on this device with made-up sample data? Your real customers, campaigns and payments here are overwritten, and the sample records can be sent to the server at the next sync. Only do this on a test device, after taking a backup.")) return;
+          setDb(d => ({ ...seedData(), users: d.users, userId: d.userId, role: d.role })); setPics({}); setSheet(null); setToast("Sample data loaded"); }}>Load sample data (overwrites everything)</button>
         <button className="vz-btn warn" onClick={() => {
           if (!window.confirm("Erase every customer, campaign, payment, driver and photo — on this phone AND on the server? Take a backup first.")) return;
           setDb(d => {
@@ -10043,6 +10099,11 @@ function VibeCRM() {
       {adminLocked && LockScreen()}
 
       <main className="vz-body" style={{ display: (mode && !adminGated) ? "block" : "none" }}>
+        {saveFail && !full && (
+          <div className="vz-banner" style={{ background:"#FDECEC", color:"#8A1C1F", padding:"8px 12px", fontSize:12.5, fontWeight:700 }}>
+            This device's storage for the app is full — recent changes may not be kept here. Take a backup, then remove old photos.
+          </div>
+        )}
         {full && (
           <div className="vz-card" style={{ background:"#FDE4E5", borderColor:"#F3B9BB" }}>
             <div className="vz-meta" style={{ marginTop:0, color:"#B4262A" }}>
@@ -10088,7 +10149,7 @@ function VibeCRM() {
 
       {sheet?.type === "settings" && Settings()}
       {sheet?.type === "gst" && <GstSheet db={db} vendorOf={vendorOf} onClose={() => setSheet(null)} />}
-      {sheet?.type === "users" && <OfficeUsersSheet setToast={setToast} onClose={() => setSheet(null)} />}
+      {sheet?.type === "users" && <OfficeUsersSheet setToast={setToast} onClose={() => setSheet(null)} myRole={db.adminRole} />}
       {sheet?.type === "attendance" && <AttendanceSheet db={db} vehOf={vehOf} drvOf={drvOf} perm={perm}
         onPunchIn={officePunchIn} onPunchOut={officePunchOut}
         onEditStaff={(s) => setSheet({ type:"staff", data:s })}
@@ -10446,7 +10507,7 @@ function VibeCRM() {
             const d0 = (db.drivers || []).find(x => x.id === id);
             const onDuty = (db.attendance || []).some(a => a.driverId === id && !a.outAt);
             if (onDuty) { setToast("This driver is on duty — end the shift first"); return; }
-            if (!window.confirm("Remove driver " + ((d0 || {}).name || "") + "? They will no longer be able to sign in.")) return;
+            if (!window.confirm("Remove driver " + ((d0 || {}).name || "") + "?")) return;
             drop("drivers", id);
             if (d0) apiPost("drivers.php", { id: d0.id, name: d0.name, phone: d0.phone, pin: d0.pin || "", active: 0 });
             setDb(d => ({ ...d, vehicles: d.vehicles.map(v => v.driverId === id ? { ...v, driverId: "" } : v) }));
