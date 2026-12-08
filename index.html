@@ -748,7 +748,10 @@ const orderMath = (o) => {
   // otherwise bill the running at zero.
   const outRate = +o.outRate || (outKm > 0 ? OUT_RATE_DEFAULT : 0);
   const outstation = Math.round(outRate * outKm);
-  const sub = base + extras + outstation;
+  // An agreed discount comes off the taxable amount (so GST is charged on the
+  // net), never below zero. Existing campaigns have no discount → unchanged.
+  const discount = Math.max(0, Math.min(base + extras + outstation, +o.discount || 0));
+  const sub = base + extras + outstation - discount;
   /* Out-of-state customers are charged the same 18%, but as one IGST line
      instead of the CGST/SGST pair. `igst` is stamped on the campaign from the
      customer's state when it is saved, so every screen that only has the
@@ -769,7 +772,7 @@ const orderMath = (o) => {
   const total = Math.round(gross);
   const roundOff = r2(total - gross);
   const pct = advanceRate(o);
-  return { base, extras, sub, gst, cgst, sgst, igst, inter, total, roundOff, days, outRate, outKm, outstation,
+  return { base, extras, discount, sub, gst, cgst, sgst, igst, inter, total, roundOff, days, outRate, outKm, outstation,
            advance: Math.round((total * pct) / 100) };
 };
 
@@ -2113,7 +2116,7 @@ const blankData = () => ({
   users: [], vendors: [], suppliers: [], vehicles: [], drivers: [], managers: [], staff: [], orders: [], payments: [], jobs: [],
   advances: [], creditNotes: [], expenses: [], payruns: [], pettyTopups: [], bankClears: [], kmLogs: [], staffOuts: [], wageRates: [], weekNotes: [], dutyAdj: [],
   fuelCards: [], fuelTxns: [], followups: [], tallyMarks: [], vouchers: [], filings: [],
-  leads: [], leadActs: [], crmCfg: [], audit: [],
+  leads: [], leadActs: [], crmCfg: [], audit: [], approvals: [],
   proofs: [], renewals: [], attendance: [], occasions: [], reminderLog: {}, snoozes: {}, session: "", role: "", userId: "", mgr: null,
   adminToken: "", adminName: "", adminRole: "", adminEmail: "", payLinks: [],
   tombstones: [], lastSync: "", lastPush: "",
@@ -2126,12 +2129,12 @@ const SYNC_KEYS = { vendors:"vendor", suppliers:"supplier", orders:"order", paym
                     advances:"advance", creditNotes:"creditnote", expenses:"expense", payruns:"payrun", pettyTopups:"pettytopup",
                     fuelCards:"fuelcard", fuelTxns:"fueltxn", followups:"followup", tallyMarks:"tallymark", vouchers:"voucher", filings:"filing",
                     bankClears:"bankclear", kmLogs:"kmlog", staffOuts:"staffout", wageRates:"wagerate", weekNotes:"weeknote", dutyAdj:"dutyadj",
-                    leads:"lead", leadActs:"leadact", crmCfg:"crmcfg", audit:"audit" };
+                    leads:"lead", leadActs:"leadact", crmCfg:"crmcfg", audit:"audit", approvals:"approval" };
 const SYNC_KEY_OF = { vendor:"vendors", supplier:"suppliers", order:"orders", payment:"payments", vehicle:"vehicles", staff:"staff",
                       advance:"advances", creditnote:"creditNotes", expense:"expenses", payrun:"payruns", pettytopup:"pettyTopups",
                       fuelcard:"fuelCards", fueltxn:"fuelTxns", followup:"followups", tallymark:"tallyMarks", voucher:"vouchers", filing:"filings",
                       bankclear:"bankClears", kmlog:"kmLogs", staffout:"staffOuts", wagerate:"wageRates", weeknote:"weekNotes", dutyadj:"dutyAdj",
-                      lead:"leads", leadact:"leadActs", crmcfg:"crmCfg", audit:"audit" };
+                      lead:"leads", leadact:"leadActs", crmcfg:"crmCfg", audit:"audit", approval:"approvals" };
 
 /* Festival / occasion campaigns to remind customers about ahead of time.
    Dates are approximate — the admin can edit or add more. Reminders fire at each offset. */
@@ -2379,6 +2382,172 @@ const PlatePicker = ({ value, vehicles, placeholder, title, onChange }) => {
   );
 };
 const Chip = ({ c, children }) => <span className={"vz-chip " + c}>{children}</span>;
+/* =====================================================================
+   SALES — rate cards, minimum rental, discount approval, quotation
+   versioning (ERP 2.0 phase 3). Built on top of the existing campaign
+   (order) and document system; nothing in the invoice engine changes
+   except that an itemised, approved discount is now subtracted from the
+   taxable subtotal (orderMath), exactly as the blueprint defines it.
+
+   Approvals are a synced record of their own ("approval"): a salesperson
+   may raise a pending request but never decide it; a manager decides
+   within their configured limit, an admin beyond it (enforced in
+   api/sync.php, not only here).
+   ===================================================================== */
+const PRICING_DEFAULTS = {
+  minRental: 2000,                 // ₹ per vehicle per day; below this needs an approved exception
+  rateLocal: 2000,                 // standing daily rate, local campaigns
+  rateOutstation: 2000,            // standing daily rate, outstation campaigns
+  fabOptions: "2000, 2200, 2300, 2400",   // fabrication-per-vehicle quick picks (blueprint rate card)
+  discountLimitMgr: 10,            // a Manager may grant/approve a discount up to this % of the pre-tax subtotal
+};
+const pricingCfg = (settings) => {
+  const s = settings || {};
+  const n = (k) => (s[k] === undefined || s[k] === "" || s[k] === null ? PRICING_DEFAULTS[k] : +s[k] || 0);
+  return { minRental: n("minRental"), rateLocal: n("rateLocal"), rateOutstation: n("rateOutstation"),
+    discountLimitMgr: n("discountLimitMgr"),
+    fabOptions: String(s.fabOptions ?? PRICING_DEFAULTS.fabOptions).split(/[,\s]+/).map(x => +x).filter(x => x > 0) };
+};
+/* The pre-tax subtotal a discount is measured against (rental + fabrication +
+   flex + outstation, before the discount itself). Mirrors orderMath. */
+const preDiscountSub = (o) => { const m = orderMath({ ...o, discount: 0 }); return m.base + m.extras + m.outstation; };
+const discountPct = (o) => { const s = preDiscountSub(o); return s > 0 ? ((+o.discount || 0) / s) * 100 : 0; };
+
+/* What, if anything, about a campaign's pricing needs sign-off:
+   - belowmin: any vehicle-day rate under the configured minimum
+   - discount: a discount over the Manager's percentage limit
+   Returns the list of exceptions with the reason captured on the campaign. */
+const pricingExceptions = (o, cfg) => {
+  const out = [];
+  if ((+o.rate || 0) > 0 && (+o.rate || 0) < cfg.minRental)
+    out.push({ type: "belowmin", detail: inr(+o.rate) + "/van/day — under the " + inr(cfg.minRental) + " minimum", reason: o.belowMinReason || "" });
+  const dp = discountPct(o);
+  if ((+o.discount || 0) > 0 && dp > cfg.discountLimitMgr + 0.001)
+    out.push({ type: "discount", detail: inr(+o.discount) + " (" + dp.toFixed(1) + "% — over the " + cfg.discountLimitMgr + "% manager limit)", reason: o.discountReason || "" });
+  return out;
+};
+/* The role that must sign a given exception off. A discount within the manager
+   limit, or a below-minimum price, is a manager call; a discount beyond the
+   manager limit must go to an admin. */
+const approverNeeded = (ex, cfg, o) => (ex.type === "discount" && discountPct(o) > cfg.discountLimitMgr ? "admin" : "manager");
+
+const APPR_STATUS_CHIP = { pending: "c-yellow", approved: "c-green", rejected: "c-red" };
+/* The current decision on a campaign's pricing, from the approval records.
+   Pending until someone decides; a later edit that changes the figures makes
+   the old decision stale (its snapshot no longer matches), so it is re-checked. */
+const pricingState = (o, approvals, cfg) => {
+  const ex = pricingExceptions(o, cfg);
+  if (!ex.length) return { needed: false, status: "ok", ex };
+  const sig = ex.map(e => e.type + ":" + (e.type === "discount" ? (+o.discount || 0) : (+o.rate || 0))).join("|");
+  const mine = (approvals || []).filter(a => a.orderId === o.id && a.sig === sig).sort((a, b) => String(b.decidedAt || b.requestedAt).localeCompare(String(a.decidedAt || a.requestedAt)));
+  const decided = mine.find(a => a.status === "approved" || a.status === "rejected");
+  if (decided) return { needed: true, status: decided.status, ex, by: decided.decidedBy, at: decided.decidedAt, note: decided.decisionNote, sig };
+  if (mine.some(a => a.status === "pending")) return { needed: true, status: "pending", ex, sig };
+  return { needed: true, status: "unrequested", ex, sig };
+};
+
+function RateCardSheet({ settings, onSet, onClose }) {
+  const c = pricingCfg(settings);
+  const [f, setF] = useState({
+    minRental: c.minRental, rateLocal: c.rateLocal, rateOutstation: c.rateOutstation,
+    outRateDefault: settings.outRateDefault ?? 15, discountLimitMgr: c.discountLimitMgr,
+    fabOptions: settings.fabOptions ?? PRICING_DEFAULTS.fabOptions,
+  });
+  const u = (k) => (e) => setF({ ...f, [k]: e.target.value });
+  return (
+    <Sheet title="Pricing & rate cards" onClose={onClose}>
+      <div className="vz-meta" style={{ marginTop:0 }}>These set the standing rates a new campaign starts from and the limits that decide when a price needs sign-off. They never change a campaign already saved.</div>
+      <div className="vz-eyebrow">Daily rental rate — ₹ per vehicle per day</div>
+      <div className="vz-2">
+        <F label="Local campaigns"><input type="number" inputMode="numeric" value={f.rateLocal} onChange={u("rateLocal")} /></F>
+        <F label="Outstation campaigns"><input type="number" inputMode="numeric" value={f.rateOutstation} onChange={u("rateOutstation")} /></F>
+      </div>
+      <F label="Minimum rate without approval — ₹ / van / day"><input type="number" inputMode="numeric" value={f.minRental} onChange={u("minRental")} /></F>
+      <div className="vz-meta" style={{ marginTop:-6 }}>A campaign priced below this can still be created, but it waits for a manager's approval, with a reason, before it is treated as agreed.</div>
+
+      <div className="vz-eyebrow">Outstation running</div>
+      <F label="Extra-kilometre charge — ₹ per km"><input type="number" inputMode="numeric" value={f.outRateDefault} onChange={u("outRateDefault")} /></F>
+
+      <div className="vz-eyebrow">Fabrication — per-vehicle rate card</div>
+      <F label="Quick-pick amounts (₹), comma separated"><input value={f.fabOptions} onChange={u("fabOptions")} placeholder="2000, 2200, 2300, 2400" /></F>
+      <div className="vz-meta" style={{ marginTop:-6 }}>Offered as one-tap buttons when pricing fabrication. Each vehicle can still be given its own amount.</div>
+
+      <div className="vz-eyebrow">Discount approval</div>
+      <F label="A manager may grant a discount up to (% of the pre-tax amount)"><input type="number" inputMode="numeric" value={f.discountLimitMgr} onChange={u("discountLimitMgr")} /></F>
+      <div className="vz-meta" style={{ marginTop:-6 }}>Up to this share, a manager can approve. Beyond it, only an admin can.</div>
+
+      <button className="vz-btn" onClick={() => {
+        onSet({ minRental: +f.minRental || 0, rateLocal: +f.rateLocal || 0, rateOutstation: +f.rateOutstation || 0,
+          outRateDefault: +f.outRateDefault || 0, discountLimitMgr: +f.discountLimitMgr || 0,
+          fabOptions: String(f.fabOptions).split(/[,\s]+/).map(x => +x).filter(x => x > 0).join(", ") });
+        onClose();
+      }}>Save rate card</button>
+    </Sheet>
+  );
+}
+
+function ApprovalsSheet({ orders, approvals, cfg, vendorOf, myRole, onDecide, onClose }) {
+  const canDecide = (ex, o) => { const need = approverNeeded(ex, cfg, o);
+    return myRole === "Super Admin" || myRole === "Admin" || (myRole === "Manager" && need === "manager"); };
+  const pending = (orders || []).map(o => ({ o, st: pricingState(o, approvals, cfg) }))
+    .filter(x => x.st.needed && (x.st.status === "pending" || x.st.status === "unrequested"));
+  const decided = (approvals || []).filter(a => a.status === "approved" || a.status === "rejected")
+    .sort((a, b) => String(b.decidedAt).localeCompare(String(a.decidedAt))).slice(0, 20);
+  return (
+    <Sheet title="Pricing approvals" onClose={onClose}>
+      <div className="vz-eyebrow" style={{ marginTop:0 }}>Waiting for a decision · {pending.length}</div>
+      {pending.length === 0 && <div className="vz-card"><div className="vz-meta" style={{ marginTop:0 }}>Nothing is waiting. Below-minimum prices and large discounts show up here.</div></div>}
+      {pending.map(({ o, st }) => { const v = vendorOf(o.vendorId); return (
+        <div className="vz-card" key={o.id}>
+          <div className="vz-row">
+            <div><div className="vz-title">{o.title}</div><div className="vz-meta" style={{ marginTop:0 }}>{v ? v.name : "—"} · {o.vehicles} van(s) · {inr(orderMath(o).total)}</div></div>
+            <Chip c="c-yellow">pending</Chip>
+          </div>
+          {st.ex.map((e, i) => (
+            <div key={i} style={{ marginTop:8 }}>
+              <div className="vz-meta" style={{ marginTop:0 }}><b>{e.type === "belowmin" ? "Below minimum" : "Discount"}:</b> {e.detail}<br />Reason: {e.reason || <i>none given</i>}{approverNeeded(e, cfg, o) === "admin" ? " · needs an admin" : ""}</div>
+              {canDecide(e, o)
+                ? <div className="vz-inline" style={{ marginTop:8, gap:8 }}>
+                    <button className="vz-chip c-green" onClick={() => onDecide(o, st, "approved")}>Approve</button>
+                    <button className="vz-chip c-red" onClick={() => onDecide(o, st, "rejected")}>Reject</button>
+                  </div>
+                : <div className="vz-meta">Only an admin can decide this one.</div>}
+            </div>
+          ))}
+        </div>
+      ); })}
+      {decided.length > 0 && <>
+        <div className="vz-eyebrow">Recent decisions</div>
+        {decided.map(a => { const o = (orders || []).find(x => x.id === a.orderId); return (
+          <div className="vz-card" key={a.id}>
+            <div className="vz-row"><div className="vz-title" style={{ fontSize:13 }}>{o ? o.title : a.orderId}</div><Chip c={APPR_STATUS_CHIP[a.status]}>{a.status}</Chip></div>
+            <div className="vz-meta">{a.detail}<br />{a.decidedBy} · {whenText(a.decidedAt)}{a.decisionNote ? " — " + a.decisionNote : ""}</div>
+          </div>
+        ); })}
+      </>}
+    </Sheet>
+  );
+}
+
+function DocVersionsSheet({ order, onClose }) {
+  const vs = (order.docVersions || []).slice().sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  return (
+    <Sheet title={"Issued documents · " + order.title} onClose={onClose}>
+      <div className="vz-meta" style={{ marginTop:0 }}>Every quotation and proforma sent is kept as it went out, so a later price change never rewrites a document the customer already has.</div>
+      {vs.length === 0 && <div className="vz-card"><div className="vz-meta" style={{ marginTop:0 }}>Nothing sent yet.</div></div>}
+      {vs.map(x => (
+        <div className="vz-card" key={x.id}>
+          <div className="vz-row"><div className="vz-title" style={{ fontSize:13 }}>{x.kind} {x.no}</div><div className="vz-meta" style={{ marginTop:0 }}>{whenText(x.at)}{x.channel ? " · " + x.channel : ""}</div></div>
+          <div className="vz-kv"><span>{x.vehicles} van(s) × {x.days} day(s) × {inr(x.rate)}</span><b>{inr(x.base)}</b></div>
+          {x.extras > 0 && <div className="vz-kv"><span>Fabrication + flex</span><b>{inr(x.extras)}</b></div>}
+          {x.discount > 0 && <div className="vz-kv"><span>Discount</span><b style={{ color:"#B4262A" }}>−{inr(x.discount)}</b></div>}
+          <div className="vz-kv"><span>Total {x.gst ? "(incl. GST)" : "(no GST)"}</span><b className="vz-money">{inr(x.total)}</b></div>
+        </div>
+      ))}
+    </Sheet>
+  );
+}
+
 const Empty = ({ head, sub }) => (<div className="vz-empty"><b>{head}</b>{sub}</div>);
 const Toggle = ({ on, onChange }) => (
   <button className="vz-switch" data-on={on ? "1" : "0"} onClick={() => onChange(!on)} aria-pressed={!!on}><i /></button>
@@ -2580,8 +2749,8 @@ function SuppliersSheet({ suppliers, onAdd, onEdit, onClose }) {
 
 function OrderForm({ init, vendors, settings = {}, onSave, onClose, presetVendorId }) {
   const [f, set] = useState(init || {
-    title:"", vendorId: presetVendorId || vendors[0]?.id || "", vehicles:1, rate:1900, months:0,
-    fabrication:0, flex:0, gst:true, advancePct:50, start:today(), end:"", route:"", stage:"Proforma", vehicleIds:[], sends:[],
+    title:"", vendorId: presetVendorId || vendors[0]?.id || "", vehicles:1, rate:(+settings.rateLocal || 2000), months:0,
+    fabrication:0, flex:0, discount:0, gst:true, advancePct:50, start:today(), end:"", route:"", stage:"Proforma", vehicleIds:[], sends:[],
     flow:2,   // raised under the quotation → confirmation → proforma → tax invoice pipeline
     // Left blank on purpose: every quotation states the standing rate anyway,
     // so this is only filled in to quote one customer something different.
@@ -2597,6 +2766,10 @@ function OrderForm({ init, vendors, settings = {}, onSave, onClose, presetVendor
     set({ ...f, [k]: n });
   };
   const m = orderMath(f);
+  const cfg = pricingCfg(settings);
+  const pex = pricingExceptions(f, cfg);
+  const belowMin = pex.some(e => e.type === "belowmin");
+  const bigDisc = pex.some(e => e.type === "discount");
   const stdOutRate = +settings.outRateDefault || OUT_RATE_DEFAULT;
   return (
     <Sheet title={init ? "Edit campaign" : "New campaign"} onClose={onClose}>
@@ -2606,6 +2779,17 @@ function OrderForm({ init, vendors, settings = {}, onSave, onClose, presetVendor
         <F label="Vehicles"><input type="number" value={f.vehicles} onChange={num("vehicles")} inputMode="numeric" min="0" /></F>
         <F label="Rate / vehicle / day"><input type="number" value={f.rate} onChange={num("rate")} inputMode="numeric" min="0" /></F>
       </div>
+      <div className="vz-inline" style={{ marginTop:-4, marginBottom:8, flexWrap:"wrap", gap:6, alignItems:"center" }}>
+        <span className="vz-meta" style={{ marginTop:0 }}>Rate card:</span>
+        <button type="button" className="vz-chip c-blue" onClick={() => set({ ...f, rate: cfg.rateLocal, campType:"local" })}>Local {inr(cfg.rateLocal)}</button>
+        <button type="button" className="vz-chip c-blue" onClick={() => set({ ...f, rate: cfg.rateOutstation, campType:"out" })}>Outstation {inr(cfg.rateOutstation)}</button>
+      </div>
+      {belowMin && (
+        <div style={{ marginBottom:4 }}>
+          <div className="vz-meta" style={{ color:"#B4262A", marginTop:0 }}>Below the {inr(cfg.minRental)} minimum — this campaign waits for a manager's approval.</div>
+          <F label="Reason for the below-minimum rate"><input value={f.belowMinReason || ""} onChange={u("belowMinReason")} placeholder="Why this is priced under the floor" /></F>
+        </div>
+      )}
       <label className="vz-check">
         <input type="checkbox" checked={!!f.dayWise} onChange={(e) => set({ ...f, dayWise: e.target.checked })} />
         Day wise — quote for a number of days, no fixed dates
@@ -2631,6 +2815,24 @@ function OrderForm({ init, vendors, settings = {}, onSave, onClose, presetVendor
         <F label="Fabrication ₹"><input type="number" value={f.fabrication} onChange={num("fabrication")} inputMode="numeric" min="0" /></F>
         <F label="Flex printing ₹"><input type="number" value={f.flex} onChange={num("flex")} inputMode="numeric" min="0" /></F>
       </div>
+      {cfg.fabOptions.length > 0 && (
+        <div className="vz-inline" style={{ marginTop:-4, marginBottom:8, flexWrap:"wrap", gap:6, alignItems:"center" }}>
+          <span className="vz-meta" style={{ marginTop:0 }}>Fabrication / van:</span>
+          {cfg.fabOptions.map(a => (
+            <button type="button" key={a} className="vz-chip" onClick={() => set({ ...f, fabrication: a * (+f.vehicles || 1) })}>{inr(a)}</button>
+          ))}
+        </div>
+      )}
+      <div className="vz-2">
+        <F label="Discount ₹"><input type="number" value={f.discount || 0} onChange={num("discount")} inputMode="numeric" min="0" /></F>
+        <F label="&nbsp;"><div className="vz-meta" style={{ marginTop:8 }}>{(+f.discount || 0) > 0 ? discountPct(f).toFixed(1) + "% of the pre-tax amount" : "No discount"}</div></F>
+      </div>
+      {(+f.discount || 0) > 0 && (
+        <div style={{ marginBottom:4 }}>
+          {bigDisc && <div className="vz-meta" style={{ color:"#B4262A", marginTop:0 }}>Over the {cfg.discountLimitMgr}% manager limit — this needs an admin's approval.</div>}
+          <F label="Reason for the discount"><input value={f.discountReason || ""} onChange={u("discountReason")} placeholder="Agreed concession, repeat customer, etc." /></F>
+        </div>
+      )}
       <F label="Billing">
         <select value={f.billing || (vendors.find(v => v.id === f.vendorId) || {}).billing || "end"} onChange={u("billing")}>
           <option value="end">Invoice once, when it finishes</option>
@@ -2661,6 +2863,7 @@ function OrderForm({ init, vendors, settings = {}, onSave, onClose, presetVendor
         <div className="vz-kv"><span>Duration</span><b>{m.days ? m.days + " days" : "—"}</b></div>
         <div className="vz-kv"><span>Display charges</span><b className="vz-money">{inr(m.base)}</b></div>
         <div className="vz-kv"><span>Fabrication + flex</span><b className="vz-money">{inr(m.extras)}</b></div>
+        {m.discount > 0 && <div className="vz-kv"><span>Discount</span><b className="vz-money" style={{ color:"#B4262A" }}>−{inr(m.discount)}</b></div>}
         {m.outRate > 0 && (
           <div className="vz-kv">
             <span>Outstation {m.outKm ? m.outKm + " km × " + inr(m.outRate) : "(₹" + m.outRate + "/km — not billed yet)"}</span>
@@ -8190,7 +8393,20 @@ function VibeCRM() {
   }, [loaded, mode, db.adminToken, locked, perm.money, stats.paymentAlerts, db.settings.paymentAlertSound, db.settings.browserAlerts]);
 
   /* ---------- send helpers ---------- */
-  const logSend = (order, kind, channel) => put("orders", { ...order, sends: [{ id: uid(), kind, channel, at: new Date().toISOString() }, ...(order.sends || [])] });
+  const logSend = (order, kind, channel) => {
+    const now = new Date().toISOString();
+    const rec = { ...order, sends: [{ id: uid(), kind, channel, at: now }, ...(order.sends || [])] };
+    // A quotation or proforma is kept as issued, so a later price change never
+    // silently rewrites a document the customer already has in hand.
+    if (/quotation|proforma/i.test(kind)) {
+      const mm = orderMath(order), dk = /proforma/i.test(kind) ? "proforma" : "quotation";
+      const ver = { id: uid(), kind, no: docNoOf(order, dk), at: now, channel,
+        rate:+order.rate||0, vehicles:+order.vehicles||0, days:mm.days, base:mm.base, extras:mm.extras,
+        discount:mm.discount||0, flex:+order.flex||0, gst:!!order.gst, total:mm.total };
+      rec.docVersions = [ver, ...(order.docVersions || [])].slice(0, 50);
+    }
+    put("orders", rec);
+  };
 
   const KIND_TITLE = { quotation: "Quotation", proforma: "Proforma invoice", invoice: "Tax invoice" };
   /* Send one document of the pipeline as text. The proforma only goes out
@@ -9110,6 +9326,7 @@ function VibeCRM() {
 
         <div className="vz-inline" style={{ marginTop:14 }}>
           <button className="vz-btn alt" onClick={() => { setOpenOrder(null); setSheet({ type:"order", data:o }); }}>Edit</button>
+          {(o.docVersions || []).length > 0 && <button className="vz-btn alt" onClick={() => { setOpenOrder(null); setSheet({ type:"docversions", id:o.id }); }}>Documents sent · {(o.docVersions || []).length}</button>}
           {perm.del && <button className="vz-btn warn" onClick={() => {
             const got = db.payments.filter(p => p.orderId === o.id);
             if (got.length) { setToast("Delete the " + got.length + " payment(s) on this campaign first"); return; }
@@ -10185,6 +10402,40 @@ function VibeCRM() {
   /* ---------------- CRM: leads and follow-ups ---------------- */
   const crmCfg = crmCfgOf(db);
   const meId = { email: String(db.adminEmail || "").toLowerCase(), name: db.adminName || "Admin" };
+  /* ---------------- Sales: pricing approvals and issued-document history ---------------- */
+  const priceCfg = pricingCfg(db.settings);
+  const myRoleKey = roleKey(db.adminRole);
+  const canDecideEx = (ex, o) => { const need = approverNeeded(ex, priceCfg, o);
+    return myRoleKey === "Super Admin" || myRoleKey === "Admin" || (myRoleKey === "Manager" && need === "manager"); };
+  // On save, raise a pending approval for any pricing exception not already
+  // decided for these exact figures. Someone whose level covers it self-approves.
+  const syncPricingApproval = (o) => {
+    const st = pricingState(o, db.approvals, priceCfg);
+    if (!st.needed || st.status === "pending" || st.status === "approved" || st.status === "rejected") return;
+    const canSelf = st.ex.every(e => canDecideEx(e, o));
+    const now = new Date().toISOString();
+    const rec = { id: "ap" + Date.now().toString(36) + uid(), orderId: o.id, sig: st.sig,
+      detail: st.ex.map(e => (e.type === "belowmin" ? "Below minimum: " : "Discount: ") + e.detail).join("; "),
+      reasons: st.ex.map(e => e.reason).filter(Boolean).join(" / "),
+      requestedBy: meId.name, requestedEmail: meId.email, requestedAt: now, status: "pending" };
+    if (canSelf) { rec.status = "approved"; rec.decidedBy = meId.name; rec.decidedEmail = meId.email; rec.decidedAt = now; rec.decisionNote = "self-approved (" + myRoleKey + ")"; }
+    put("approvals", rec);
+    logAudit(canSelf ? "Pricing self-approved" : "Pricing approval requested", "order", o.id, o.title + " — " + rec.detail);
+    if (!canSelf) setToast("Saved — the price needs a " + approverNeeded(st.ex[0], priceCfg, o) + "'s approval");
+  };
+  const decideApproval = (o, st, status) => {
+    const now = new Date().toISOString();
+    const rec = { id: "ap" + Date.now().toString(36) + uid(), orderId: o.id, sig: st.sig,
+      detail: st.ex.map(e => (e.type === "belowmin" ? "Below minimum: " : "Discount: ") + e.detail).join("; "),
+      status, decidedBy: meId.name, decidedEmail: meId.email, decidedAt: now, decisionNote: "",
+      requestedBy: meId.name, requestedEmail: meId.email, requestedAt: now };
+    put("approvals", rec);
+    logAudit("Pricing " + status, "order", o.id, o.title + " — " + rec.detail);
+    setToast("Pricing " + status);
+  };
+  const pendingApprovalCount = (db.orders || []).map(o => pricingState(o, db.approvals, priceCfg))
+    .filter(s => s.needed && (s.status === "pending" || s.status === "unrequested")).length;
+
   const isMine = (l) => (meId.email ? l.ownerEmail === meId.email : l.ownerName === meId.name);
   const logAudit = (action, entity, entityId, summary) => put("audit", { id: "a" + Date.now().toString(36) + uid(), at: new Date().toISOString(),
     by: meId.name, email: meId.email, role: roleKey(db.adminRole), action, entity, entityId, summary });
@@ -10587,6 +10838,17 @@ function VibeCRM() {
         </>
       )}
 
+      {perm.campaign && (
+        <>
+          <div className="vz-eyebrow">Pricing</div>
+          <div className="vz-card">
+            <div className="vz-meta" style={{ marginTop:0 }}>Standing rates, the least a van-day may be sold for, and when a price needs sign-off.</div>
+            {perm.users && <button className="vz-btn alt" style={{ marginTop:10 }} onClick={() => setSheet({ type:"ratecard" })}>Pricing &amp; rate cards</button>}
+            <button className="vz-btn alt" style={{ marginTop:8, marginBottom:0 }} onClick={() => setSheet({ type:"approvals" })}>Pricing approvals{pendingApprovalCount ? " · " + pendingApprovalCount : ""}</button>
+          </div>
+        </>
+      )}
+
       <div className="vz-eyebrow">Backup</div>
       <div className="vz-card" style={{ background:"#FFF9E6", borderColor:"#F5DFA0" }}>
         <div className="vz-meta" style={{ marginTop:0, color:"#8A6100" }}>
@@ -10751,6 +11013,9 @@ function VibeCRM() {
       {sheet?.type === "gst" && <GstSheet db={db} vendorOf={vendorOf} onClose={() => setSheet(null)} />}
       {sheet?.type === "users" && <OfficeUsersSheet setToast={setToast} onClose={() => setSheet(null)} myRole={db.adminRole} onAudit={logAudit} />}
       {sheet?.type === "audit" && <AuditSheet rows={db.audit} onClose={() => setSheet(null)} />}
+      {sheet?.type === "ratecard" && <RateCardSheet settings={db.settings} onSet={(patch) => Object.entries(patch).forEach(([k, v]) => setSetting(k, v))} onClose={() => setSheet(null)} />}
+      {sheet?.type === "approvals" && <ApprovalsSheet orders={db.orders} approvals={db.approvals} cfg={priceCfg} vendorOf={vendorOf} myRole={myRoleKey} onDecide={decideApproval} onClose={() => setSheet(null)} />}
+      {sheet?.type === "docversions" && (() => { const o = (db.orders || []).find(x => x.id === sheet.id); return o ? <DocVersionsSheet order={o} onClose={() => setSheet(null)} /> : null; })()}
       {sheet?.type === "crmcfg" && <CrmSettingsSheet cfg={crmCfg} setToast={setToast} onClose={() => setSheet(null)}
         canLoadLogins={perm.users} loadLogins={async () => { const r = await apiGet("admin_users.php"); return Array.isArray(r) ? r : null; }}
         onSave={(c) => { put("crmCfg", { ...c, id:"cfg" }); logAudit("CRM settings changed", "crmcfg", "cfg", c.team.length + " in the sales team"); setSheet(null); setToast("CRM settings saved"); }} />}
@@ -11058,6 +11323,7 @@ function VibeCRM() {
               igst: isInterstate(vendorOf(x.vendorId), db.settings) };
             if (issued) setSetting(issued.key, issued.n);
             put("orders", rec);
+            syncPricingApproval(rec);
             setSheet(null);
             // The proper document, not a text message: this used to fire the
             // plain-text version automatically while the actual formatted PDF
