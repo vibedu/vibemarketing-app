@@ -565,27 +565,44 @@ const DOCS = [
   { k:"permitDue", label:"Permit", full:"Permit", months:12 },
 ];
 const LEVEL_CHIP = { overdue:"c-red", final:"c-yellow", early:"c-blue" };
+/* Access levels.
+   Super Admin - the owner. Everything, including Admin logins and the
+                 restore / sample / erase controls that replace the whole company.
+   Admin       - runs the office. Everything except those controls, and can
+                 create and remove staff logins but not Admin or Super Admin ones.
+   Staff       - Manager, Finance, Salesperson; each sees what the job needs.
+   The first tab listed is where that role lands. The server applies the same
+   rules (api/db.php, api/sync.php, api/admin_users.php): hiding a button here
+   is a convenience, not the protection. */
 const ROLES = {
-  "Director":      { tabs:["home","vendors","orders","field","fleet","money"], money:true, settings:true, users:true,  fleetEdit:true,  del:true,  invoice:true,  campaign:true, renewals:true },
-  /* Finance opens on Money — the first tab listed is where she lands. What
-     she opens the app for is invoices, collections, payroll and GST.
-     Customers and Campaigns stay because a tax invoice cannot be raised
-     without them: the GSTIN and state decide the tax, and the invoice
-     itself is raised on the campaign. Fleet is on, view-only — she needs
-     to see which vehicle is out and who is driving it, for payroll and
-     for a customer call, without being able to add, edit or delete a
-     vehicle, driver or workshop job. fleetEdit is off and stays off.
-     Home and Field are also on (read-only, like Fleet) so she has the
-     same control-room overview and field-proof feed as everyone else. */
-  "Finance":       { tabs:["money","vendors","orders","fleet","home","field"],  money:true, settings:true, users:false, fleetEdit:false, del:true,  invoice:true,  campaign:true, renewals:false },
-  /* The manager runs sales as well as the field (Suresh, Oct 2026): he
-     raises proforma and tax invoices, records collections, and watches
-     client balances — so money and invoicing are on, full visibility,
-     same as Finance. Settings stay the admin's job, so settings is off. */
-  "Field manager": { tabs:["home","vendors","orders","field","fleet","money"], money:true,  settings:false, users:false, fleetEdit:true, del:true,  invoice:true,  campaign:true, renewals:true },
+  "Super Admin": { tabs:["home","vendors","orders","field","fleet","money"], money:true,  settings:true,  users:true,  danger:true,  fleetEdit:true,  del:true,  invoice:true,  campaign:true, renewals:true },
+  "Admin":       { tabs:["home","vendors","orders","field","fleet","money"], money:true,  settings:true,  users:true,  danger:false, fleetEdit:true,  del:true,  invoice:true,  campaign:true, renewals:true },
+  /* The manager runs sales as well as the field: he raises proforma and tax
+     invoices, records collections and watches client balances. Settings and
+     logins stay with the admins. */
+  "Manager":     { tabs:["home","vendors","orders","field","fleet","money"], money:true,  settings:false, users:false, danger:false, fleetEdit:true,  del:true,  invoice:true,  campaign:true, renewals:true },
+  /* Finance opens on Money. Customers and Campaigns stay because a tax invoice
+     cannot be raised without them. Fleet, Home and Field are view-only. */
+  "Finance":     { tabs:["money","vendors","orders","fleet","home","field"], money:true,  settings:true,  users:false, danger:false, fleetEdit:false, del:true,  invoice:true,  campaign:true, renewals:false },
+  /* Sales: customers, campaigns, quotations and proformas. No money pages, no
+     tax invoices, no deleting, no fleet changes. Fleet is view-only, to see
+     what is free. */
+  "Salesperson": { tabs:["orders","vendors","home","fleet"],                 money:false, settings:false, users:false, danger:false, fleetEdit:false, del:false, invoice:false, campaign:true, renewals:false },
 };
-// office roles a Director can assign to office users
-const ROLE_NAMES = ["Director", "Finance", "Field manager"];
+/* Names used before these levels existed. Accounts keep working unchanged. */
+const ROLE_ALIAS = { "Director":"Super Admin", "":"Super Admin", "Field manager":"Manager" };
+const roleKey = (r) => { const k = ROLE_ALIAS[r || ""] || r; return ROLES[k] ? k : "Salesperson"; };   // unknown role: least access
+const STAFF_ROLES = ["Manager", "Finance", "Salesperson"];
+// logins each level may create or remove
+const ROLE_NAMES = ["Super Admin", "Admin", ...STAFF_ROLES];
+const rolesManagedBy = (r) => roleKey(r) === "Super Admin" ? ROLE_NAMES : roleKey(r) === "Admin" ? STAFF_ROLES : [];
+const ROLE_HINT = {
+  "Super Admin": "everything, including Admin logins and erasing data",
+  "Admin":       "everything except Admin logins and erasing data",
+  "Manager":     "sales, invoices, money and fleet; no settings or logins",
+  "Finance":     "customers, campaigns, money and GST; fleet view-only",
+  "Salesperson": "customers, campaigns, quotations and proformas only",
+};
 
 /* ---- place of supply -------------------------------------------------------
    Tax on an invoice depends on where the customer is, not where we are: a
@@ -3337,14 +3354,15 @@ function JobForm({ vehicles, onSave, onClose }) {
   );
 }
 
-/* Office logins, managed by a Director. The password is set here and never
+/* Office logins, managed by a Super Admin (any level) or an Admin (staff only). The password is set here and never
    comes back from the server, so it has to be handed over at the time — the
    sheet keeps it on screen until it is dismissed for exactly that reason. */
-function OfficeUsersSheet({ setToast, onClose }) {
+function OfficeUsersSheet({ setToast, onClose, myRole }) {
+  const canSet = rolesManagedBy(myRole);           // the levels this person may create or remove
   const [users, setUsers] = useState(null);        // null = still loading
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
-  const [f, set] = useState({ name:"", email:"", password:"", role:"Finance" });
+  const [f, set] = useState({ name:"", email:"", password:"", role:"Salesperson" });
   const [made, setMade] = useState(null);          // the account just created
 
   const load = async () => {
@@ -3360,7 +3378,7 @@ function OfficeUsersSheet({ setToast, onClose }) {
     setBusy(false);
     if (!res || res.error) { setToast(res && res.error ? res.error : "Could not create that login"); return; }
     setMade({ ...f });
-    set({ name:"", email:"", password:"", role:"Finance" });
+    set({ name:"", email:"", password:"", role:"Salesperson" });
     load();
   };
 
@@ -3406,10 +3424,12 @@ function OfficeUsersSheet({ setToast, onClose }) {
               <div className="vz-meta" style={{ wordBreak:"break-all" }}>{u.email}</div>
             </div>
             <div style={{ textAlign:"right" }}>
-              <Chip c={u.role === "Director" ? "c-blue" : "c-green"}>{u.role}</Chip>
+              <Chip c={roleKey(u.role) === "Super Admin" ? "c-red" : roleKey(u.role) === "Admin" ? "c-blue" : "c-green"}>{roleKey(u.role)}</Chip>
             </div>
           </div>
-          <button className="vz-btn warn" style={{ marginBottom:0 }} onClick={() => remove(u)}>Remove this login</button>
+          {canSet.includes(roleKey(u.role))
+            ? <button className="vz-btn warn" style={{ marginBottom:0 }} onClick={() => remove(u)}>Remove this login</button>
+            : <div className="vz-meta">Only a Super Admin can remove this login.</div>}
         </div>
       ))}
 
@@ -3423,9 +3443,7 @@ function OfficeUsersSheet({ setToast, onClose }) {
       </F>
       <F label="Role">
         <select value={f.role} onChange={e => set({ ...f, role: e.target.value })}>
-          <option value="Finance">Finance — customers, campaigns, money and GST</option>
-          <option value="Field manager">Manager — sales, invoices, money and fleet; no settings or logins</option>
-          <option value="Director">Director — everything, including these logins</option>
+          {[...canSet].reverse().map(r => <option key={r} value={r}>{r} — {ROLE_HINT[r]}</option>)}
         </select>
       </F>
       <button className="vz-btn" disabled={!ready || busy} onClick={create}>{busy ? "Creating…" : "Create login"}</button>
@@ -7206,7 +7224,7 @@ function VibeCRM() {
      file the GST returns, see the commercial side only — no field work, no
      fleet, and they cannot add or remove office logins. */
   const me = (db.users || []).find(u => u.id === db.userId) || null;
-  const perm = ROLES[db.adminRole] || ROLES["Director"];
+  const perm = ROLES[roleKey(db.adminRole)];
   const mode = db.role || "";
   const setMode = (v) => setDb(d => ({ ...d, role: v }));
   const [gate, setGate] = useState({ step:"choose", userId:"", name:"", pin:"", pin2:"" });
@@ -9962,9 +9980,9 @@ function VibeCRM() {
           <div className="vz-eyebrow">Office logins</div>
           <div className="vz-card">
             <div className="vz-meta" style={{ marginTop:0 }}>
-              The finance team sit elsewhere and file the GST returns. Give them their own login
-              rather than sharing yours — they see customers, campaigns and money, and can look at
-              the fleet and field pages without changing them. They do not see this list.
+              Give every person their own login rather than sharing yours. Levels: Super Admin and
+              Admin run the app; Manager, Finance and Salesperson are staff and see only what the
+              job needs. {perm.danger ? "As Super Admin you can create any level." : "As Admin you can create and remove staff logins."}
             </div>
             <button className="vz-btn alt" style={{ marginTop:10 }} onClick={() => setSheet({ type:"users" })}>Manage office logins</button>
           </div>
@@ -9985,7 +10003,7 @@ function VibeCRM() {
       {/* Taking a backup is everyone's business; replacing the books with one is
           not. Restoring, seeding and erasing all overwrite the whole company —
           on the server as well — so they stay with whoever owns it. */}
-      {perm.users && <>
+      {perm.danger && <>
         <button className="vz-btn alt" onClick={() => importRef.current && importRef.current.click()}>Restore from a backup file</button>
         <input ref={importRef} className="vz-hidden" type="file" accept="application/json,.json" onChange={importBackup} />
 
@@ -10131,7 +10149,7 @@ function VibeCRM() {
 
       {sheet?.type === "settings" && Settings()}
       {sheet?.type === "gst" && <GstSheet db={db} vendorOf={vendorOf} onClose={() => setSheet(null)} />}
-      {sheet?.type === "users" && <OfficeUsersSheet setToast={setToast} onClose={() => setSheet(null)} />}
+      {sheet?.type === "users" && <OfficeUsersSheet setToast={setToast} onClose={() => setSheet(null)} myRole={db.adminRole} />}
       {sheet?.type === "attendance" && <AttendanceSheet db={db} vehOf={vehOf} drvOf={drvOf} perm={perm}
         onPunchIn={officePunchIn} onPunchOut={officePunchOut}
         onEditStaff={(s) => setSheet({ type:"staff", data:s })}

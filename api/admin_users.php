@@ -1,6 +1,6 @@
 <?php
-/* Office logins. A Director may add the finance team, see who has an account,
-   and remove one. Passwords are never returned or logged — only the hash is
+/* Office logins. A Super Admin may add, see and remove any login; an Admin may
+   add and remove staff logins (Manager, Finance, Salesperson) only. Passwords are never returned or logged — only the hash is
    stored, and a forgotten one is fixed by deleting the account and making it
    again.
 
@@ -9,9 +9,10 @@
    POST   /api/admin_users.php {delete_id}               -> remove that account
 */
 require __DIR__ . '/db.php';
-require_director();
-
-const ADMIN_ROLES = ['Director', 'Finance', 'Field manager'];
+$me      = require_role(['Super Admin', 'Admin']);
+$myRole  = role_of($me);
+// the levels this account may create or remove
+$canSet  = $myRole === 'Super Admin' ? array_merge(['Super Admin', 'Admin'], STAFF_ROLES) : STAFF_ROLES;
 
 /* Say plainly when the role column hasn't been added yet, rather than dying
    with an empty 500 that reaches the app as "could not load". */
@@ -26,14 +27,13 @@ $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 
 if ($method === 'GET') {
   $rows = db()->query('SELECT id, email, name, role, created_at FROM admins ORDER BY id ASC')->fetchAll();
-  foreach ($rows as &$r) { $r['id'] = (int) $r['id']; if ($r['role'] === '') $r['role'] = 'Director'; }
+  foreach ($rows as &$r) { $r['id'] = (int) $r['id']; $r['role'] = role_norm($r['role']); }
   echo json_encode($rows);
   exit;
 }
 
 if ($method === 'POST') {
   $d  = body();
-  $me = current_admin();
 
   // ---- remove an account ----
   if (isset($d['delete_id'])) {
@@ -41,12 +41,13 @@ if ($method === 'POST') {
     if ($id <= 0) fail('which account?');
     if ($id === (int) $me['id']) fail('you cannot delete the account you are signed in with');
     // Never leave the business with no way in.
-    $dirs = (int) db()->query("SELECT COUNT(*) AS c FROM admins WHERE role = 'Director'")->fetch()['c'];
+    $dirs = (int) db()->query("SELECT COUNT(*) AS c FROM admins WHERE role IN ('Director', '', 'Super Admin')")->fetch()['c'];
     $row  = db()->prepare('SELECT role FROM admins WHERE id = ? LIMIT 1');
     $row->execute([$id]);
     $victim = $row->fetch();
     if (!$victim) fail('no such account', 404);
-    if ($victim['role'] === 'Director' && $dirs <= 1) fail('that is the only Director account left');
+    if (!in_array(role_norm($victim['role']), $canSet, true)) fail('only a Super Admin can remove that login', 403);
+    if (role_norm($victim['role']) === 'Super Admin' && $dirs <= 1) fail('that is the only Super Admin account left');
     db()->prepare('DELETE FROM admin_sessions WHERE admin_id = ?')->execute([$id]);
     db()->prepare('DELETE FROM admins WHERE id = ?')->execute([$id]);
     echo json_encode(['ok' => true]);
@@ -57,11 +58,11 @@ if ($method === 'POST') {
   $email = strtolower(trim((string) ($d['email'] ?? '')));
   $pass  = (string) ($d['password'] ?? '');
   $name  = trim((string) ($d['name'] ?? ''));
-  $role  = (string) ($d['role'] ?? 'Finance');
+  $role  = role_norm((string) ($d['role'] ?? 'Salesperson'));
 
   if (!filter_var($email, FILTER_VALIDATE_EMAIL)) fail('enter a valid email address');
   if (strlen($pass) < 8) fail('password must be at least 8 characters');
-  if (!in_array($role, ADMIN_ROLES, true)) fail('unknown role');
+  if (!in_array($role, $canSet, true)) fail('your login cannot create a ' . $role . ' login', 403);
 
   $q = db()->prepare('SELECT id FROM admins WHERE email = ? LIMIT 1');
   $q->execute([$email]);

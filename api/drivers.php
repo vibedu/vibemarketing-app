@@ -4,6 +4,12 @@
         photo_data / dl_front_data / dl_back_data = data:image base64 (optional) */
 require __DIR__ . '/db.php';
 require_admin(); // the roster (read and write) is admin-only; drivers sign in via driver_login.php
+/* Driver files hold ID, bank and wage details. Sales staff neither see nor
+   change them; Finance may read (payroll) and edit only as payroll allows. */
+if (role_of(current_admin()) === 'Salesperson') {
+  if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'GET') { echo json_encode([]); exit; }
+  fail('your login is not allowed to do this', 403);
+}
 
 function dr_save($dataUrl) {
   if (!is_string($dataUrl) || !preg_match('#^data:image/(\w+);base64,#', $dataUrl, $m)) return '';
