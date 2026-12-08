@@ -76,6 +76,12 @@ const { useState, useEffect, useMemo, useRef } = React;
 
 const KEY_DATA = "vibe-crm-v2";
 const KEY_PICS = "vibe-crm-pics-v2";
+/* The office login, kept in its own small entry. The main record can fail to
+   save when the device's storage is full; the login must not be lost with it,
+   or the app asks for the password on every open. */
+const KEY_SESSION = "vibe-session-v1";
+const sessionRead = () => { try { const s = JSON.parse(localStorage.getItem(KEY_SESSION) || "null"); return s && s.token ? s : null; } catch (e) { return null; } };
+const sessionWrite = (s) => { try { if (s && s.token) localStorage.setItem(KEY_SESSION, JSON.stringify(s)); else localStorage.removeItem(KEY_SESSION); } catch (e) {} };
 
 const CSS = `
 .vz * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -7224,6 +7230,7 @@ function VibeCRM() {
   const [toast, setToast] = useState("");
   const [loaded, setLoaded] = useState(false);
   const [full, setFull] = useState(false);
+  const [saveFail, setSaveFail] = useState(false);   // the main record could not be written to this device
   const [locked, setLocked] = useState(false);   // admin session is locked until the PIN is re-entered
   const [lockPin, setLockPin] = useState("");
   const [adminCfg, setAdminCfg] = useState(null); // { configured, setup_enabled } from the server
@@ -7231,7 +7238,13 @@ function VibeCRM() {
 
   useEffect(() => {
     (async () => {
-      try { const r = await window.storage.get(KEY_DATA); const base = (r && r.value) ? JSON.parse(r.value) : blankData(); setDb(stampForSync(seedOccasionsIfEmpty(seedInvoiceDefaults(seedFleetIfEmpty(base)))));
+      try { const r = await window.storage.get(KEY_DATA); let base = (r && r.value) ? JSON.parse(r.value) : blankData();
+        // The main record lost the login (a save that failed) but the login itself is still good: carry on signed in.
+        const kept = sessionRead();
+        if (kept && !base.adminToken) base = { ...base, role: "manager", userId: "admin",
+          users: [{ id: "admin", name: kept.name || "Admin", role: kept.role || "Director", pin: "" }],
+          adminToken: kept.token, adminName: kept.name || "Admin", adminRole: kept.role || "Director" };
+        setDb(stampForSync(seedOccasionsIfEmpty(seedInvoiceDefaults(seedFleetIfEmpty(base)))));
         setAdminToken(base && base.adminToken ? base.adminToken : "");
         // If an admin was left signed in, lock the app on open so the PIN is required again.
         if (base && base.role === "manager" && base.userId && (base.users || []).some(u => u.id === base.userId && u.pin)) setLocked(true);
@@ -7257,7 +7270,9 @@ function VibeCRM() {
     document.addEventListener("visibilitychange", onVis);
     return () => { clearInterval(iv); window.removeEventListener("pointerdown", bump); window.removeEventListener("keydown", bump); document.removeEventListener("visibilitychange", onVis); };
   }, [mode, me]);
-  useEffect(() => { if (loaded) (async () => { try { await window.storage.set(KEY_DATA, JSON.stringify(db)); } catch (e) {} })(); }, [db, loaded]);
+  useEffect(() => { if (loaded) (async () => { try { await window.storage.set(KEY_DATA, JSON.stringify(db)); setSaveFail(false); } catch (e) { setSaveFail(true); } })(); }, [db, loaded]);
+  // Keep the login in its own entry, in step with the main record.
+  useEffect(() => { if (loaded) sessionWrite(db.adminToken ? { token: db.adminToken, name: db.adminName, role: db.adminRole } : null); }, [db.adminToken, db.adminName, db.adminRole, loaded]);
 
   // Keep the sender identity used by every outgoing message in step with Settings.
   useEffect(() => { if (loaded) setContact(db.settings || {}); }, [loaded, db.settings]);
@@ -10066,6 +10081,11 @@ function VibeCRM() {
       {adminLocked && LockScreen()}
 
       <main className="vz-body" style={{ display: (mode && !adminGated) ? "block" : "none" }}>
+        {saveFail && !full && (
+          <div className="vz-banner" style={{ background:"#FDECEC", color:"#8A1C1F", padding:"8px 12px", fontSize:12.5, fontWeight:700 }}>
+            This device's storage for the app is full — recent changes may not be kept here. Take a backup, then remove old photos.
+          </div>
+        )}
         {full && (
           <div className="vz-card" style={{ background:"#FDE4E5", borderColor:"#F3B9BB" }}>
             <div className="vz-meta" style={{ marginTop:0, color:"#B4262A" }}>
