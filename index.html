@@ -923,6 +923,203 @@ const nextService = (jobs, vehicleId) => {
   return { date, days: daysTo(date) };
 };
 
+/* =====================================================================
+   ERP 2.0 Phase 6 — Operations: fabrication, inventory & campaign evidence
+   ---------------------------------------------------------------------
+   Three new synced records (server rules mirror these in api/sync.php and
+   the dev server):
+
+   stockItems  — consumable materials (flex, vinyl, ink, lamination…).
+   stockMoves  — an append-only ledger of every purchase / issue / return /
+                 wastage / adjustment. Current stock is the signed sum, so
+                 nothing is "overwritten" and the trail is auditable.
+   fabJobs     — one fabrication job per campaign (and vehicle), carrying
+                 the spec, the material drawn, labour and vendor charges.
+                 The ACTUAL fabrication cost lives here, separate from the
+                 fabrication amount CHARGED on the campaign, so margin is
+                 visible.
+
+   Issuing a fab job's material posts Issue (and Wastage) moves that reduce
+   the linked item's stock — "material stock reduced correctly and
+   auditable", which is the phase's acceptance test.
+   ===================================================================== */
+
+/* Admin-configurable lists (settings.stockCategories / stockUnits); these
+   are the fallbacks when the admin has set nothing. */
+const STOCK_CATEGORIES = ["Flex", "Vinyl", "Ink", "Lamination", "Printing", "Fasteners", "Other"];
+const STOCK_UNITS = ["sq ft", "metre", "litre", "piece", "roll", "kg"];
+const stockCatsOf = (settings) =>
+  (settings && Array.isArray(settings.stockCategories) && settings.stockCategories.length) ? settings.stockCategories : STOCK_CATEGORIES;
+const stockUnitsOf = (settings) =>
+  (settings && Array.isArray(settings.stockUnits) && settings.stockUnits.length) ? settings.stockUnits : STOCK_UNITS;
+
+/* A move's effect on stock. Purchase/receipt/return add; issue/wastage take
+   away; an adjustment carries its own sign (the qty may be negative). */
+const MOVE_TYPES = ["Purchase", "Issue", "Return", "Wastage", "Adjustment"];
+const MOVE_SIGN = { Purchase: 1, Return: 1, Adjustment: 1, Issue: -1, Wastage: -1 };
+const moveSigned = (m) => (MOVE_SIGN[m.type] != null ? MOVE_SIGN[m.type] : 1) * (+m.qty || 0);
+
+/* Current stock of one item: the signed sum of its moves. */
+const stockLevel = (moves, itemId) =>
+  (moves || []).filter(m => m.itemId === itemId).reduce((s, m) => s + moveSigned(m), 0);
+
+/* Stock valuation for one item at its recorded unit cost. */
+const stockValue = (moves, item) => stockLevel(moves, item.id) * (+item.unitCost || 0);
+
+/* Below (or at) the reorder level — time to buy more. A zero/blank reorder
+   level never alerts. */
+const isLowStock = (moves, item) => {
+  const lvl = stockLevel(moves, item.id);
+  const re = +item.reorderLevel || 0;
+  return re > 0 && lvl <= re;
+};
+
+/* Items under their reorder level, for the purchasing alert. */
+const lowStockItems = (db) =>
+  (db.stockItems || []).filter(it => isLowStock(db.stockMoves, it));
+
+/* Fabrication jobs of a campaign, and their rolled-up actual cost. */
+const fabJobsOf = (db, orderId) => (db.fabJobs || []).filter(j => j.orderId === orderId);
+const fabActual = (j) => (+j.matCost || 0) + (+j.labour || 0) + (+j.vendorCharge || 0);
+const fabActualTotal = (jobs) => (jobs || []).reduce((s, j) => s + fabActual(j), 0);
+
+/* Charged (on the campaign) vs actual (sum of fab jobs) and the margin. */
+const fabSummary = (db, order) => {
+  const jobs = fabJobsOf(db, order.id);
+  const charged = +order.fabrication || 0;
+  const actual = fabActualTotal(jobs);
+  return { jobs, charged, actual, margin: charged - actual };
+};
+
+const FAB_STAGES = ["Pending", "Design approved", "In progress", "Completed"];
+const FAB_STAGE_CHIP = { Pending: "c-grey", "Design approved": "c-blue", "In progress": "c-yellow", Completed: "c-green" };
+
+/* A fab job needs approval before its material is issued when its actual
+   cost is at/above the admin threshold (settings.fabApproveAbove, 0 = off). */
+const fabNeedsApproval = (settings, job) => {
+  const lim = +(settings && settings.fabApproveAbove) || 0;
+  return lim > 0 && fabActual(job) >= lim;
+};
+
+/* Default campaign checklists (admin-editable via settings). */
+const DEPLOY_CHECK = ["Vehicles fabricated & QC passed", "Board/flex fitted", "Driver briefed & route shared", "Start photos captured", "Customer informed of go-live"];
+const RETURN_CHECK = ["Vehicles returned", "Board/flex removed or retained per contract", "Vehicle condition checked", "Completion photos captured", "Customer sign-off obtained"];
+const deployCheckOf = (settings) =>
+  (settings && Array.isArray(settings.deployCheck) && settings.deployCheck.length) ? settings.deployCheck : DEPLOY_CHECK;
+const returnCheckOf = (settings) =>
+  (settings && Array.isArray(settings.returnCheck) && settings.returnCheck.length) ? settings.returnCheck : RETURN_CHECK;
+/* Checklist state lives on the order: order.deployDone / order.returnDone are
+   arrays of the ticked labels. */
+const checkDone = (order, field, label) => (order[field] || []).includes(label);
+const toggleCheck = (order, field, label) => {
+  const cur = order[field] || [];
+  return { ...order, [field]: cur.includes(label) ? cur.filter(x => x !== label) : [...cur, label] };
+};
+
+/* ---------- presentational forms (props-driven, wired in App) ---------- */
+
+function StockItemForm({ init, settings, onSave, onDelete, onClose }) {
+  const [f, set] = useState(init || { name: "", category: stockCatsOf(settings)[0], unit: stockUnitsOf(settings)[0], reorderLevel: "", unitCost: "", supplier: "", note: "" });
+  const u = (k) => (e) => set({ ...f, [k]: e.target.value });
+  return (
+    <Sheet title={init ? "Edit material" : "Add material"} onClose={onClose}>
+      <F label="Material name"><input value={f.name} onChange={u("name")} placeholder="Star flex 440 gsm" /></F>
+      <div className="vz-2">
+        <F label="Category"><select value={f.category} onChange={u("category")}>{stockCatsOf(settings).map(c => <option key={c}>{c}</option>)}</select></F>
+        <F label="Unit"><select value={f.unit} onChange={u("unit")}>{stockUnitsOf(settings).map(c => <option key={c}>{c}</option>)}</select></F>
+      </div>
+      <div className="vz-2">
+        <F label="Reorder level"><input type="number" value={f.reorderLevel} onChange={u("reorderLevel")} inputMode="numeric" placeholder="alert at/below" /></F>
+        <F label="Unit cost ₹"><input type="number" value={f.unitCost} onChange={u("unitCost")} inputMode="numeric" placeholder="for valuation" /></F>
+      </div>
+      <F label="Supplier"><input value={f.supplier} onChange={u("supplier")} placeholder="optional" /></F>
+      <button className="vz-btn" disabled={!f.name.trim()}
+        onClick={() => onSave({ ...f, id: f.id || uid(), name: f.name.trim(), reorderLevel: +f.reorderLevel || 0, unitCost: +f.unitCost || 0 })}>Save material</button>
+      {init && onDelete && <button className="vz-btn warn" onClick={() => onDelete(init.id)}>Delete material</button>}
+    </Sheet>
+  );
+}
+
+function StockMoveForm({ items, initItemId, onSave, onClose }) {
+  const [f, set] = useState({ itemId: initItemId || items[0]?.id || "", type: "Purchase", qty: "", date: today(), ref: "", note: "" });
+  const u = (k) => (e) => set({ ...f, [k]: e.target.value });
+  const item = items.find(x => x.id === f.itemId);
+  const adj = f.type === "Adjustment";
+  return (
+    <Sheet title="Stock movement" onClose={onClose}>
+      <F label="Material"><select value={f.itemId} onChange={u("itemId")}>{items.map(x => <option key={x.id} value={x.id}>{x.name}</option>)}</select></F>
+      <div className="vz-2">
+        <F label="Type"><select value={f.type} onChange={u("type")}>{MOVE_TYPES.map(k => <option key={k}>{k}</option>)}</select></F>
+        <F label={"Quantity" + (item ? " (" + item.unit + ")" : "")}><input type="number" value={f.qty} onChange={u("qty")} inputMode="numeric" placeholder={adj ? "+ in / - out" : ""} /></F>
+      </div>
+      <div className="vz-2">
+        <F label="Date"><input type="date" value={f.date} onChange={u("date")} /></F>
+        <F label="Reference"><input value={f.ref} onChange={u("ref")} placeholder="bill / campaign" /></F>
+      </div>
+      <F label="Note"><input value={f.note} onChange={u("note")} /></F>
+      {adj && <div className="vz-meta" style={{ marginTop:-4, marginBottom:6 }}>Adjustment: enter a negative quantity to write stock down, positive to write it up.</div>}
+      <button className="vz-btn" disabled={!f.itemId || !(+f.qty)}
+        onClick={() => onSave({ ...f, id: uid(), qty: +f.qty || 0 })}>Record movement</button>
+    </Sheet>
+  );
+}
+
+function FabJobForm({ init, order, vehicles, items, settings, onSave, onDelete, onClose }) {
+  const [f, set] = useState(init || {
+    orderId: order.id, vehicleId: (order.vehicleIds || [])[0] || "", spec: "", dimensions: order.boardSize || "",
+    itemId: items[0]?.id || "", matQty: "", wastageQty: "", matCost: "", labour: "", vendorCharge: "", vendor: "",
+    stage: "Pending", customerApproved: false, qcPassed: false, startDate: "", dueDate: "", doneDate: "", note: "", materialIssued: false,
+  });
+  const u = (k) => (e) => set({ ...f, [k]: e.target.value });
+  const item = items.find(x => x.id === f.itemId);
+  const actual = fabActual(f);
+  return (
+    <Sheet title={init ? "Fabrication job" : "New fabrication job"} onClose={onClose}>
+      <div className="vz-2">
+        <F label="Vehicle"><select value={f.vehicleId} onChange={u("vehicleId")}>
+          <option value="">— unassigned —</option>
+          {(order.vehicleIds || []).map(id => { const v = vehicles.find(x => x.id === id); return <option key={id} value={id}>{v ? v.plate : id}</option>; })}
+        </select></F>
+        <F label="Stage"><select value={f.stage} onChange={u("stage")}>{FAB_STAGES.map(s => <option key={s}>{s}</option>)}</select></F>
+      </div>
+      <F label="Design / specification"><textarea rows={2} value={f.spec} onChange={u("spec")} placeholder="Artwork, colours, finish…" /></F>
+      <F label="Dimensions"><input value={f.dimensions} onChange={u("dimensions")} /></F>
+      <label className="vz-check" style={{ marginBottom:6 }}><input type="checkbox" checked={!!f.customerApproved} onChange={e => set({ ...f, customerApproved: e.target.checked })} />Customer approved the design</label>
+      <div className="vz-eyebrow" style={{ marginTop:4 }}>Material & cost</div>
+      <div className="vz-2">
+        <F label="Material"><select value={f.itemId} onChange={u("itemId")}>
+          <option value="">— none —</option>
+          {items.map(x => <option key={x.id} value={x.id}>{x.name}</option>)}
+        </select></F>
+        <F label={"Qty used" + (item ? " (" + item.unit + ")" : "")}><input type="number" value={f.matQty} onChange={u("matQty")} inputMode="numeric" /></F>
+      </div>
+      <div className="vz-2">
+        <F label={"Wastage" + (item ? " (" + item.unit + ")" : "")}><input type="number" value={f.wastageQty} onChange={u("wastageQty")} inputMode="numeric" placeholder="optional" /></F>
+        <F label="Material cost ₹"><input type="number" value={f.matCost} onChange={u("matCost")} inputMode="numeric" /></F>
+      </div>
+      {item && (+f.matQty || +f.wastageQty) ? (
+        <div className="vz-meta" style={{ marginTop:-4, marginBottom:6 }}>Suggested cost {inr(Math.round(((+f.matQty || 0) + (+f.wastageQty || 0)) * (+item.unitCost || 0)))} at {inr(+item.unitCost || 0)}/{item.unit}.</div>
+      ) : null}
+      <div className="vz-2">
+        <F label="Labour ₹"><input type="number" value={f.labour} onChange={u("labour")} inputMode="numeric" /></F>
+        <F label="Vendor charge ₹"><input type="number" value={f.vendorCharge} onChange={u("vendorCharge")} inputMode="numeric" /></F>
+      </div>
+      <F label="Vendor / workshop"><input value={f.vendor} onChange={u("vendor")} placeholder="optional" /></F>
+      <div className="vz-2">
+        <F label="Start date"><input type="date" value={f.startDate} onChange={u("startDate")} /></F>
+        <F label="Due date"><input type="date" value={f.dueDate} onChange={u("dueDate")} /></F>
+      </div>
+      <label className="vz-check" style={{ marginBottom:6 }}><input type="checkbox" checked={!!f.qcPassed} onChange={e => set({ ...f, qcPassed: e.target.checked })} />Quality check passed</label>
+      <F label="Note"><input value={f.note} onChange={u("note")} /></F>
+      <div className="vz-kv" style={{ borderBottom:"none" }}><span>Actual cost (material + labour + vendor)</span><b className="vz-money">{inr(actual)}</b></div>
+      {fabNeedsApproval(settings, f) && !f.approvedBy && <div className="vz-meta" style={{ color:"#8A6100", marginBottom:4 }}>At/above ₹{(+settings.fabApproveAbove).toLocaleString("en-IN")} — needs a manager/admin to issue material.</div>}
+      <button className="vz-btn"
+        onClick={() => onSave({ ...f, id: f.id || uid(), matQty: +f.matQty || 0, wastageQty: +f.wastageQty || 0, matCost: +f.matCost || 0, labour: +f.labour || 0, vendorCharge: +f.vendorCharge || 0 })}>Save fabrication job</button>
+      {init && onDelete && <button className="vz-btn warn" onClick={() => onDelete(init.id)}>Delete job</button>}
+    </Sheet>
+  );
+}
+
 /* photo capture: shrink + burn a GPS/time stamp into the image */
 const processShot = (file, lines) =>
   new Promise((resolve, reject) => {
@@ -2244,7 +2441,7 @@ const blankData = () => ({
   users: [], vendors: [], suppliers: [], vehicles: [], drivers: [], managers: [], staff: [], orders: [], payments: [], jobs: [],
   advances: [], creditNotes: [], expenses: [], payruns: [], pettyTopups: [], bankClears: [], kmLogs: [], staffOuts: [], wageRates: [], weekNotes: [], dutyAdj: [],
   fuelCards: [], fuelTxns: [], followups: [], tallyMarks: [], vouchers: [], filings: [],
-  leads: [], leadActs: [], crmCfg: [], audit: [], approvals: [],
+  leads: [], leadActs: [], crmCfg: [], audit: [], approvals: [], stockItems: [], stockMoves: [], fabJobs: [],
   proofs: [], renewals: [], attendance: [], occasions: [], reminderLog: {}, snoozes: {}, session: "", role: "", userId: "", mgr: null,
   adminToken: "", adminName: "", adminRole: "", adminEmail: "", payLinks: [],
   tombstones: [], lastSync: "", lastPush: "",
@@ -2257,12 +2454,14 @@ const SYNC_KEYS = { vendors:"vendor", suppliers:"supplier", orders:"order", paym
                     advances:"advance", creditNotes:"creditnote", expenses:"expense", payruns:"payrun", pettyTopups:"pettytopup",
                     fuelCards:"fuelcard", fuelTxns:"fueltxn", followups:"followup", tallyMarks:"tallymark", vouchers:"voucher", filings:"filing",
                     bankClears:"bankclear", kmLogs:"kmlog", staffOuts:"staffout", wageRates:"wagerate", weekNotes:"weeknote", dutyAdj:"dutyadj",
-                    leads:"lead", leadActs:"leadact", crmCfg:"crmcfg", audit:"audit", approvals:"approval" };
+                    leads:"lead", leadActs:"leadact", crmCfg:"crmcfg", audit:"audit", approvals:"approval",
+                    stockItems:"stockitem", stockMoves:"stockmove", fabJobs:"fabjob" };
 const SYNC_KEY_OF = { vendor:"vendors", supplier:"suppliers", order:"orders", payment:"payments", vehicle:"vehicles", staff:"staff",
                       advance:"advances", creditnote:"creditNotes", expense:"expenses", payrun:"payruns", pettytopup:"pettyTopups",
                       fuelcard:"fuelCards", fueltxn:"fuelTxns", followup:"followups", tallymark:"tallyMarks", voucher:"vouchers", filing:"filings",
                       bankclear:"bankClears", kmlog:"kmLogs", staffout:"staffOuts", wagerate:"wageRates", weeknote:"weekNotes", dutyadj:"dutyAdj",
-                      lead:"leads", leadact:"leadActs", crmcfg:"crmCfg", audit:"audit", approval:"approvals" };
+                      lead:"leads", leadact:"leadActs", crmcfg:"crmCfg", audit:"audit", approval:"approvals",
+                      stockitem:"stockItems", stockmove:"stockMoves", fabjob:"fabJobs" };
 
 /* Festival / occasion campaigns to remind customers about ahead of time.
    Dates are approximate — the admin can edit or add more. Reminders fire at each offset. */
@@ -8186,6 +8385,7 @@ function VibeCRM() {
   const [dashCampaignId, setDashCampaignId] = useState("");
   const [pickVeh, setPickVeh] = useState("");
   const [fieldVeh, setFieldVeh] = useState("");
+  const [fieldView, setFieldView] = useState("photos");
   const [q, setQ] = useState("");
   const [openOrder, setOpenOrder] = useState(null);
   const [openProof, setOpenProof] = useState(null);
@@ -9608,6 +9808,161 @@ function VibeCRM() {
     setSheet(null);
   };
 
+  /* ---- Phase 6 Operations: handlers (fabrication, inventory, evidence) ---- */
+  const saveStockItem = (x) => { put("stockItems", x); logAudit("Material saved", "stockitem", x.id, x.name); setSheet(null); };
+  const deleteStockItem = (id) => { const it = (db.stockItems || []).find(i => i.id === id); drop("stockItems", id); logAudit("Material deleted", "stockitem", id, it ? it.name : id); setSheet(null); };
+  const saveStockMove = (m) => {
+    put("stockMoves", m);
+    const it = (db.stockItems || []).find(i => i.id === m.itemId);
+    logAudit("Stock " + m.type, "stockitem", m.itemId, (it ? it.name : m.itemId) + " " + (moveSigned(m) > 0 ? "+" : "") + moveSigned(m) + (it ? " " + it.unit : "") + (m.ref ? " (" + m.ref + ")" : ""));
+    setSheet(null);
+  };
+  const saveFabJob = (j) => {
+    put("fabJobs", j);
+    const o = (db.orders || []).find(x => x.id === j.orderId);
+    logAudit("Fabrication job saved", "order", j.orderId, (o ? o.no : "") + " · " + j.stage + " · actual " + inr(fabActual(j)));
+    setSheet(null);
+  };
+  const deleteFabJob = (id) => { drop("fabJobs", id); setSheet(null); };
+
+  /* Issue a fab job's material: posts Issue (+ Wastage) moves that reduce the
+     linked item's stock, once, and stamps the job. Over the admin threshold it
+     needs a manager/admin. This is the auditable stock reduction. */
+  const issueFabMaterial = (job) => {
+    if (job.materialIssued) { setToast("Material already issued for this job"); return; }
+    if (!job.itemId) { setToast("Pick a material on the job first"); return; }
+    if (fabNeedsApproval(db.settings, job) && !perm.fleetEdit) { setToast("A manager or admin must approve this material issue"); return; }
+    const item = (db.stockItems || []).find(i => i.id === job.itemId);
+    if (!item) { setToast("Material not found"); return; }
+    const o = (db.orders || []).find(x => x.id === job.orderId);
+    const veh = (db.vehicles || []).find(v => v.id === job.vehicleId);
+    const ref = (o ? o.no : "") + (veh ? " · " + veh.plate : "");
+    const base = { itemId: item.id, date: today(), fabJobId: job.id, by: meId.name };
+    if (+job.matQty > 0) put("stockMoves", { ...base, id: uid(), type: "Issue", qty: +job.matQty, ref: "Fab " + ref, note: "Fabrication material" });
+    if (+job.wastageQty > 0) put("stockMoves", { ...base, id: uid(), type: "Wastage", qty: +job.wastageQty, ref: "Fab " + ref, note: "Fabrication wastage" });
+    put("fabJobs", { ...job, materialIssued: true, approvedBy: fabNeedsApproval(db.settings, job) ? meId.name : (job.approvedBy || "") });
+    const tot = (+job.matQty || 0) + (+job.wastageQty || 0);
+    logAudit("Fab material issued", "order", job.orderId, item.name + " ×" + tot + " " + item.unit + (ref ? " (" + ref + ")" : ""));
+    setToast("Stock issued: " + item.name + " ×" + tot + " " + item.unit);
+  };
+
+  /* Tick/untick a campaign deployment or return checklist item. */
+  const toggleOrderCheck = (o, field, label) => put("orders", toggleCheck(o, field, label));
+
+  /* Inventory surface (a seg on the Field page). */
+  const InventoryView = () => {
+    const items = db.stockItems || [];
+    const low = lowStockItems(db);
+    const totalVal = items.reduce((s, it) => s + stockValue(db.stockMoves, it), 0);
+    const moves = [...(db.stockMoves || [])].sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, 12);
+    return (
+      <>
+        <div className="vz-grid" style={{ marginBottom:10 }}>
+          <IconStat icon="fleet" label="Materials" value={items.length} sub="in the store" />
+          <IconStat icon="alert" c={low.length ? "red" : "green"} label="Low on stock" value={low.length} sub="at/below reorder" />
+          <IconStat icon="money" c="blue" label="Stock value" value={inr(totalVal)} sub="at unit cost" />
+        </div>
+        <div className="vz-inline" style={{ marginBottom:10, gap:8 }}>
+          <button className="vz-btn" style={{ flex:1 }} onClick={() => setSheet({ type:"stockitem" })}>+ Material</button>
+          <button className="vz-btn" style={{ flex:1 }} disabled={!items.length} onClick={() => setSheet({ type:"stockmove" })}>+ Movement</button>
+        </div>
+        {low.length > 0 && (
+          <div className="vz-card" style={{ borderLeft:"3px solid #E5484D", marginBottom:10 }}>
+            <div className="vz-title" style={{ fontSize:13, marginBottom:4 }}>Reorder soon</div>
+            {low.map(it => <div className="vz-kv" key={it.id}><span>{it.name}</span><b style={{ color:"#E5484D" }}>{stockLevel(db.stockMoves, it.id)} {it.unit}</b></div>)}
+          </div>
+        )}
+        <div className="vz-eyebrow">Materials</div>
+        {items.length === 0 && <Empty head="No materials yet" sub="Add flex, vinyl, inks and other consumables." />}
+        {items.map(it => {
+          const lvl = stockLevel(db.stockMoves, it.id), lowIt = isLowStock(db.stockMoves, it);
+          return (
+            <div className="vz-card" key={it.id}>
+              <div className="vz-row">
+                <div><div className="vz-title">{it.name}</div><div className="vz-meta">{it.category}{it.supplier ? " · " + it.supplier : ""}</div></div>
+                <div style={{ textAlign:"right" }}>
+                  <Chip c={lowIt ? "c-red" : "c-green"}>{lvl} {it.unit}</Chip>
+                  <div className="vz-meta" style={{ marginTop:4 }}>{inr(stockValue(db.stockMoves, it))}</div>
+                </div>
+              </div>
+              <div className="vz-inline" style={{ marginTop:8, gap:6, flexWrap:"wrap", alignItems:"center" }}>
+                <button className="vz-chip c-blue" onClick={() => setSheet({ type:"stockmove", itemId:it.id })}>Movement</button>
+                <button className="vz-chip c-grey" onClick={() => setSheet({ type:"stockitem", data:it })}>Edit</button>
+                <span className="vz-meta">reorder at {it.reorderLevel || "—"}</span>
+              </div>
+            </div>
+          );
+        })}
+        <div className="vz-eyebrow">Recent movements</div>
+        {moves.length === 0 && <div className="vz-meta">No movements yet.</div>}
+        {moves.map(m => {
+          const it = items.find(x => x.id === m.itemId), sg = moveSigned(m);
+          return (
+            <div className="vz-kv" key={m.id}>
+              <span>{dmy(m.date)} · {m.type} · {it ? it.name : "—"}{m.ref ? " · " + m.ref : ""}</span>
+              <b style={{ color: sg < 0 ? "#E5484D" : "#178951" }}>{sg > 0 ? "+" : ""}{sg} {it ? it.unit : ""}</b>
+            </div>
+          );
+        })}
+      </>
+    );
+  };
+
+  /* Fabrication block inside a campaign's detail. */
+  const FabSection = (o) => {
+    const { jobs, charged, actual, margin } = fabSummary(db, o);
+    return (
+      <>
+        <div className="vz-eyebrow">Fabrication <button onClick={() => setSheet({ type:"fabjob", orderId:o.id })}>+ Job</button></div>
+        <div className="vz-card">
+          <div className="vz-kv"><span>Charged to customer</span><b className="vz-money">{inr(charged)}</b></div>
+          <div className="vz-kv"><span>Actual cost ({jobs.length} job{jobs.length === 1 ? "" : "s"})</span><b className="vz-money">{inr(actual)}</b></div>
+          <div className="vz-kv" style={{ borderBottom:"none" }}><span style={{ fontWeight:700 }}>Margin</span><b className="vz-money" style={{ color: margin >= 0 ? "#178951" : "#E5484D" }}>{inr(margin)}</b></div>
+        </div>
+        {jobs.length === 0 && <div className="vz-meta" style={{ marginBottom:6 }}>No fabrication jobs yet.</div>}
+        {jobs.map(j => {
+          const v = db.vehicles.find(x => x.id === j.vehicleId), it = db.stockItems.find(x => x.id === j.itemId);
+          return (
+            <div className="vz-card" key={j.id}>
+              <div className="vz-row">
+                <div><div className="vz-title" style={{ fontSize:13 }}>{v ? v.plate : "Unassigned"}</div>
+                  <div className="vz-meta">{j.spec ? j.spec.slice(0, 48) : "(no spec)"}{it ? " · " + it.name + " ×" + (j.matQty || 0) + " " + it.unit : ""}</div></div>
+                <Chip c={FAB_STAGE_CHIP[j.stage] || "c-grey"}>{j.stage}</Chip>
+              </div>
+              <div className="vz-inline" style={{ marginTop:8, gap:6, flexWrap:"wrap", alignItems:"center" }}>
+                {j.customerApproved && <span className="vz-chip c-green">Design ✓</span>}
+                {j.qcPassed && <span className="vz-chip c-green">QC ✓</span>}
+                <span className="vz-meta">actual {inr(fabActual(j))}</span>
+                {!j.materialIssued && j.itemId && (+j.matQty || +j.wastageQty) > 0 && <button className="vz-chip c-yellow" onClick={() => issueFabMaterial(j)}>Issue material</button>}
+                {j.materialIssued && <span className="vz-chip c-blue">Material issued</span>}
+                <button className="vz-chip c-grey" onClick={() => setSheet({ type:"fabjob", orderId:o.id, data:j })}>Edit</button>
+              </div>
+            </div>
+          );
+        })}
+      </>
+    );
+  };
+
+  /* Deployment & return checklist block inside a campaign's detail. */
+  const ChecklistSection = (o) => {
+    const rows = (field, labels) => labels.map(lbl => (
+      <label className="vz-check" key={lbl} style={{ marginBottom:4 }}>
+        <input type="checkbox" checked={checkDone(o, field, lbl)} onChange={() => toggleOrderCheck(o, field, lbl)} />{lbl}
+      </label>
+    ));
+    const dep = deployCheckOf(db.settings), ret = returnCheckOf(db.settings);
+    const depN = (o.deployDone || []).length, retN = (o.returnDone || []).length;
+    return (
+      <>
+        <div className="vz-eyebrow">Deployment checklist <span style={{ textTransform:"none", letterSpacing:0 }}>{depN}/{dep.length}</span></div>
+        {rows("deployDone", dep)}
+        <div className="vz-eyebrow">Return checklist <span style={{ textTransform:"none", letterSpacing:0 }}>{retN}/{ret.length}</span></div>
+        {rows("returnDone", ret)}
+      </>
+    );
+  };
+
   const OrderDetail = () => {
     const o = orderOf(openOrder);
     if (!o) return null;
@@ -9683,6 +10038,9 @@ function VibeCRM() {
             <img key={p.id} className="vz-thumb sm" src={pics[p.photoId] || p.photoUrl} alt="" onClick={() => { setOpenOrder(null); setOpenProof(p.id); }} />
           ) : null)}
         </div>
+
+        {FabSection(o)}
+        {ChecklistSection(o)}
 
         <div className="vz-eyebrow">Payment schedule <button onClick={() => setSheet({ type:"payschedule", id:o.id })}>Edit</button></div>
         {milestoneState(o, paidOn(o.id)).rows.map(mr => (
@@ -9783,6 +10141,11 @@ function VibeCRM() {
     const latest = db.proofs.length ? db.proofs.reduce((mx, p) => (p.at > mx ? p.at : mx), db.proofs[0].at) : null;
     return (
       <>
+        <div className="vz-seg" style={{ marginBottom:10 }}>
+          <button data-on={fieldView !== "inventory" ? "1" : "0"} onClick={() => setFieldView("photos")}>Photo evidence</button>
+          <button data-on={fieldView === "inventory" ? "1" : "0"} onClick={() => setFieldView("inventory")}>Materials &amp; stock</button>
+        </div>
+        {fieldView === "inventory" ? <InventoryView /> : <>
         {db.proofs.length > 0 && (
           <div className="vz-grid" style={{ marginBottom:10 }}>
             <IconStat icon="camera" label="Photos on file" value={db.proofs.length} sub="geo-stamped" />
@@ -9847,6 +10210,7 @@ function VibeCRM() {
             </div>
           ));
         })()}
+        </>}
       </>
     );
   };
@@ -11110,6 +11474,20 @@ function VibeCRM() {
           return <label key={doc.k} className="vz-check" style={{ margin:0 }}><input type="checkbox" checked={on} onChange={toggle} />{doc.full}</label>;
         })}
       </div>
+      <div className="vz-eyebrow" style={{ marginTop:4 }}>Operations &amp; inventory</div>
+      <F label="Fabrication cost that needs approval before material is issued ₹">
+        <input type="number" value={db.settings.fabApproveAbove || ""} onChange={e => setSetting("fabApproveAbove", +e.target.value || 0)} inputMode="numeric" placeholder="0 = never" />
+      </F>
+      <div className="vz-2">
+        <F label="Stock categories (comma)"><input value={stockCatsOf(db.settings).join(", ")} onChange={e => setSetting("stockCategories", e.target.value.split(",").map(s => s.trim()).filter(Boolean))} /></F>
+        <F label="Stock units (comma)"><input value={stockUnitsOf(db.settings).join(", ")} onChange={e => setSetting("stockUnits", e.target.value.split(",").map(s => s.trim()).filter(Boolean))} /></F>
+      </div>
+      <F label="Deployment checklist (one per line)">
+        <textarea rows={3} value={deployCheckOf(db.settings).join(String.fromCharCode(10))} onChange={e => setSetting("deployCheck", e.target.value.split(String.fromCharCode(10)).map(s => s.trim()).filter(Boolean))} />
+      </F>
+      <F label="Return checklist (one per line)">
+        <textarea rows={3} value={returnCheckOf(db.settings).join(String.fromCharCode(10))} onChange={e => setSetting("returnCheck", e.target.value.split(String.fromCharCode(10)).map(s => s.trim()).filter(Boolean))} />
+      </F>
       <div className="vz-tog">
         <p>Notifications on this device<small>Shows an alert for overdue papers and payments while the app is open</small></p>
         <Toggle on={db.settings.browserAlerts} onChange={askNotify} />
@@ -11843,6 +12221,9 @@ function VibeCRM() {
           }} />
       )}
       {sheet?.type === "job" && <JobForm vehicles={db.vehicles} onClose={() => setSheet(null)} onSave={saveFleetJob} />}
+      {sheet?.type === "stockitem" && <StockItemForm init={sheet.data} settings={db.settings} onClose={() => setSheet(null)} onSave={saveStockItem} onDelete={deleteStockItem} />}
+      {sheet?.type === "stockmove" && <StockMoveForm items={db.stockItems} initItemId={sheet.itemId} onClose={() => setSheet(null)} onSave={saveStockMove} />}
+      {sheet?.type === "fabjob" && orderOf(sheet.orderId) && <FabJobForm init={sheet.data} order={orderOf(sheet.orderId)} vehicles={db.vehicles} items={db.stockItems} settings={db.settings} onClose={() => setSheet(null)} onSave={saveFabJob} onDelete={deleteFabJob} />}
 
       {invAsk && (() => {
         const o = invAsk.order;

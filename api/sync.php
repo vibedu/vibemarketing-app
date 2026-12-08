@@ -17,6 +17,7 @@ $myEmail = strtolower((string) $meRow['email']);
 const SALES_READ  = ['vendor', 'order', 'payment', 'followup', 'vehicle', 'kmlog', 'lead', 'leadact', 'crmcfg', 'approval'];
 const SALES_WRITE = ['vendor', 'order', 'followup', 'lead', 'leadact', 'audit', 'approval'];
 const CRM_OWNED   = ['lead', 'leadact'];                            // carry ownerEmail; a salesperson only ever handles their own
+const OPS_KINDS   = ['fabjob', 'stockitem', 'stockmove'];           // operations: office staff only, not sales or finance
 function is_admin_role($role) { return $role === 'Super Admin' || $role === 'Admin'; }
 function may_read($role, $kind) {
   if ($kind === 'audit')       return is_admin_role($role);         // the audit log is for the admins
@@ -27,6 +28,7 @@ function may_read($role, $kind) {
 function may_write($role, $kind) {
   if ($kind === 'crmcfg')      return $role !== 'Salesperson' && $role !== 'Finance';   // team, round-robin, lists
   if ($kind === 'approval')    return $role !== 'Finance';   // finance doesn't price; a salesperson may only *ask* (enforced below)
+  if (in_array($kind, OPS_KINDS, true)) return $role !== 'Finance' && $role !== 'Salesperson';
   if ($role === 'Salesperson') return in_array($kind, SALES_WRITE, true);
   if ($role === 'Finance')     return $kind !== 'vehicle' && !in_array($kind, CRM_OWNED, true);
   return true;
@@ -34,12 +36,13 @@ function may_write($role, $kind) {
 function may_delete($role, $kind) {
   if ($kind === 'audit')    return false;                           // never
   if ($kind === 'approval') return false;                           // the decision trail stays
+  if ($kind === 'stockmove') return false;                          // the stock ledger is append-only
   if ($kind === 'leadact') return is_admin_role($role);             // history is not for ordinary users to remove
   return $role !== 'Salesperson';
 }
 function owner_of($data) { return strtolower((string) (is_array($data) ? ($data['ownerEmail'] ?? '') : '')); }
 
-const SYNC_KINDS = ['vendor', 'supplier', 'order', 'payment', 'vehicle', 'staff', 'advance', 'creditnote', 'expense', 'payrun', 'pettytopup', 'fuelcard', 'fueltxn', 'followup', 'tallymark', 'voucher', 'filing', 'bankclear', 'kmlog', 'staffout', 'wagerate', 'weeknote', 'dutyadj', 'lead', 'leadact', 'crmcfg', 'audit', 'approval'];
+const SYNC_KINDS = ['vendor', 'supplier', 'order', 'payment', 'vehicle', 'staff', 'advance', 'creditnote', 'expense', 'payrun', 'pettytopup', 'fuelcard', 'fueltxn', 'followup', 'tallymark', 'voucher', 'filing', 'bankclear', 'kmlog', 'staffout', 'wagerate', 'weeknote', 'dutyadj', 'lead', 'leadact', 'crmcfg', 'audit', 'approval', 'fabjob', 'stockitem', 'stockmove'];
 
 /* Say plainly when the table hasn't been created yet, rather than dying with an
    empty 500 that reaches the app as "could not send changes". */
