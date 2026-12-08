@@ -2394,6 +2394,179 @@ const Chip = ({ c, children }) => <span className={"vz-chip " + c}>{children}</s
    within their configured limit, an admin beyond it (enforced in
    api/sync.php, not only here).
    ===================================================================== */
+/* =====================================================================
+   PAYMENTS — explicit payment schedules & milestones, per-milestone
+   collection tracking, and a reconciliation view (ERP 2.0 phase 4).
+
+   Built on the existing payment/Razorpay plumbing (db.payments,
+   razorpay_link.php / razorpay_webhook.php, which already verify the
+   webhook signature and are idempotent). This adds the blueprint's
+   payment schedule: 100% advance, 50/50, or custom milestones (e.g.
+   30/40/30), each with its own due date and paid/pending state. A
+   campaign with no schedule of its own falls back to its advance % — so
+   every existing campaign keeps behaving exactly as before.
+   ===================================================================== */
+const PAY_PLANS = {
+  full:   { label: "100% advance", make: () => [ { id: "m_adv", label: "Full payment before start", pct: 100, dueDays: 0 } ] },
+  split:  { label: "50% advance, 50% balance", make: () => [
+    { id: "m_adv", label: "Advance at confirmation", pct: 50, dueDays: 0 },
+    { id: "m_bal", label: "Balance by the midpoint", pct: 50, dueDays: null } ] },  // null → midpoint
+  custom: { label: "Custom milestones", make: (o) => defaultCustom(o) },
+};
+function defaultCustom(o) {
+  return [
+    { id: "m1", label: "Advance", pct: 30, dueDays: 0 },
+    { id: "m2", label: "Before deployment", pct: 40, dueDays: null },
+    { id: "m3", label: "On completion", pct: 30, dueDays: -1 },  // -1 → campaign end
+  ];
+}
+/* The schedule a campaign has, or the one its advance % implies. */
+function rawSchedule(o) {
+  if (Array.isArray(o.milestones) && o.milestones.length) return o.milestones;
+  const pct = advanceRate(o);
+  if (pct >= 100) return [ { id: "m_adv", label: "Full payment before start", pct: 100, dueDays: 0 } ];
+  if (pct <= 0)   return [ { id: "m_end", label: "Payment on completion", pct: 100, dueDays: -1 } ];
+  return [
+    { id: "m_adv", label: "Advance before the vans go out", pct, dueDays: 0 },
+    { id: "m_bal", label: "Balance by the campaign's midpoint", pct: 100 - pct, dueDays: null },
+  ];
+}
+/* Resolve a schedule against the campaign total and dates: real rupee
+   amounts (the last milestone absorbs any rounding so the parts sum to
+   the grand total exactly) and a concrete due date for each. */
+function scheduleOf(o) {
+  if (!o) return [];
+  const total = orderMath(o).total;
+  const { start, end } = effectiveWindow(o);
+  const days = orderMath(o).days || spanDays(start, end) || 0;
+  const mid = addDays(start, Math.floor(days / 2));
+  const ms = rawSchedule(o);
+  let cum = 0;
+  return ms.map((x, i) => {
+    let amt = x.amount != null ? Math.round(+x.amount) : Math.round(total * (+x.pct || 0) / 100);
+    if (i === ms.length - 1) amt = total - cum;              // last absorbs rounding
+    cum += amt;
+    const dueOn = x.dueDate ? x.dueDate
+      : x.dueDays === null ? mid
+      : x.dueDays < 0 ? end
+      : addDays(start, +x.dueDays || 0);
+    return { id: x.id || ("m" + i), label: x.label || ("Instalment " + (i + 1)),
+      pct: +x.pct || 0, amount: amt, cum, dueOn };
+  });
+}
+/* Spread what has been collected across the milestones, earliest first,
+   so each one shows paid / still-due and the campaign shows the next
+   instalment owed. `paid` is the total received on the campaign. */
+function milestoneState(o, paid) {
+  const sch = scheduleOf(o);
+  let left = Math.max(0, +paid || 0);
+  const rows = sch.map(m => {
+    const applied = Math.min(left, m.amount);
+    left -= applied;
+    return { ...m, paid: applied, due: Math.max(0, m.amount - applied), met: applied >= m.amount - 0.5 };
+  });
+  const next = rows.find(r => !r.met) || null;
+  return { rows, next, overpaid: left };
+}
+const sumPct = (ms) => ms.reduce((s, m) => s + (+m.pct || 0), 0);
+
+/* Editor: pick a plan, or build custom milestones. Percentages must add
+   up to 100 before it can be saved. */
+function PaymentScheduleSheet({ order, onSave, onClose }) {
+  const total = orderMath(order).total;
+  const startPlan = Array.isArray(order.milestones) && order.milestones.length ? "custom"
+    : advanceRate(order) >= 100 ? "full" : advanceRate(order) <= 0 ? "custom" : "split";
+  const [plan, setPlan] = useState(startPlan);
+  const [ms, setMs] = useState(() => (Array.isArray(order.milestones) && order.milestones.length
+    ? order.milestones.map((m, i) => ({ ...m, id: m.id || "m" + i }))
+    : rawSchedule(order)));
+  const applyPlan = (p) => { setPlan(p); if (p !== "custom") setMs(PAY_PLANS[p].make(order)); else if (sumPct(ms) !== 100) setMs(defaultCustom(order)); };
+  const setRow = (id, patch) => setMs(ms.map(m => m.id === id ? { ...m, ...patch } : m));
+  const addRow = () => setMs([...ms, { id: "m" + Date.now().toString(36), label: "Instalment", pct: 0, dueDays: 0 }]);
+  const delRow = (id) => setMs(ms.filter(m => m.id !== id));
+  const total100 = Math.abs(sumPct(ms) - 100) < 0.01;
+  const dueWord = (m) => m.dueDays === null ? "midpoint" : (+m.dueDays < 0 ? "end" : (+m.dueDays === 0 ? "start" : "day " + m.dueDays));
+  return (
+    <Sheet title="Payment schedule" onClose={onClose}>
+      <div className="vz-meta" style={{ marginTop:0 }}>How the {inr(total)} is collected. The customer can be sent a payment link for any instalment, and each one tracks its own due date and what has come in.</div>
+      <div className="vz-inline" style={{ flexWrap:"wrap", gap:6, marginBottom:10 }}>
+        {Object.entries(PAY_PLANS).map(([k, p]) => (
+          <button key={k} type="button" className={"vz-chip " + (plan === k ? "c-blue" : "")} onClick={() => applyPlan(k)}>{p.label}</button>
+        ))}
+      </div>
+      {ms.map((m, i) => (
+        <div className="vz-card" key={m.id} style={{ background:"#FAFBFC" }}>
+          <div className="vz-2">
+            <F label="Instalment"><input value={m.label} onChange={e => setRow(m.id, { label: e.target.value })} disabled={plan !== "custom"} /></F>
+            <F label="% of total"><input type="number" inputMode="numeric" value={m.pct} onChange={e => setRow(m.id, { pct: +e.target.value || 0 })} disabled={plan !== "custom"} /></F>
+          </div>
+          <div className="vz-kv"><span>Due at the campaign's <b>{dueWord(m)}</b></span><b className="vz-money">{inr(Math.round(total * (+m.pct || 0) / 100))}</b></div>
+          {plan === "custom" && (
+            <div className="vz-inline" style={{ gap:6, flexWrap:"wrap", marginTop:6 }}>
+              {[["start",0],["midpoint",null],["end",-1]].map(([lbl, v]) => (
+                <button key={lbl} type="button" className={"vz-chip " + ((m.dueDays === v) ? "c-blue" : "")} onClick={() => setRow(m.id, { dueDays: v })}>{lbl}</button>
+              ))}
+              {ms.length > 1 && <button type="button" className="vz-chip c-red" onClick={() => delRow(m.id)}>Remove</button>}
+            </div>
+          )}
+        </div>
+      ))}
+      {plan === "custom" && <button type="button" className="vz-btn alt" onClick={addRow}>+ Add an instalment</button>}
+      <div className="vz-kv" style={{ borderBottom:"none" }}>
+        <span>Total</span><b className="vz-money" style={{ color: total100 ? "#128A4B" : "#B4262A" }}>{sumPct(ms)}%</b>
+      </div>
+      {!total100 && <div className="vz-meta" style={{ color:"#B4262A", marginTop:-4 }}>The instalments must add up to 100%.</div>}
+      <button className="vz-btn" disabled={!total100}
+        onClick={() => onSave(plan === "split" || plan === "full" || plan === "custom"
+          ? ms.map(m => ({ id: m.id, label: m.label, pct: +m.pct || 0, dueDays: m.dueDays === undefined ? 0 : m.dueDays }))
+          : null)}>Save schedule</button>
+    </Sheet>
+  );
+}
+
+/* Finance reconciliation: gateway vs manual receipts, fees, and the
+   capture-vs-settlement gap the blueprint insists on. Reads the existing
+   db.payments (online entries carry mode "Razorpay · <method>"). */
+function ReconciliationSheet({ orders, vendors, payments, onClose }) {
+  const vById = Object.fromEntries((vendors || []).map(v => [v.id, v]));
+  const oById = Object.fromEntries((orders || []).map(o => [o.id, o]));
+  const rows = (payments || []).slice().sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
+  const gateway = rows.filter(p => /razorpay/i.test(p.mode || ""));
+  const manual = rows.filter(p => !/razorpay/i.test(p.mode || ""));
+  const sum = (list) => list.reduce((s, p) => s + (+p.amount || 0), 0);
+  const fees = gateway.reduce((s, p) => s + (+p.gatewayFee || 0) + (+p.feeGst || 0), 0);
+  const unmatched = rows.filter(p => !oById[p.orderId]);
+  const line = (p) => { const o = oById[p.orderId], v = o && vById[o.vendorId];
+    return (
+      <div className="vz-card" key={p.id} style={{ background:"#FAFBFC" }}>
+        <div className="vz-row"><div><div className="vz-title" style={{ fontSize:13 }}>{inr(p.amount)} · {p.kind || "Payment"}</div>
+          <div className="vz-meta" style={{ marginTop:0 }}>{dmy(p.date)} · {p.mode || "—"}{p.ref ? " · " + p.ref : ""}</div></div>
+          <Chip c={p.status === "refunded" ? "c-red" : /razorpay/i.test(p.mode || "") ? "c-green" : "c-grey"}>{p.status || (/razorpay/i.test(p.mode || "") ? "captured" : "manual")}</Chip></div>
+        <div className="vz-meta" style={{ marginTop:4 }}>{o ? (o.no + " · " + (v ? v.name : "—")) : <span style={{ color:"#B4262A" }}>⚠ not matched to any campaign</span>}
+          {(+p.gatewayFee || 0) > 0 && <> · fee {inr(p.gatewayFee)}{(+p.feeGst || 0) > 0 ? " + GST " + inr(p.feeGst) : ""}</>}
+          {p.settlementId ? " · settled " + p.settlementId : (/razorpay/i.test(p.mode || "") ? " · awaiting settlement" : "")}</div>
+      </div>
+    ); };
+  return (
+    <Sheet title="Payment reconciliation" onClose={onClose}>
+      <div className="vz-card">
+        <div className="vz-kv"><span>Gateway (Razorpay) receipts</span><b className="vz-money">{inr(sum(gateway))}</b></div>
+        <div className="vz-kv"><span>Manual receipts (cash / bank / UPI)</span><b className="vz-money">{inr(sum(manual))}</b></div>
+        <div className="vz-kv"><span>Gateway fees + GST on fees</span><b className="vz-money">{inr(fees)}</b></div>
+        <div className="vz-kv" style={{ borderBottom:"none" }}><span style={{ fontWeight:700 }}>Total collected</span><b className="vz-money" style={{ fontSize:16 }}>{inr(sum(rows))}</b></div>
+      </div>
+      <div className="vz-meta" style={{ marginTop:-2 }}>A gateway capture is not the same event as the bank settlement — a captured payment shows here before the money, net of fees, reaches the bank.</div>
+      {unmatched.length > 0 && <div className="vz-meta" style={{ color:"#B4262A" }}>⚠ {unmatched.length} receipt(s) are not matched to a campaign — reconcile these first.</div>}
+      <div className="vz-eyebrow">Gateway · {gateway.length}</div>
+      {gateway.length === 0 && <div className="vz-meta">No online payments yet.</div>}
+      {gateway.map(line)}
+      <div className="vz-eyebrow">Manual · {manual.length}</div>
+      {manual.length === 0 && <div className="vz-meta">No manual receipts yet.</div>}
+      {manual.map(line)}
+    </Sheet>
+  );
+}
+
 const PRICING_DEFAULTS = {
   minRental: 2000,                 // ₹ per vehicle per day; below this needs an approved exception
   rateLocal: 2000,                 // standing daily rate, local campaigns
@@ -4809,16 +4982,12 @@ const bankBookBalance = (db, uptoISO) => {
    written at a different split (rare, but the field exists) never disagrees
    with what this screen demands. */
 const paymentMilestones = (o, v) => {
-  if (!o) return null;
-  const m = orderMath(o);
-  const { start, end } = effectiveWindow(o);
-  const days = m.days || spanDays(start, end) || 0;
-  if (days <= 0) return null;
-  const mid = addDays(start, Math.floor(days / 2));
-  return [
-    { key:"advance", label:"Advance before the vans go out", dueOn: start, cum: m.advance || 0 },
-    { key:"mid", label:"Balance by the campaign's midpoint", dueOn: mid, cum: m.total },
-  ];
+  if (!o || orderMath(o).total <= 0) return null;
+  const sch = scheduleOf(o);
+  if (!sch.length) return null;
+  // Collapse to the alert engine's shape: one checkpoint per instalment,
+  // its cumulative amount so "collected so far" clears them in order.
+  return sch.map(m => ({ key: m.id, label: m.label, dueOn: m.dueOn, cum: m.cum }));
 };
 
 /* One alert per campaign — whichever milestone is first still unmet. A
@@ -9316,6 +9485,14 @@ function VibeCRM() {
           ) : null)}
         </div>
 
+        <div className="vz-eyebrow">Payment schedule <button onClick={() => setSheet({ type:"payschedule", id:o.id })}>Edit</button></div>
+        {milestoneState(o, paidOn(o.id)).rows.map(mr => (
+          <div className="vz-kv" key={mr.id}>
+            <span>{mr.met ? "✓ " : ""}{mr.label} · due {dmy(mr.dueOn)}</span>
+            <b className="vz-money" style={{ color: mr.met ? "#128A4B" : undefined }}>{inr(mr.paid)} / {inr(mr.amount)}</b>
+          </div>
+        ))}
+
         {perm.money && <>
           <div className="vz-eyebrow">Payments</div>
           {db.payments.filter(p => p.orderId === o.id).length === 0 && <div className="vz-meta" style={{ marginBottom:8 }}>Nothing received yet.</div>}
@@ -10435,6 +10612,15 @@ function VibeCRM() {
   };
   const pendingApprovalCount = (db.orders || []).map(o => pricingState(o, db.approvals, priceCfg))
     .filter(s => s.needed && (s.status === "pending" || s.status === "unrequested")).length;
+  /* ---------------- Payments: schedule editing + reconciliation ---------------- */
+  const saveSchedule = (order, milestones) => {
+    put("orders", { ...order, milestones: milestones || [] });
+    logAudit("Payment schedule set", "order", order.id,
+      order.title + " — " + ((milestones && milestones.length) ? milestones.map(m => (+m.pct || 0) + "%").join(" / ") : "default"));
+    setToast("Payment schedule saved");
+    setSheet(null);
+  };
+
 
   const isMine = (l) => (meId.email ? l.ownerEmail === meId.email : l.ownerName === meId.name);
   const logAudit = (action, entity, entityId, summary) => put("audit", { id: "a" + Date.now().toString(36) + uid(), at: new Date().toISOString(),
@@ -10849,6 +11035,16 @@ function VibeCRM() {
         </>
       )}
 
+      {perm.money && (
+        <>
+          <div className="vz-eyebrow">Finance</div>
+          <div className="vz-card">
+            <div className="vz-meta" style={{ marginTop:0 }}>Match online and manual receipts, gateway fees and the capture-vs-settlement gap.</div>
+            <button className="vz-btn alt" style={{ marginTop:10, marginBottom:0 }} onClick={() => setSheet({ type:"reconcile" })}>Payment reconciliation</button>
+          </div>
+        </>
+      )}
+
       <div className="vz-eyebrow">Backup</div>
       <div className="vz-card" style={{ background:"#FFF9E6", borderColor:"#F5DFA0" }}>
         <div className="vz-meta" style={{ marginTop:0, color:"#8A6100" }}>
@@ -11016,6 +11212,8 @@ function VibeCRM() {
       {sheet?.type === "ratecard" && <RateCardSheet settings={db.settings} onSet={(patch) => Object.entries(patch).forEach(([k, v]) => setSetting(k, v))} onClose={() => setSheet(null)} />}
       {sheet?.type === "approvals" && <ApprovalsSheet orders={db.orders} approvals={db.approvals} cfg={priceCfg} vendorOf={vendorOf} myRole={myRoleKey} onDecide={decideApproval} onClose={() => setSheet(null)} />}
       {sheet?.type === "docversions" && (() => { const o = (db.orders || []).find(x => x.id === sheet.id); return o ? <DocVersionsSheet order={o} onClose={() => setSheet(null)} /> : null; })()}
+      {sheet?.type === "payschedule" && (() => { const o = (db.orders || []).find(x => x.id === sheet.id); return o ? <PaymentScheduleSheet order={o} onSave={(ms) => saveSchedule(o, ms)} onClose={() => setSheet(null)} /> : null; })()}
+      {sheet?.type === "reconcile" && <ReconciliationSheet orders={db.orders} vendors={db.vendors} payments={db.payments} onClose={() => setSheet(null)} />}
       {sheet?.type === "crmcfg" && <CrmSettingsSheet cfg={crmCfg} setToast={setToast} onClose={() => setSheet(null)}
         canLoadLogins={perm.users} loadLogins={async () => { const r = await apiGet("admin_users.php"); return Array.isArray(r) ? r : null; }}
         onSave={(c) => { put("crmCfg", { ...c, id:"cfg" }); logAudit("CRM settings changed", "crmcfg", "cfg", c.team.length + " in the sales team"); setSheet(null); setToast("CRM settings saved"); }} />}
