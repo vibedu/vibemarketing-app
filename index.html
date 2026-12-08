@@ -3315,6 +3315,9 @@ function OrderForm({ init, vendors, settings = {}, onSave, onClose, presetVendor
         <F label="Fabrication ₹"><input type="number" value={f.fabrication} onChange={num("fabrication")} inputMode="numeric" min="0" /></F>
         <F label="Flex printing ₹"><input type="number" value={f.flex} onChange={num("flex")} inputMode="numeric" min="0" /></F>
       </div>
+      <F label="Expected direct cost ₹ (for the profitability estimate — optional)">
+        <input type="number" value={f.costBudget || ""} onChange={num("costBudget")} inputMode="numeric" min="0" placeholder="blank = estimate from %" />
+      </F>
       {cfg.fabOptions.length > 0 && (
         <div className="vz-inline" style={{ marginTop:-4, marginBottom:8, flexWrap:"wrap", gap:6, alignItems:"center" }}>
           <span className="vz-meta" style={{ marginTop:0 }}>Fabrication / van:</span>
@@ -5210,7 +5213,11 @@ const campaignPnl = (db, order) => {
   const workshop = (db.jobs || []).filter(j => ids.includes(j.vehicleId)
     && String(j.date || "") >= winStart && String(j.date || "") <= winEnd)
     .reduce((s, j) => s + (+j.cost || 0), 0);
-  const production = (+order.fabrication || 0) + (+order.flex || 0);
+  // Fabrication cost: the real cost from phase-6 fab jobs when any exist, else
+  // the amount charged as a rough stand-in. Flex has no job record of its own,
+  // so its charged amount still stands in for its cost.
+  const fabReal = fabActualTotal(fabJobsOf(db, order.id));
+  const production = (fabReal > 0 ? fabReal : (+order.fabrication || 0)) + (+order.flex || 0);
   /* Money out that belongs to this campaign: anything booked directly against
      it, plus running costs on its vans while it was on the road — shared the
      same way the wages are when a van carried two brands at once. */
@@ -5228,9 +5235,144 @@ const campaignPnl = (db, order) => {
   const cost = wages + battas + workshop + production + running;
   // Margin is worked on the money we keep — GST collected belongs to the
   // government, and counting it as revenue flattered every campaign by 18%.
-  return { m, revenue: m.sub, wages, battas, workshop, production, running, cost,
+  const flexCost = +order.flex || 0;
+  return { m, revenue: m.sub, wages, battas, workshop, production, fabReal, flexCost, running, cost,
            margin: m.sub - cost, dutyDays: Math.round(dutyDays * 10) / 10 };
 };
+
+/* =====================================================================
+   ERP 2.0 Phase 7 — Finance: campaign profitability (estimated vs actual)
+   ---------------------------------------------------------------------
+   The app already has a finance module (expenses tagged to campaign /
+   vehicle / vendor, a P&L, a campaign-profit CSV built on campaignPnl).
+   Phase 7 does NOT replace it. It:
+
+     - teaches campaignPnl to use the REAL fabrication cost from phase-6
+       fab jobs, instead of the amount charged as a stand-in, so margin is
+       honest;
+     - adds the ESTIMATED side the blueprint asks for (a per-campaign cost
+       budget, or an admin percentage of revenue) next to the ACTUAL;
+     - renders a viewable profitability screen with drill-down to the
+       underlying expenses and fabrication jobs, and flags thin cost
+       capture.
+
+   Revenue excludes GST throughout (GST collected is not revenue).
+   ===================================================================== */
+
+/* Expected direct cost as a percentage of revenue, when a campaign has no
+   cost budget of its own. Admin-configurable (settings.estCostPct). */
+const ESTCOST_PCT_DEFAULT = 55;
+const estCostPct = (settings) => {
+  const v = +(settings && settings.estCostPct);
+  return v > 0 ? v : ESTCOST_PCT_DEFAULT;
+};
+
+/* Full profitability of one campaign: the actual figures from campaignPnl
+   plus the estimated side and the source lines for drill-down. */
+const campaignProfit = (db, order, settings) => {
+  const p = campaignPnl(db, order);
+  const revenue = p.revenue;
+  const budgeted = (+order.costBudget || 0) > 0;
+  const estCost = budgeted ? +order.costBudget : Math.round(revenue * estCostPct(settings) / 100);
+  const estMargin = revenue - estCost;
+  const directExpenses = (db.expenses || []).filter(e => e.orderId === order.id);
+  const fabs = fabJobsOf(db, order.id);
+  // Cost capture looks thin when nothing concrete has been booked against the
+  // campaign — no tagged expenses, no fab jobs, no duty recorded.
+  const thin = directExpenses.length === 0 && fabs.length === 0 && p.dutyDays === 0;
+  return {
+    ...p, revenue, estCost, estMargin, budgeted,
+    actualMargin: p.margin,
+    marginPct: revenue > 0 ? Math.round(p.margin / revenue * 100) : 0,
+    estMarginPct: revenue > 0 ? Math.round(estMargin / revenue * 100) : 0,
+    variance: p.margin - estMargin,
+    directExpenses, fabs, thin,
+  };
+};
+
+/* Portfolio totals across every campaign, for the screen header. */
+const profitTotals = (db, settings) => {
+  let revenue = 0, cost = 0, estCost = 0;
+  (db.orders || []).forEach(o => { const cp = campaignProfit(db, o, settings); revenue += cp.revenue; cost += cp.cost; estCost += cp.estCost; });
+  return { revenue, cost, estCost, margin: revenue - cost, estMargin: revenue - estCost,
+           marginPct: revenue > 0 ? Math.round((revenue - cost) / revenue * 100) : 0 };
+};
+
+/* ---------- Campaign profitability screen (drill-down) ---------- */
+
+function ProfitabilitySheet({ db, settings, onClose }) {
+  const [openId, setOpenId] = useState("");
+  const orders = [...(db.orders || [])].sort((a, b) => campaignProfit(db, b, settings).revenue - campaignProfit(db, a, settings).revenue);
+  const T = profitTotals(db, settings);
+  const custOf = (o) => (db.vendors || []).find(v => v.id === o.vendorId);
+  const supOf = (id) => (db.suppliers || []).find(s => s.id === id);
+  const Line = ({ label, value, red }) => (
+    <div className="vz-kv"><span>{label}</span><b className="vz-money" style={red ? { color:"#B4262A" } : undefined}>{inr(value)}</b></div>
+  );
+  return (
+    <Sheet title="Campaign profitability" onClose={onClose}>
+      <div className="vz-meta" style={{ marginTop:-6, marginBottom:10 }}>
+        Revenue excludes GST. Actual cost is driver wages &amp; batta, workshop, real fabrication cost and every expense tagged to the campaign. Tap a campaign to see where the cost came from.
+      </div>
+      <div className="vz-grid" style={{ marginBottom:12 }}>
+        <IconStat icon="money" label="Revenue (ex-GST)" value={inr(T.revenue)} sub="all campaigns" />
+        <IconStat icon="money" c="orange" label="Actual cost" value={inr(T.cost)} sub="captured so far" />
+        <IconStat icon="money" c={T.margin >= 0 ? "green" : "red"} label="Margin" value={inr(T.margin)} sub={T.marginPct + "% of revenue"} />
+      </div>
+      {orders.length === 0 && <Empty head="No campaigns yet" sub="Raise a campaign and its profitability appears here." />}
+      {orders.map(o => {
+        const cp = campaignProfit(db, o, settings), cust = custOf(o);
+        const open = openId === o.id;
+        return (
+          <div className="vz-card" key={o.id}>
+            <div className="vz-row" style={{ cursor:"pointer" }} onClick={() => setOpenId(open ? "" : o.id)}>
+              <div>
+                <div className="vz-title" style={{ fontSize:13.5 }}>{o.title || o.no}</div>
+                <div className="vz-meta">{cust ? cust.name : "—"} · {o.no}{cp.thin ? " · cost capture incomplete" : ""}</div>
+              </div>
+              <div style={{ textAlign:"right" }}>
+                <Chip c={cp.actualMargin >= 0 ? "c-green" : "c-red"}>{inr(cp.actualMargin)}</Chip>
+                <div className="vz-meta" style={{ marginTop:4 }}>{cp.marginPct}% margin</div>
+              </div>
+            </div>
+            <div className="vz-inline" style={{ marginTop:8, gap:6, flexWrap:"wrap", alignItems:"center" }}>
+              <span className="vz-meta">Revenue {inr(cp.revenue)}</span>
+              <span className="vz-meta">· Est. margin {inr(cp.estMargin)} ({cp.estMarginPct}%)</span>
+              <Chip c={cp.variance >= 0 ? "c-green" : "c-yellow"}>{cp.variance >= 0 ? "+" : ""}{inr(cp.variance)} vs estimate</Chip>
+              {cp.thin && <span className="vz-chip c-grey">thin data</span>}
+            </div>
+            {open && (
+              <div style={{ marginTop:10, borderTop:"1px solid #E7EBF1", paddingTop:8 }}>
+                <div className="vz-eyebrow" style={{ marginTop:0 }}>Revenue</div>
+                <Line label="Rental & charges (ex-GST)" value={cp.revenue} />
+                <div className="vz-eyebrow">Actual cost</div>
+                <Line label="Driver wages" value={cp.wages} red />
+                <Line label="Batta / allowances" value={cp.battas} red />
+                <Line label="Workshop on these vans" value={cp.workshop} red />
+                <Line label={"Fabrication" + (cp.fabReal > 0 ? " (actual, " + cp.fabs.length + " job" + (cp.fabs.length === 1 ? "" : "s") + ")" : " (charged — no job costed)")} value={cp.fabReal > 0 ? cp.fabReal : (+o.fabrication || 0)} red />
+                <Line label="Flex printing" value={cp.flexCost} red />
+                <Line label="Other tagged running costs" value={cp.running} red />
+                <div className="vz-kv" style={{ borderBottom:"none" }}><span style={{ fontWeight:700 }}>Total actual cost</span><b className="vz-money" style={{ color:"#B4262A" }}>{inr(cp.cost)}</b></div>
+                <div className="vz-kv" style={{ borderBottom:"none" }}><span style={{ fontWeight:700 }}>Actual margin</span><b className="vz-money" style={{ color: cp.actualMargin >= 0 ? "#178951" : "#E5484D" }}>{inr(cp.actualMargin)} · {cp.marginPct}%</b></div>
+                <div className="vz-kv" style={{ borderBottom:"none" }}><span>Estimated {cp.budgeted ? "(budget)" : "(" + estCostPct(settings) + "% of revenue)"}</span><b className="vz-money">{inr(cp.estMargin)} · {cp.estMarginPct}%</b></div>
+                {cp.fabs.length > 0 && <>
+                  <div className="vz-eyebrow">Fabrication jobs</div>
+                  {cp.fabs.map(j => <div className="vz-kv" key={j.id}><span>{(db.vehicles.find(v => v.id === j.vehicleId) || {}).plate || "—"} · {j.stage}{j.materialIssued ? " · material issued" : ""}</span><b className="vz-money">{inr(fabActual(j))}</b></div>)}
+                </>}
+                <div className="vz-eyebrow">Tagged expenses <span style={{ textTransform:"none", letterSpacing:0 }}>{cp.directExpenses.length}</span></div>
+                {cp.directExpenses.length === 0 && <div className="vz-meta">No expenses tagged to this campaign.</div>}
+                {cp.directExpenses.sort((a, b) => (a.date < b.date ? 1 : -1)).map(e => {
+                  const s = supOf(e.supplierId);
+                  return <div className="vz-kv" key={e.id}><span>{dmy(e.date)} · {e.cat}{s ? " · " + s.name : ""}</span><b className="vz-money">{inr(+e.amount || 0)}</b></div>;
+                })}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </Sheet>
+  );
+}
 
 /* A running bank/cash position, for the Finance Dashboard's period picker.
    There is no bank feed, so it starts from one figure the Director types in
@@ -10806,6 +10948,14 @@ function VibeCRM() {
         </div>
 
         <div className="vz-eyebrow">
+          Campaign profitability
+          <button onClick={() => setSheet({ type:"profitability" })}>Estimated vs actual</button>
+        </div>
+        <div className="vz-meta" style={{ marginTop:-4, marginBottom:10 }}>
+          What each campaign really made after its driver, workshop, fabrication and tagged running costs — with drill-down to the source lines.
+        </div>
+
+        <div className="vz-eyebrow">
           Petrol cards
           <button onClick={() => setSheet({ type:"fuel" })}>Balances &amp; recharge</button>
         </div>
@@ -11477,6 +11627,9 @@ function VibeCRM() {
       <div className="vz-eyebrow" style={{ marginTop:4 }}>Operations &amp; inventory</div>
       <F label="Fabrication cost that needs approval before material is issued ₹">
         <input type="number" value={db.settings.fabApproveAbove || ""} onChange={e => setSetting("fabApproveAbove", +e.target.value || 0)} inputMode="numeric" placeholder="0 = never" />
+      </F>
+      <F label="Expected campaign cost when none is budgeted (% of revenue)">
+        <input type="number" value={db.settings.estCostPct || ""} onChange={e => setSetting("estCostPct", +e.target.value || 0)} inputMode="numeric" placeholder="default 55" />
       </F>
       <div className="vz-2">
         <F label="Stock categories (comma)"><input value={stockCatsOf(db.settings).join(", ")} onChange={e => setSetting("stockCategories", e.target.value.split(",").map(s => s.trim()).filter(Boolean))} /></F>
@@ -12224,6 +12377,7 @@ function VibeCRM() {
       {sheet?.type === "stockitem" && <StockItemForm init={sheet.data} settings={db.settings} onClose={() => setSheet(null)} onSave={saveStockItem} onDelete={deleteStockItem} />}
       {sheet?.type === "stockmove" && <StockMoveForm items={db.stockItems} initItemId={sheet.itemId} onClose={() => setSheet(null)} onSave={saveStockMove} />}
       {sheet?.type === "fabjob" && orderOf(sheet.orderId) && <FabJobForm init={sheet.data} order={orderOf(sheet.orderId)} vehicles={db.vehicles} items={db.stockItems} settings={db.settings} onClose={() => setSheet(null)} onSave={saveFabJob} onDelete={deleteFabJob} />}
+      {sheet?.type === "profitability" && <ProfitabilitySheet db={db} settings={db.settings} onClose={() => setSheet(null)} />}
 
       {invAsk && (() => {
         const o = invAsk.order;
