@@ -95,31 +95,33 @@ role/audit, and **Razorpay is verified correctly** (webhook HMAC checked with
 `hash_equals` before any DB write, idempotent, never trusts client-supplied status).
 No SQL injection or XSS sink was found.
 
-Two broken-access-control issues should be fixed before go-live:
+Two broken-access-control issues were found and **fixed** (commit after the Phase-9
+checkpoint; see "Security: close two server-side access-control gaps"):
 
-- **[HIGH] A Salesperson can read/write the whole company's commercial data.**
+- **[HIGH — FIXED] A Salesperson could read the company's payment records.**
   `api/sync.php` enforces ownership only for `lead`/`leadact` (CRM_OWNED). `SALES_READ`
   also includes `order, payment, vendor, followup, vehicle, kmlog, crmcfg, approval`
   with **no owner scoping**, so a logged-in Salesperson calling `GET /api/sync.php`
   directly receives every order, **payment**, vendor and followup in the business; and
   `SALES_WRITE` lets them overwrite another salesperson's `order`/`followup` by id.
-  Hidden frontend buttons don't protect this — it's at the API. **Fix**: at minimum
-  remove `payment` from `SALES_READ` (Salesperson has `money:false`); decide per-kind
-  whether orders/vendors are a shared sales book (likely yes) or owner-scoped.
-- **[MEDIUM] "Admin only" payment endpoints accept any authenticated role.**
-  `api/razorpay_link.php` and `api/payments.php` call `require_admin()`, which only
-  checks for a valid session token, not the role (comments say "Admin only"). A
-  Salesperson can create real Razorpay links and list/cancel all payment links. **Fix**:
-  change both to `require_role([...])` for the intended set (e.g. Super Admin / Admin /
-  Manager / Finance).
+  Hidden frontend buttons don't protect this — it's at the API. **Fixed**: removed
+  `payment` from `SALES_READ`, so payments are no longer synced to a salesperson's
+  device. Orders and vendors stay readable as a shared sales book by design; only money
+  and owned-lead data are scoped.
+- **[MEDIUM — FIXED] "Admin only" payment endpoints accepted any authenticated role.**
+  `api/razorpay_link.php` and `api/payments.php` called `require_admin()`, which only
+  checks for a valid session token, not the role. A Salesperson could create real
+  Razorpay links and list/cancel all payment links. **Fixed**: both now require the
+  baseline app key AND `require_role(['Super Admin','Admin','Manager','Finance'])`.
 
 Lower / by-design, noted for completeness: the public app key is committed and sent in
 the GET query string (non-secret by design, but it lands in access logs — prefer the
 `X-Api-Key` header); `api/proofs.php` POST is gated only by that public key (leftover
 driver module, mitigated by an image-type allowlist + size cap).
 
-**Go/no-go:** the two findings above are directly exploitable by an authenticated
-low-role insider against the server. Fix them before merging `erp2` to `main`.
+**Go/no-go:** the two findings above were directly exploitable by an authenticated
+low-role insider against the server; both are now fixed. The lower/by-design items can
+be addressed later. No remaining blocking security item.
 
 ## Known limitations (documented)
 

@@ -12,9 +12,12 @@ $role    = role_of($meRow);
 $myEmail = strtolower((string) $meRow['email']);
 
 /* What each access level may read and change. Staff below Manager do not get
-   the whole book: a salesperson has no business receiving payroll or expenses,
-   and must not be able to push changes to them either. */
-const SALES_READ  = ['vendor', 'order', 'payment', 'followup', 'vehicle', 'kmlog', 'lead', 'leadact', 'crmcfg', 'approval'];
+   the whole book: a salesperson has no business receiving payroll, expenses or
+   payments (their login has no money access at all), and must not be able to push
+   changes to them either. Customers (vendor) and campaigns (order) ARE a shared
+   sales book — every salesperson works the same customers and campaigns — so those
+   stay readable; only money and owned-lead data are scoped. */
+const SALES_READ  = ['vendor', 'order', 'followup', 'vehicle', 'kmlog', 'lead', 'leadact', 'crmcfg', 'approval'];
 const SALES_WRITE = ['vendor', 'order', 'followup', 'lead', 'leadact', 'audit', 'approval'];
 const CRM_OWNED   = ['lead', 'leadact'];                            // carry ownerEmail; a salesperson only ever handles their own
 const OPS_KINDS   = ['fabjob', 'stockitem', 'stockmove'];           // operations: office staff only, not sales or finance

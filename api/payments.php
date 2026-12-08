@@ -2,7 +2,10 @@
 /* GET  /api/payments.php            -> payment links and their status (admin only)
    POST /api/payments.php {id}       -> cancel a link that hasn't been paid */
 require __DIR__ . '/db.php';
-require_admin();
+/* Payment links carry amounts and customer names, and POST cancels them — a money
+   action. Require the baseline key AND a money-capable role, not just any login. */
+require_key();
+require_role(['Super Admin', 'Admin', 'Manager', 'Finance']);
 
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 
