@@ -841,6 +841,21 @@ const inkLogo = async () => {
   return inkLogoCache;
 };
 
+/* The company letterhead (letterhead.jpg, A4 at 150 dpi — exactly one document
+   page). Quotations, proformas, tax invoices and credit notes are drawn on top
+   of it when the setting is on. Its logo fills the top-left corner down to
+   LH_TOP and its address block and colour bars start at LH_BOTTOM, so
+   everything we draw stays between the two. */
+const LH_TOP = 270, LH_BOTTOM = 1575;
+let letterheadCache;
+const letterheadImg = async () => {
+  if (letterheadCache !== undefined) return letterheadCache;
+  try { letterheadCache = await loadImg("letterhead.jpg"); } catch (e) { letterheadCache = null; }
+  return letterheadCache;
+};
+/* On unless switched off in Settings; null (plain layout) if the file is missing. */
+const letterheadFor = async (s) => (s && s.letterhead === false) ? null : letterheadImg();
+
 /* Rupees in words, counted the Indian way — lakh and crore, not millions. */
 const W_ONES = ["", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten",
   "Eleven", "Twelve", "Thirteen", "Fourteen", "Fifteen", "Sixteen", "Seventeen", "Eighteen", "Nineteen"];
@@ -914,8 +929,15 @@ const docPages = async ({ kind, s, v, o, m }) => {
   const docNo = docNoOf(o, docKind);
   const docNoLabel = DOC_KIND_PREFIX[docKind] + docNo;
   const docDate = docKind === "proforma" ? (o.piDate || today()) : (o.qtDate || o.created || today());
+  const paper = await letterheadFor(s);
 
   const footer = (g, n) => {
+    if (paper) {
+      /* The letterhead already carries the address, phone and colour bars. */
+      g.textAlign = "right"; g.fillStyle = DOC_MUTE; g.font = "500 17px " + DOC_FONT;
+      g.fillText("Page " + n + " of 2", RIGHT, LH_BOTTOM - 9);
+      return;
+    }
     g.fillStyle = DOC_ORANGE; g.fillRect(0, PAGE_H - 9, PAGE_W, 9);
     g.textAlign = "center"; g.fillStyle = DOC_MUTE;
     g.font = "500 17px " + DOC_FONT;
@@ -925,25 +947,33 @@ const docPages = async ({ kind, s, v, o, m }) => {
   /* ============================ page 1 — the quote ============================ */
   const P1 = newDocPage(), g = P1.g, F = P1.F, wrap = P1.wrap;
   let y = 64;
+  let leftEnd = 0;
 
-  if (logo) {
-    const lw = 580, lh = Math.round(lw * logo.height / logo.width);
-    g.drawImage(logo, M, y, lw, lh);
-    y += lh + 20;
+  if (paper) {
+    g.drawImage(paper, 0, 0, PAGE_W, PAGE_H);
+    /* GSTIN is not on the letterhead, so it goes under the document number. */
+    if (s.gstin) { g.textAlign = "right"; g.fillStyle = DOC_MUTE; F("600", 20); g.fillText("GSTIN " + s.gstin, RIGHT, 212); }
+    leftEnd = LH_TOP - 14;
   } else {
-    g.textAlign = "left"; g.fillStyle = DOC_INK; F("800", 36);
-    g.fillText((s.company || "Vibe Marketing").toUpperCase(), M, y + 32); y += 62;
-  }
+    if (logo) {
+      const lw = 580, lh = Math.round(lw * logo.height / logo.width);
+      g.drawImage(logo, M, y, lw, lh);
+      y += lh + 20;
+    } else {
+      g.textAlign = "left"; g.fillStyle = DOC_INK; F("800", 36);
+      g.fillText((s.company || "Vibe Marketing").toUpperCase(), M, y + 32); y += 62;
+    }
 
-  g.textAlign = "left"; g.fillStyle = DOC_MUTE; F("500", 19);
-  [].concat(
-    wrap(s.address || "", 500),
-    s.gstin ? ["GSTIN " + s.gstin] : [],
-    ["Mob: " + CONTACT.phone],
-    [CONTACT.email || ""],
-    [s.website || ""]
-  ).filter(Boolean).forEach(l => { g.fillText(l, M, y); y += 25; });
-  const leftEnd = y;
+    g.textAlign = "left"; g.fillStyle = DOC_MUTE; F("500", 19);
+    [].concat(
+      wrap(s.address || "", 500),
+      s.gstin ? ["GSTIN " + s.gstin] : [],
+      ["Mob: " + CONTACT.phone],
+      [CONTACT.email || ""],
+      [s.website || ""]
+    ).filter(Boolean).forEach(l => { g.fillText(l, M, y); y += 25; });
+    leftEnd = y;
+  }
 
   g.textAlign = "right";
   // "PROFORMA INVOICE" is the longest heading; at full size it would run into the logo.
@@ -1149,17 +1179,27 @@ const docPages = async ({ kind, s, v, o, m }) => {
   g.fillStyle = DOC_INK; F("600", 20);
   wrap(rupeesInWords(m.total), RIGHT - M).forEach(l => { g.fillText(l, M, y); y += 26; });
 
-  g.textAlign = "left"; g.fillStyle = DOC_MUTE; F("500", 19);
-  g.fillText("Notes, terms & conditions, bank details and signature are on page 2.", M, PAGE_H - 74);
+  g.textAlign = "left"; g.fillStyle = DOC_MUTE; F("500", paper ? 17 : 19);
+  g.fillText("Notes, terms & conditions, bank details and signature are on page 2.", M, paper ? LH_BOTTOM - 9 : PAGE_H - 74);
   footer(g, 1);
 
   /* ==================== page 2 — terms, bank, signature ==================== */
   const P2 = newDocPage(), h2 = P2.g, F2 = P2.F, wrap2 = P2.wrap;
-  h2.fillStyle = DOC_ORANGE; h2.fillRect(0, 0, PAGE_W, 92);
-  h2.fillStyle = "#fff"; F2("800", 32); h2.textAlign = "left";
-  h2.fillText("Terms & Conditions", M, 58);
-  F2("600", 20); h2.textAlign = "right"; h2.fillText(docNoLabel, RIGHT, 56);
   let y2 = 92 + 52;
+  if (paper) {
+    h2.drawImage(paper, 0, 0, PAGE_W, PAGE_H);
+    h2.textAlign = "right";
+    h2.fillStyle = DOC_ORANGE; F2("800", 40); h2.fillText("Terms & Conditions", RIGHT, 132);
+    h2.fillStyle = DOC_INK; F2("600", 23); h2.fillText(docNoLabel, RIGHT, 176);
+    h2.strokeStyle = DOC_LINE; h2.lineWidth = 1.5;
+    h2.beginPath(); h2.moveTo(M, LH_TOP); h2.lineTo(RIGHT, LH_TOP); h2.stroke();
+    y2 = LH_TOP + 38;
+  } else {
+    h2.fillStyle = DOC_ORANGE; h2.fillRect(0, 0, PAGE_W, 92);
+    h2.fillStyle = "#fff"; F2("800", 32); h2.textAlign = "left";
+    h2.fillText("Terms & Conditions", M, 58);
+    F2("600", 20); h2.textAlign = "right"; h2.fillText(docNoLabel, RIGHT, 56);
+  }
 
   h2.textAlign = "left";
   h2.fillStyle = DOC_ORANGE; F2("800", 19); h2.fillText("NOTES", M, y2); y2 += 30;
@@ -1183,27 +1223,35 @@ const docPages = async ({ kind, s, v, o, m }) => {
   y2 += 26;
 
   h2.fillStyle = DOC_ORANGE; F2("800", 19); h2.fillText("BANK DETAILS", M, y2); y2 += 16;
+  /* On the letterhead the page is shorter (its own footer takes the bottom), so
+     the bank table is kept to the left and the signature sits beside it. */
+  const bankTop = y2, bankW = paper ? 640 : RIGHT - M, bankVal = paper ? 230 : 300;
   [["Bank name", s.bankName], ["Account holder", s.bankHolder], ["Account number", s.bankAcNo],
    ["IFSC", s.bankIFSC], ["Branch", s.bankBranch], ["Account type", s.bankAcType]]
     .filter(r => r[1]).forEach((r, i) => {
       const hh = 42;
-      h2.fillStyle = i % 2 ? "#FAFBFC" : "#F2F3F5"; h2.fillRect(M, y2, RIGHT - M, hh);
+      h2.fillStyle = i % 2 ? "#FAFBFC" : "#F2F3F5"; h2.fillRect(M, y2, bankW, hh);
       h2.textAlign = "left";
       h2.fillStyle = DOC_MUTE; F2("700", 18); h2.fillText(r[0], M + 16, y2 + 27);
-      h2.fillStyle = DOC_INK;  F2("600", 20); h2.fillText(String(r[1]), M + 300, y2 + 27);
+      h2.fillStyle = DOC_INK;  F2("600", 20); h2.fillText(String(r[1]), M + bankVal, y2 + 27);
       y2 += hh;
     });
 
   /* signature block, pinned near the foot so it doesn't float mid-page */
-  let sy = Math.max(y2 + 70, PAGE_H - 300);
+  let sy = paper ? bankTop + 60 : Math.max(y2 + 70, PAGE_H - 300);
   h2.textAlign = "right"; h2.fillStyle = DOC_INK; F2("700", 21);
   h2.fillText("For " + (s.company || "Vibe Marketing"), RIGHT, sy); sy += 96;
   h2.strokeStyle = DOC_LINE; h2.lineWidth = 1.5;
   h2.beginPath(); h2.moveTo(RIGHT - 300, sy); h2.lineTo(RIGHT, sy); h2.stroke(); sy += 28;
   h2.fillStyle = DOC_MUTE; F2("600", 19); h2.fillText("Authorised signatory", RIGHT, sy);
 
-  h2.textAlign = "center"; h2.fillStyle = DOC_INK; F2("600", 21);
-  h2.fillText("Thank you for your business!", PAGE_W / 2, PAGE_H - 78);
+  if (paper) {
+    h2.textAlign = "left"; h2.fillStyle = DOC_INK; F2("600", 19);
+    h2.fillText("Thank you for your business!", M, LH_BOTTOM - 9);
+  } else {
+    h2.textAlign = "center"; h2.fillStyle = DOC_INK; F2("600", 21);
+    h2.fillText("Thank you for your business!", PAGE_W / 2, PAGE_H - 78);
+  }
   footer(h2, 2);
 
   return [
@@ -1259,8 +1307,16 @@ const inrWords = (amount) => {
 
 const taxInvoicePages = async ({ s, v, o, m }) => {
   const logo = await inkLogo();
+  const paper = await letterheadFor(s);
   const P = newDocPage(), g = P.g, wrap = P.wrap;
-  const X0 = 50, X1 = PAGE_W - 50, W = X1 - X0;
+  /* On the letterhead the box has less height to live in (between the logo and
+     the address footer). Rather than a second layout, the same one is drawn
+     through a scale: PK shrinks it to fit, and the box is laid out EX wider so
+     that, once shrunk, it still spans the page from margin to margin. */
+  const BY = 160, BOT = 1690;
+  const PK = paper ? (LH_BOTTOM - 30 - LH_TOP) / (BOT - BY) : 1;
+  const EX = paper ? Math.round(1140 / PK) - 1140 : 0;
+  const X0 = 50, X1 = X0 + 1140 + EX, W = X1 - X0;
   const money = (n) => Number(n || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const gstOn = !!o.gst;
   const rule = (x1, y1, x2, y2, w, c) => { g.strokeStyle = c || DOC_INK; g.lineWidth = w || 1.2; g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.stroke(); };
@@ -1279,16 +1335,25 @@ const taxInvoicePages = async ({ s, v, o, m }) => {
   };
 
   /* ---- header: logo, title, and the brand bars ---- */
-  g.fillStyle = DOC_ORANGE; g.fillRect(0, 0, PAGE_W, 12);
-  if (logo) {
-    const lw = 400, lh = Math.round(lw * logo.height / logo.width);
-    g.drawImage(logo, X0, 40, lw, lh);
-  } else T((s.company || "Vibe Marketing").toUpperCase(), X0, 86, { w:"800", size:34 });
-  T(gstOn ? "TAX INVOICE" : "INVOICE", X1, 92, { w:"800", size:46, color:DOC_ORANGE, align:"right" });
-  T("Original for Recipient", X1, 124, { size:18, color:DOC_MUTE, align:"right" });
+  if (paper) {
+    g.drawImage(paper, 0, 0, PAGE_W, PAGE_H);
+    T(gstOn ? "TAX INVOICE" : "INVOICE", PAGE_W - 50, 132, { w:"800", size:54, color:DOC_ORANGE, align:"right" });
+    T("Original for Recipient", PAGE_W - 50, 172, { size:19, color:DOC_MUTE, align:"right" });
+    g.save();
+    g.translate(50 - X0 * PK, LH_TOP - BY * PK);
+    g.scale(PK, PK);
+  } else {
+    g.fillStyle = DOC_ORANGE; g.fillRect(0, 0, PAGE_W, 12);
+    if (logo) {
+      const lw = 400, lh = Math.round(lw * logo.height / logo.width);
+      g.drawImage(logo, X0, 40, lw, lh);
+    } else T((s.company || "Vibe Marketing").toUpperCase(), X0, 86, { w:"800", size:34 });
+    T(gstOn ? "TAX INVOICE" : "INVOICE", X1, 92, { w:"800", size:46, color:DOC_ORANGE, align:"right" });
+    T("Original for Recipient", X1, 124, { size:18, color:DOC_MUTE, align:"right" });
+  }
 
   /* ---- the main box ---- */
-  const BY = 160, A_H = 400, LW = 610, RX = X0 + LW, CW = (X1 - RX) / 2;
+  const A_H = 400, LW = 610 + Math.round(EX / 2), RX = X0 + LW, CW = (X1 - RX) / 2;
   const seller = stateParts({ state: (s.placeOfSupply || HOME_STATE), gst: s.gstin });
   const buyer = stateParts(v);
 
@@ -1343,7 +1408,7 @@ const taxInvoicePages = async ({ s, v, o, m }) => {
   rule(RX, BY, RX, BY + A_H);
 
   /* ---- what is being charged ---- */
-  const c = [X0, X0 + 62, X0 + 592, X0 + 712, X0 + 832, X0 + 932, X0 + 992, X1];
+  const c = [X0, X0 + 62, X0 + 592 + EX, X0 + 712 + EX, X0 + 832 + EX, X0 + 932 + EX, X0 + 992 + EX, X1];
   const HY = BY + A_H, HH = 44;
   rule(X0, HY, X1, HY);
   g.fillStyle = DOC_INK; g.fillRect(X0, HY, W, HH);
@@ -1383,7 +1448,7 @@ const taxInvoicePages = async ({ s, v, o, m }) => {
   const groups = {};
   items.forEach(it => { groups[it.sac] = (groups[it.sac] || 0) + it.amt; });
   const hsnRows = Object.keys(groups);
-  const SIGN_H = 250, BOT = 1690;
+  const SIGN_H = 250;
   const signTop = BOT - SIGN_H;
   const twH = gstOn ? 50 : 0;
   const hsnH = gstOn ? 70 + 34 * hsnRows.length + 34 : 0;
@@ -1438,7 +1503,7 @@ const taxInvoicePages = async ({ s, v, o, m }) => {
   if (gstOn) {
     const hy = wordsTop + 74;
     rule(X0, hy, X1, hy);
-    const cw = m.inter ? [300, 260, 110, 240, 230] : [240, 200, 90, 170, 90, 170, 180];
+    const cw = (m.inter ? [300, 260, 110, 240, 230] : [240, 200, 90, 170, 90, 170, 180]).map(w => w * W / 1140);
     const xs = [X0]; cw.forEach(w => xs.push(xs[xs.length - 1] + w));
     const hh = (a, b, x, al) => T(a, x, b, { w:"700", size:17, align:al || "center" });
     const mid = (i, j) => (xs[i] + xs[j]) / 2;
@@ -1511,8 +1576,13 @@ const taxInvoicePages = async ({ s, v, o, m }) => {
 
   // outer frame, footer and the bottom brand bar
   g.strokeStyle = DOC_INK; g.lineWidth = 1.8; g.strokeRect(X0, BY, W, BOT - BY);
-  T("This is a Computer Generated Invoice", PAGE_W / 2, BOT + 34, { size:18, color:DOC_MUTE, align:"center" });
-  g.fillStyle = DOC_ORANGE; g.fillRect(0, PAGE_H - 12, PAGE_W, 12);
+  if (paper) {
+    g.restore();
+    T("This is a Computer Generated Invoice", PAGE_W / 2, LH_BOTTOM - 9, { size:16, color:DOC_MUTE, align:"center" });
+  } else {
+    T("This is a Computer Generated Invoice", PAGE_W / 2, BOT + 34, { size:18, color:DOC_MUTE, align:"center" });
+    g.fillStyle = DOC_ORANGE; g.fillRect(0, PAGE_H - 12, PAGE_W, 12);
+  }
 
   return [{ url: P.c.toDataURL("image/jpeg", 0.92), w: PAGE_W, h: PAGE_H }];
 };
@@ -1624,19 +1694,27 @@ const creditNotePage = async ({ s, v, o, cn }) => {
   const money = (n) => Number(n || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const logo = await inkLogo();
   const P = newDocPage(), g = P.g, F = P.F, wrap = P.wrap;
+  const paper = await letterheadFor(s);
   let y = 64;
+  let leftEnd = 0;
 
-  if (logo) {
-    const lw = 580, lh = Math.round(lw * logo.height / logo.width);
-    g.drawImage(logo, M, y, lw, lh); y += lh + 20;
+  if (paper) {
+    g.drawImage(paper, 0, 0, PAGE_W, PAGE_H);
+    if (s.gstin) { g.textAlign = "right"; g.fillStyle = DOC_MUTE; F("600", 20); g.fillText("GSTIN " + s.gstin, RIGHT, 212); }
+    leftEnd = LH_TOP - 14;
   } else {
-    g.textAlign = "left"; g.fillStyle = DOC_INK; F("800", 36);
-    g.fillText((s.company || "Vibe Marketing").toUpperCase(), M, y + 32); y += 62;
+    if (logo) {
+      const lw = 580, lh = Math.round(lw * logo.height / logo.width);
+      g.drawImage(logo, M, y, lw, lh); y += lh + 20;
+    } else {
+      g.textAlign = "left"; g.fillStyle = DOC_INK; F("800", 36);
+      g.fillText((s.company || "Vibe Marketing").toUpperCase(), M, y + 32); y += 62;
+    }
+    g.textAlign = "left"; g.fillStyle = DOC_MUTE; F("500", 19);
+    [].concat(wrap(s.address || "", 500), s.gstin ? ["GSTIN " + s.gstin] : [], ["Mob: " + CONTACT.phone])
+      .filter(Boolean).forEach(l => { g.fillText(l, M, y); y += 25; });
+    leftEnd = y;
   }
-  g.textAlign = "left"; g.fillStyle = DOC_MUTE; F("500", 19);
-  [].concat(wrap(s.address || "", 500), s.gstin ? ["GSTIN " + s.gstin] : [], ["Mob: " + CONTACT.phone])
-    .filter(Boolean).forEach(l => { g.fillText(l, M, y); y += 25; });
-  const leftEnd = y;
 
   g.textAlign = "right";
   g.fillStyle = DOC_ORANGE; F("800", 54); g.fillText("CREDIT NOTE", RIGHT, 132);
@@ -1705,9 +1783,11 @@ const creditNotePage = async ({ s, v, o, cn }) => {
      + "The original invoice remains valid and unchanged.", RIGHT - M)
     .forEach(l => { g.fillText(l, M, y); y += 26; });
 
-  g.fillStyle = DOC_ORANGE; g.fillRect(0, PAGE_H - 9, PAGE_W, 9);
-  g.textAlign = "center"; g.fillStyle = DOC_MUTE; F("500", 17);
-  g.fillText((s.company || "Vibe Marketing") + "   ·   " + CONTACT.phone, PAGE_W / 2, PAGE_H - 32);
+  if (!paper) {
+    g.fillStyle = DOC_ORANGE; g.fillRect(0, PAGE_H - 9, PAGE_W, 9);
+    g.textAlign = "center"; g.fillStyle = DOC_MUTE; F("500", 17);
+    g.fillText((s.company || "Vibe Marketing") + "   ·   " + CONTACT.phone, PAGE_W / 2, PAGE_H - 32);
+  }
 
   return [{ url: P.c.toDataURL("image/jpeg", 0.92), w: PAGE_W, h: PAGE_H }];
 };
@@ -9758,6 +9838,10 @@ function VibeCRM() {
       <F label="Terms &amp; conditions (printed on invoices)"><textarea rows={7} value={db.settings.invTerms || ""} onChange={e => setSetting("invTerms", e.target.value)} /></F>
 
       <div className="vz-eyebrow">Invoices</div>
+      <div className="vz-tog">
+        <p>Print on the company letterhead<small>Quotations, proformas, tax invoices and credit notes are drawn on the Vibe Marketing letterhead. Off = the plain layout</small></p>
+        <Toggle on={db.settings.letterhead !== false} onChange={v => setSetting("letterhead", v)} />
+      </div>
       <div className="vz-tog">
         <p>Open the quotation on save<small>Shows the quotation PDF the moment a new campaign is created</small></p>
         <Toggle on={db.settings.autoSendProforma} onChange={v => setSetting("autoSendProforma", v)} />
