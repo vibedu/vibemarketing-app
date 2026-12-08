@@ -3218,7 +3218,7 @@ function ChangePwSheet({ onSave, onClose }) {
   return (
     <Sheet title="Change admin password" onClose={onClose}>
       <F label="Current password"><input type="password" value={f.cur} onChange={u("cur")} autoComplete="current-password" /></F>
-      <F label="New password (at least 6 characters)"><input type="password" value={f.nw} onChange={u("nw")} autoComplete="new-password" /></F>
+      <F label="New password (at least 8 characters)"><input type="password" value={f.nw} onChange={u("nw")} autoComplete="new-password" /></F>
       <F label="Type the new password again"><input type="password" value={f.nw2} onChange={u("nw2")} autoComplete="new-password" /></F>
       {short && <div className="vz-meta" style={{ color:"#B4262A" }}>Use at least 6 characters.</div>}
       {mismatch && <div className="vz-meta" style={{ color:"#B4262A" }}>The two new passwords do not match.</div>}
