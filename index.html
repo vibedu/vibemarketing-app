@@ -5374,6 +5374,463 @@ function ProfitabilitySheet({ db, settings, onClose }) {
   );
 }
 
+/* =====================================================================
+   ERP 2.0 Phase 8 — Intelligence
+   ---------------------------------------------------------------------
+   Three viewable, permission-aware screens built on the live records
+   (no new synced data, no writes):
+
+     1. Business overview  — the CEO snapshot across CRM, sales, fleet,
+        money, profit and what needs attention, for a chosen period.
+     2. Sales performance  — Module 15: per-salesperson and team numbers
+        against admin-set monthly/annual targets, with lost-reason mix.
+     3. Ask                — a read-only assistant that answers a fixed
+        set of questions from the data only; it never invents a figure,
+        and money answers are hidden from anyone without money access.
+
+   Reporting period, definitions and drill-down are shown on every
+   screen. Revenue excludes GST throughout (GST collected is not
+   revenue). Everything here reuses the existing helpers — orderMath,
+   campaignPnl, campaignProfit, profitTotals, periodFigures, receivables,
+   alertsFor, isConfirmed, crmCfgOf — so a number here is the same number
+   the rest of the app shows.
+   ===================================================================== */
+
+const INTEL_MONTHS = ["January", "February", "March", "April", "May", "June",
+                      "July", "August", "September", "October", "November", "December"];
+const intelPad = (n) => String(n).padStart(2, "0");
+
+/* A reporting period: this month, this financial year (Apr–Mar) or all
+   time. Returns the inclusive date bounds and a label to print. */
+const intelPeriod = (key) => {
+  const now = new Date(), y = now.getFullYear(), m = now.getMonth();
+  if (key === "month") {
+    const last = new Date(y, m + 1, 0).getDate();
+    return { key, from: y + "-" + intelPad(m + 1) + "-01", to: y + "-" + intelPad(m + 1) + "-" + intelPad(last),
+             label: INTEL_MONTHS[m] + " " + y, months: 1 };
+  }
+  if (key === "fy") {
+    const fy = m >= 3 ? y : y - 1;
+    return { key, from: fy + "-04-01", to: (fy + 1) + "-03-31", label: "FY " + fy + "-" + String(fy + 1).slice(2), months: 12 };
+  }
+  return { key: "all", from: "0000-01-01", to: "9999-12-31", label: "All time", months: 0 };
+};
+const intelIn = (d, p) => { const s = String(d || "").slice(0, 10); return !!s && s >= p.from && s <= p.to; };
+
+/* Admin targets are entered per month; a financial-year view scales them
+   by 12. All-time has no target. */
+const intelTargets = (settings, p) => {
+  const rev = +(settings && settings.monthRevenueTarget) || 0;
+  const camps = +(settings && settings.monthCampaignTarget) || 0;
+  const mult = p.months || 0;
+  return { revenue: rev * mult, campaigns: camps * mult, hasTarget: (rev > 0 || camps > 0) && mult > 0 };
+};
+
+/* ---- per-salesperson and team performance (Module 15) --------------
+   CRM metrics key on the lead owner (ownerEmail), which the server owns
+   cleanly. Campaign/revenue metrics key on who raised the campaign
+   (order.createdBy, a name) — the only link the data carries from a
+   booking back to a person; shown as "raised by". */
+const QUALIFIED_FROM = LEAD_STAGES.indexOf("Interested");
+const LEAD_WON = (l) => l.stage === "Converted / booked" || l.stage === "Campaign completed";
+
+const salesPerf = (db, settings, p) => {
+  const cfg = crmCfgOf(db);
+  const leadsAll = db.leads || [];
+  const ordersAll = db.orders || [];
+  const paidOn = (oid) => (db.payments || []).filter(x => x.orderId === oid).reduce((s, x) => s + (+x.amount || 0) + (+x.tds || 0), 0);
+
+  const row = (name, email) => {
+    const mine = leadsAll.filter(l => email ? l.ownerEmail === email : (l.ownerName === name && !l.ownerEmail));
+    const got = mine.filter(l => intelIn(l.created, p));
+    const contacted = got.filter(l => !!l.lastContact);
+    const qualified = got.filter(l => QUALIFIED_FROM >= 0 && LEAD_STAGES.indexOf(l.stage) >= QUALIFIED_FROM && l.stage !== "Lost / cancelled");
+    const won = mine.filter(l => LEAD_WON(l) && intelIn(l.closedAt || l.created, p));
+    const lost = mine.filter(l => l.stage === "Lost / cancelled" && intelIn(l.closedAt || l.created, p));
+    // first-response time: created -> first contact, in hours, over contacted leads in the period
+    let respH = 0, respN = 0;
+    got.forEach(l => { if (l.lastContact && l.created) { const h = (new Date(l.lastContact) - new Date(l.created)) / 3600000; if (h >= 0) { respH += h; respN++; } } });
+    const myOrders = ordersAll.filter(o => o.createdBy === name);
+    const quotes = myOrders.filter(o => o.qtNo && intelIn(o.qtDate || o.created, p));
+    const proformas = myOrders.filter(o => o.piNo && intelIn(o.piDate || o.created, p));
+    const confirmed = myOrders.filter(o => isConfirmed(o) && intelIn(o.confirmAt || o.created, p));
+    const revenue = confirmed.reduce((s, o) => s + campaignPnl(db, o).revenue, 0);
+    const collected = myOrders.reduce((s, o) => s + (db.payments || []).filter(x => x.orderId === o.id && intelIn(x.date, p)).reduce((t, x) => t + (+x.amount || 0), 0), 0);
+    return {
+      name, email,
+      leads: got.length, contacted: contacted.length, qualified: qualified.length,
+      won: won.length, lost: lost.length,
+      conv: got.length ? Math.round(won.length / got.length * 100) : 0,
+      respH: respN ? respH / respN : null,
+      quotes: quotes.length, proformas: proformas.length,
+      campaigns: confirmed.length, revenue, collected,
+    };
+  };
+
+  const team = (cfg.team || []).filter(t => t.email || t.name).map(t => row(t.name || t.email, t.email))
+    .sort((a, b) => b.revenue - a.revenue || b.won - a.won || b.leads - a.leads);
+
+  const totals = team.reduce((a, r) => {
+    a.leads += r.leads; a.contacted += r.contacted; a.qualified += r.qualified;
+    a.won += r.won; a.lost += r.lost; a.quotes += r.quotes; a.proformas += r.proformas;
+    a.campaigns += r.campaigns; a.revenue += r.revenue; a.collected += r.collected;
+    return a;
+  }, { leads: 0, contacted: 0, qualified: 0, won: 0, lost: 0, quotes: 0, proformas: 0, campaigns: 0, revenue: 0, collected: 0 });
+  totals.conv = totals.leads ? Math.round(totals.won / totals.leads * 100) : 0;
+
+  const lostMix = {};
+  leadsAll.filter(l => l.stage === "Lost / cancelled" && intelIn(l.closedAt || l.created, p))
+    .forEach(l => { const r = l.lostReason || "Other"; lostMix[r] = (lostMix[r] || 0) + 1; });
+
+  return { team, totals, lostMix };
+};
+
+const intelResp = (h) => h == null ? "—" : h < 1 ? Math.round(h * 60) + "m" : h < 24 ? h.toFixed(1) + "h" : (h / 24).toFixed(1) + "d";
+
+/* ---------- Sales performance screen ---------- */
+function SalesPerfSheet({ db, settings, onClose, onGo }) {
+  const [pk, setPk] = useState("month");
+  const p = intelPeriod(pk);
+  const S = salesPerf(db, settings, p);
+  const tgt = intelTargets(settings, p);
+  const attain = (actual, target) => target > 0 ? Math.round(actual / target * 100) : null;
+  const revAttain = attain(S.totals.revenue, tgt.revenue);
+  const campAttain = attain(S.totals.campaigns, tgt.campaigns);
+  const lostTotal = Object.values(S.lostMix).reduce((a, b) => a + b, 0);
+  return (
+    <Sheet title="Sales performance" onClose={onClose}>
+      <div className="vz-inline" style={{ gap:6, marginBottom:10, flexWrap:"wrap" }}>
+        {[["month","This month"],["fy","This FY"],["all","All time"]].map(([k, l]) => (
+          <button key={k} className={"vz-chip " + (pk === k ? "c-blue" : "c-grey")} onClick={() => setPk(k)}>{l}</button>
+        ))}
+        <span className="vz-meta" style={{ marginLeft:"auto" }}>{p.label}</span>
+      </div>
+
+      {tgt.hasTarget && (
+        <div className="vz-grid" style={{ marginBottom:12 }}>
+          {tgt.revenue > 0 && <IconStat icon="money" c={revAttain >= 100 ? "green" : "orange"} label="Revenue vs target"
+            value={inr(S.totals.revenue)} sub={"of " + inr(tgt.revenue) + " · " + (revAttain == null ? "—" : revAttain + "%")} />}
+          {tgt.campaigns > 0 && <IconStat icon="order" c={campAttain >= 100 ? "green" : "orange"} label="Campaigns vs target"
+            value={S.totals.campaigns} sub={"of " + tgt.campaigns + " · " + (campAttain == null ? "—" : campAttain + "%")} />}
+        </div>
+      )}
+      {!tgt.hasTarget && p.key !== "all" && (
+        <div className="vz-meta" style={{ marginBottom:10 }}>No monthly target set — add one in Settings to track attainment here.</div>
+      )}
+
+      <div className="vz-grid" style={{ marginBottom:12 }}>
+        <IconStat icon="user" c="blue" label="Leads" value={S.totals.leads} sub={S.totals.contacted + " contacted"} />
+        <IconStat icon="trendUp" c="green" label="Won" value={S.totals.won} sub={S.totals.conv + "% conversion"} />
+        <IconStat icon="money" c="green" label="Revenue raised" value={inr(S.totals.revenue)} sub={S.totals.campaigns + " campaigns"} />
+      </div>
+
+      <div className="vz-eyebrow" style={{ marginTop:0 }}>By salesperson</div>
+      {S.team.length === 0 && <Empty head="No sales team yet" sub="Add salespeople in CRM settings and their numbers appear here." />}
+      {S.team.map(r => (
+        <div className="vz-card" key={r.email || r.name} style={{ padding:"11px 13px" }}>
+          <div className="vz-row">
+            <div className="vz-title" style={{ fontSize:14 }}>{r.name}</div>
+            <b className="vz-money" style={{ fontSize:14 }}>{inr(r.revenue)}</b>
+          </div>
+          <div className="vz-inline" style={{ gap:6, flexWrap:"wrap", marginTop:6 }}>
+            <span className="vz-chip c-grey">{r.leads} leads</span>
+            <span className="vz-chip c-grey">{r.contacted} contacted</span>
+            <span className="vz-chip c-grey">{r.qualified} qualified</span>
+            <span className="vz-chip c-blue">{r.quotes} quotes</span>
+            <span className="vz-chip c-green">{r.won} won</span>
+            {r.lost > 0 && <span className="vz-chip c-red">{r.lost} lost</span>}
+            <span className="vz-chip c-grey">{r.conv}% conv</span>
+            <span className="vz-chip c-grey">resp {intelResp(r.respH)}</span>
+          </div>
+          <div className="vz-meta" style={{ marginTop:6 }}>
+            {r.campaigns} campaign{r.campaigns === 1 ? "" : "s"} raised · collected {inr(r.collected)} in period
+          </div>
+        </div>
+      ))}
+
+      {lostTotal > 0 && (
+        <>
+          <div className="vz-eyebrow">Why leads were lost · {lostTotal} in period</div>
+          <div className="vz-card">
+            {Object.entries(S.lostMix).sort((a, b) => b[1] - a[1]).map(([reason, n]) => (
+              <div className="vz-kv" key={reason}><span>{reason}</span><b>{n} · {Math.round(n / lostTotal * 100)}%</b></div>
+            ))}
+          </div>
+        </>
+      )}
+
+      <div className="vz-inline" style={{ marginTop:10 }}>
+        <button className="vz-chip c-blue" onClick={() => { onGo && onGo("leads"); onClose(); }}>Open the lead pipeline</button>
+      </div>
+      <div className="vz-meta" style={{ marginTop:10 }}>
+        Computed live from your records. CRM figures key on the lead owner; revenue and campaigns on who raised the campaign. Revenue excludes GST.
+      </div>
+    </Sheet>
+  );
+}
+
+/* ---------- Business overview (CEO dashboard) ---------- */
+function CeoSheet({ db, settings, perm, onClose, onGo, onOpenOrder, onSheet }) {
+  const [pk, setPk] = useState("month");
+  const p = intelPeriod(pk);
+  const paidOn = (oid) => (db.payments || []).filter(x => x.orderId === oid).reduce((s, x) => s + (+x.amount || 0) + (+x.tds || 0), 0);
+
+  const leads = (db.leads || []);
+  const gotLeads = leads.filter(l => intelIn(l.created, p));
+  const contacted = gotLeads.filter(l => !!l.lastContact).length;
+  const wonLeads = leads.filter(l => LEAD_WON(l) && intelIn(l.closedAt || l.created, p)).length;
+  const openPipe = leads.filter(LEAD_OPEN).length;
+  const conv = gotLeads.length ? Math.round(wonLeads / gotLeads.length * 100) : 0;
+
+  const orders = db.orders || [];
+  const quotes = orders.filter(o => o.qtNo && intelIn(o.qtDate || o.created, p)).length;
+  const proformas = orders.filter(o => o.piNo && intelIn(o.piDate || o.created, p)).length;
+  const confirmed = orders.filter(o => isConfirmed(o) && intelIn(o.confirmAt || o.created, p)).length;
+
+  const vehicles = db.vehicles || [];
+  const onRoad = vehicles.filter(v => v.status === "On road").length;
+  const workshop = vehicles.filter(v => v.status === "Workshop").length;
+  const bookedVeh = new Set(orders.filter(o => o.stage === "Running" || o.stage === "Advance paid").flatMap(o => o.vehicleIds || [])).size;
+  const available = Math.max(0, vehicles.length - onRoad - workshop);
+  const alerts = alertsFor(vehicles, settings, db.snoozes || {});
+
+  const fig = periodFigures(db, p.from, p.to);
+  const T = profitTotals(db, settings);
+  const rec = receivables(db, paidOn);
+
+  // campaigns that need attention: running past their end date
+  const todayS = today();
+  const delayed = orders.filter(o => o.stage === "Running" && o.end && String(o.end).slice(0, 10) < todayS);
+  const overduePay = (paymentAlertsFor(db, paidOn, settings.paymentLead ?? 2) || []).filter(a => a.level === "overdue");
+  const custOf = (o) => (db.vendors || []).find(v => v.id === o.vendorId);
+
+  const Stat = ({ icon, c, label, value, sub, go }) => (
+    <div onClick={go ? () => { go(); } : undefined} style={go ? { cursor:"pointer" } : undefined}>
+      <IconStat icon={icon} c={c} label={label} value={value} sub={sub} />
+    </div>
+  );
+
+  return (
+    <Sheet title="Business overview" onClose={onClose}>
+      <div className="vz-inline" style={{ gap:6, marginBottom:10, flexWrap:"wrap" }}>
+        {[["month","This month"],["fy","This FY"],["all","All time"]].map(([k, l]) => (
+          <button key={k} className={"vz-chip " + (pk === k ? "c-blue" : "c-grey")} onClick={() => setPk(k)}>{l}</button>
+        ))}
+        <span className="vz-meta" style={{ marginLeft:"auto" }}>{p.label}</span>
+      </div>
+
+      <div className="vz-eyebrow" style={{ marginTop:0 }}>Enquiries &amp; sales</div>
+      <div className="vz-grid">
+        <Stat icon="user" c="blue" label="Leads" value={gotLeads.length} sub={contacted + " contacted · " + conv + "% won"} go={() => { onGo && onGo("leads"); onClose(); }} />
+        <Stat icon="trendUp" c="green" label="Won" value={wonLeads} sub={openPipe + " still open"} />
+        <Stat icon="order" c="orange" label="Quotations" value={quotes} sub={proformas + " proformas"} go={() => { onGo && onGo("orders"); onClose(); }} />
+        <Stat icon="check" c="green" label="Campaigns confirmed" value={confirmed} sub="in period" go={() => { onGo && onGo("orders"); onClose(); }} />
+      </div>
+
+      <div className="vz-eyebrow">Fleet now</div>
+      <div className="vz-grid">
+        <Stat icon="fleet" c="green" label="Available" value={available} sub={"of " + vehicles.length + " vans"} go={() => { onGo && onGo("fleet"); onClose(); }} />
+        <Stat icon="fleet" c="orange" label="On road" value={onRoad} sub={bookedVeh + " booked"} />
+        <Stat icon="alert" c={workshop ? "red" : "green"} label="In workshop" value={workshop} sub="under maintenance" />
+        <Stat icon={alerts.length ? "alert" : "check"} c={alerts.length ? "red" : "green"} label="Paper alerts" value={alerts.length} sub="FC, insurance, PUC, permit" go={() => { onGo && onGo("fleet"); onClose(); }} />
+      </div>
+
+      {perm.money && (
+        <>
+          <div className="vz-eyebrow">Money · {p.label}</div>
+          <div className="vz-grid">
+            <IconStat icon="money" c="green" label="Revenue (ex-GST)" value={inr(fig.revenue)} sub="invoiced in period" />
+            <IconStat icon="wallet" c="green" label="Collected" value={inr(fig.collected)} sub={fig.tds > 0 ? inr(fig.tds) + " TDS" : "all modes"} />
+            <IconStat icon={rec.total > 0 ? "alert" : "check"} c={rec.total > 0 ? "red" : "green"} label="Receivables" value={inr(rec.total)} sub="owed now" />
+            <IconStat icon="money" c="orange" label="Expenses" value={inr(fig.spend.reduce((s, e) => s + (+e.amount || 0), 0) + fig.wages + fig.workshop)} sub="incl. wages & workshop" />
+          </div>
+          <div className="vz-eyebrow">Campaign profit · all campaigns</div>
+          <div className="vz-grid">
+            <IconStat icon="money" label="Revenue" value={inr(T.revenue)} sub="ex-GST" />
+            <IconStat icon="money" c="orange" label="Actual cost" value={inr(T.cost)} sub="captured" />
+            <IconStat icon="money" c={T.margin >= 0 ? "green" : "red"} label="Actual margin" value={inr(T.margin)} sub={T.marginPct + "%"} />
+            <div onClick={() => onSheet && onSheet({ type:"profitability" })} style={{ cursor:"pointer" }}>
+              <IconStat icon="trendUp" c="blue" label="Estimated margin" value={inr(T.estMargin)} sub="tap for detail" />
+            </div>
+          </div>
+        </>
+      )}
+
+      <div className="vz-eyebrow">Needs attention</div>
+      <div className="vz-card">
+        {perm.money && overduePay.length > 0 && (
+          <div className="vz-kv"><span>🔴 Payments overdue</span>
+            <button className="vz-chip c-red" onClick={() => onSheet && onSheet({ type:"paymentalerts" })}>{overduePay.length}</button></div>
+        )}
+        {delayed.length > 0 && (
+          <div className="vz-kv"><span>⏱ Campaigns past their end date</span><b>{delayed.length}</b></div>
+        )}
+        {alerts.length > 0 && (
+          <div className="vz-kv"><span>🚐 Vehicle papers due/overdue</span>
+            <button className="vz-chip c-yellow" onClick={() => { onGo && onGo("fleet"); onClose(); }}>{alerts.length}</button></div>
+        )}
+        {perm.money && rec.overdue > 0 && (
+          <div className="vz-kv"><span>💸 Receivables past due</span>
+            <button className="vz-chip c-red" onClick={() => onSheet && onSheet({ type:"receivables" })}>{inr(rec.overdue)}</button></div>
+        )}
+        {(delayed.length > 0) && delayed.slice(0, 4).map(o => {
+          const c = custOf(o);
+          return (
+            <button className="vz-tapcard" key={o.id} style={{ width:"100%", marginTop:6 }} onClick={() => { onOpenOrder && onOpenOrder(o.id); onClose(); }}>
+              <div className="vz-title" style={{ fontSize:13.5 }}>{c ? c.name : "—"} · {o.title || o.no}</div>
+              <div className="vz-meta">Ended {dmy(o.end)} · still marked Running</div>
+            </button>
+          );
+        })}
+        {overduePay.length === 0 && delayed.length === 0 && alerts.length === 0 && (!perm.money || rec.overdue === 0) && (
+          <div className="vz-meta">Nothing flagged — payments on schedule, no campaigns overrunning, papers in order.</div>
+        )}
+      </div>
+
+      <div className="vz-meta" style={{ marginTop:10 }}>
+        Computed live from your records for {p.label}. Fleet figures are as of now. {perm.money ? "" : "Money and profit figures are hidden for your role. "}Tap a tile or row to drill in.
+      </div>
+    </Sheet>
+  );
+}
+
+/* ---------- Ask (read-only, permission-aware assistant) ----------
+   Answers only from the data, for a fixed set of intents. It never
+   invents a value: an intent it cannot match gets an honest list of
+   what it can answer, and money intents are refused when the user has
+   no money access. No write path exists here. */
+function AssistantSheet({ db, settings, perm, onClose, onGo, onSheet }) {
+  const [pk, setPk] = useState("month");
+  const [q, setQ] = useState("");
+  const [asked, setAsked] = useState("");
+  const p = intelPeriod(pk);
+  const paidOn = (oid) => (db.payments || []).filter(x => x.orderId === oid).reduce((s, x) => s + (+x.amount || 0) + (+x.tds || 0), 0);
+
+  const SUGGEST = [
+    "Revenue this period", "What's outstanding?", "Diesel spend", "Top salesperson",
+    "Vans available now", "Leads and conversion", "Overdue payments", "Profit margin",
+  ];
+
+  const answer = (text) => {
+    const s = String(text || "").toLowerCase().trim();
+    if (!s) return null;
+    const money = (body) => perm.money ? body() : { head: "That's a money figure", body: "Your role doesn't have access to money and payment figures, so I can't show that.", tone: "grey" };
+    const fig = () => periodFigures(db, p.from, p.to);
+
+    // fleet (no money needed)
+    if (/\b(van|vans|vehicle|vehicles|fleet|available|free|on road|idle)\b/.test(s)) {
+      const v = db.vehicles || [];
+      const onRoad = v.filter(x => x.status === "On road").length;
+      const ws = v.filter(x => x.status === "Workshop").length;
+      const free = Math.max(0, v.length - onRoad - ws);
+      return { head: free + " of " + v.length + " vans are free right now",
+        body: onRoad + " on road, " + ws + " in the workshop. Fleet status is as of now, not the period.",
+        go: ["Open Fleet", () => { onGo("fleet"); onClose(); }], tone: "blue" };
+    }
+    if (/\b(overdue)\b/.test(s)) return money(() => {
+      const od = (paymentAlertsFor(db, paidOn, settings.paymentLead ?? 2) || []).filter(a => a.level === "overdue");
+      const short = od.reduce((t, a) => t + (+a.short || 0), 0);
+      return { head: od.length + " campaign" + (od.length === 1 ? "" : "s") + " overdue on payment",
+        body: od.length ? inr(short) + " short in total." : "Every advance and midpoint balance is on schedule.",
+        go: od.length ? ["See overdue", () => onSheet({ type:"paymentalerts" })] : null, tone: od.length ? "red" : "green" };
+    });
+    if (/\b(outstand\w*|owe\w*|receivabl\w*|pending|balance due|to collect)\b/.test(s)) return money(() => {
+      const r = receivables(db, paidOn);
+      return { head: inr(r.total) + " outstanding from customers",
+        body: (r.overdue > 0 ? inr(r.overdue) + " of it is past due. " : "None of it is past due yet. ") + "This is owed now, not period-bound.",
+        go: ["Open receivables", () => onSheet({ type:"receivables" })], tone: r.overdue > 0 ? "red" : "blue" };
+    });
+    if (/\b(diesel|fuel|petrol)\b/.test(s)) return money(() => {
+      const f = fig();
+      const amt = (f.byCat["Diesel"] || 0) + (f.byCat["Fuel"] || 0) + (f.byCat["Petrol"] || 0);
+      return { head: inr(amt) + " on diesel/fuel in " + p.label,
+        body: amt ? "From expenses tagged Diesel/Fuel in the period." : "No diesel or fuel expense recorded in this period.", tone: "blue" };
+    });
+    if (/\b(expense\w*|spend\w*|spent|cost\w*|outgoing\w*)\b/.test(s)) return money(() => {
+      const f = fig();
+      const total = f.spend.reduce((t, e) => t + (+e.amount || 0), 0);
+      const top = Object.entries(f.byCat).sort((a, b) => b[1] - a[1])[0];
+      return { head: inr(total) + " of expenses in " + p.label,
+        body: (top ? "Biggest category: " + top[0] + " at " + inr(top[1]) + ". " : "") + "Wages " + inr(f.wages) + ", workshop " + inr(f.workshop) + " are counted separately.",
+        tone: "orange" };
+    });
+    if (/\b(collect\w*|receiv\w*|receipt\w*)\b/.test(s)) return money(() => {
+      const f = fig();
+      return { head: inr(f.collected) + " collected in " + p.label,
+        body: f.tds > 0 ? inr(f.tds) + " TDS was also deducted by customers." : "Across all payment modes.", tone: "green" };
+    });
+    if (/\b(profit\w*|margin\w*)\b/.test(s)) return money(() => {
+      const T = profitTotals(db, settings);
+      return { head: inr(T.margin) + " actual margin (" + T.marginPct + "% of revenue)",
+        body: "On revenue of " + inr(T.revenue) + " ex-GST against " + inr(T.cost) + " of captured cost, all campaigns. Estimated margin " + inr(T.estMargin) + ".",
+        go: ["Campaign profitability", () => onSheet({ type:"profitability" })], tone: T.margin >= 0 ? "green" : "red" };
+    });
+    if (/\b(top|best)\b.*\b(sales|salesperson|rep|seller)\b|\b(salesperson|sales rep)\b.*\b(revenue|best|top)\b|who sold|who.*most/.test(s)) {
+      if (!perm.leadsAll && !perm.money) return { head: "That needs team access", body: "Your role only sees your own leads, so I can't compare salespeople.", tone: "grey" };
+      const S = salesPerf(db, settings, p);
+      const t = S.team[0];
+      return { head: t ? t.name + " leads on " + inr(t.revenue) : "No sales team set up yet",
+        body: t ? t.won + " won · " + t.leads + " leads · " + t.conv + "% conversion in " + p.label + "." : "Add salespeople in CRM settings.",
+        go: ["Sales performance", () => onSheet({ type:"salesperf" })], tone: "blue" };
+    }
+    if (/\b(lead\w*|enquir\w*|conversion|convert\w*)\b/.test(s)) {
+      const got = (db.leads || []).filter(l => intelIn(l.created, p));
+      const won = (db.leads || []).filter(l => LEAD_WON(l) && intelIn(l.closedAt || l.created, p)).length;
+      const conv = got.length ? Math.round(won / got.length * 100) : 0;
+      return { head: got.length + " leads in " + p.label + ", " + conv + "% converted",
+        body: won + " won so far. " + (db.leads || []).filter(LEAD_OPEN).length + " leads are still open overall.",
+        go: ["Open leads", () => { onGo("leads"); onClose(); }], tone: "blue" };
+    }
+    if (/\b(revenue\w*|sales|turnover|income)\b/.test(s)) return money(() => {
+      const f = fig();
+      return { head: inr(f.revenue) + " revenue in " + p.label,
+        body: "Invoiced excluding GST. " + inr(f.collected) + " collected in the same period.", tone: "green" };
+    });
+    return null;
+  };
+
+  const res = asked ? answer(asked) : null;
+  const ask = (text) => { setAsked(text); setQ(text); };
+  const toneColor = { green:"#178951", red:"#E5484D", orange:"#B06A00", blue:"var(--ink)", grey:"var(--muted)" };
+
+  return (
+    <Sheet title="Ask" onClose={onClose}>
+      <div className="vz-meta" style={{ marginTop:-6, marginBottom:8 }}>
+        A read-only assistant. It answers only from your live records for the chosen period and never invents a figure. It can't change anything.
+      </div>
+      <div className="vz-inline" style={{ gap:6, marginBottom:10, flexWrap:"wrap" }}>
+        {[["month","This month"],["fy","This FY"],["all","All time"]].map(([k, l]) => (
+          <button key={k} className={"vz-chip " + (pk === k ? "c-blue" : "c-grey")} onClick={() => setPk(k)}>{l}</button>
+        ))}
+        <span className="vz-meta" style={{ marginLeft:"auto" }}>{p.label}</span>
+      </div>
+      <form onSubmit={e => { e.preventDefault(); ask(q); }}>
+        <input className="vz-search" value={q} onChange={e => setQ(e.target.value)} placeholder="Ask about revenue, leads, vans, outstanding…" />
+      </form>
+
+      {res && (
+        <div className="vz-card" style={{ borderLeft:"3px solid " + (toneColor[res.tone] || "var(--ink)") }}>
+          <div className="vz-title" style={{ fontSize:15, color: toneColor[res.tone] || "var(--ink)" }}>{res.head}</div>
+          <div className="vz-meta" style={{ marginTop:4 }}>{res.body}</div>
+          {res.go && <button className="vz-chip c-blue" style={{ marginTop:8 }} onClick={res.go[1]}>{res.go[0]}</button>}
+          <div className="vz-meta" style={{ marginTop:8, fontSize:11 }}>Computed live from your records · {p.label}</div>
+        </div>
+      )}
+      {asked && !res && (
+        <div className="vz-card" style={{ background:"#FFFBEA", borderColor:"#F5DFA0" }}>
+          <div className="vz-title" style={{ fontSize:14 }}>I can't answer that from your records yet</div>
+          <div className="vz-meta" style={{ marginTop:4 }}>I won't guess. Try one of the questions below — those I can compute exactly.</div>
+        </div>
+      )}
+
+      <div className="vz-eyebrow">Try</div>
+      <div className="vz-inline" style={{ gap:6, flexWrap:"wrap" }}>
+        {SUGGEST.map(x => <button key={x} className="vz-chip c-grey" onClick={() => ask(x)}>{x}</button>)}
+      </div>
+    </Sheet>
+  );
+}
+
 /* A running bank/cash position, for the Finance Dashboard's period picker.
    There is no bank feed, so it starts from one figure the Director types in
    once (settings.openingBalance, as of settings.openingBalanceDate — "base"
@@ -9603,6 +10060,17 @@ function VibeCRM() {
         {!perm.money && <IconStat icon="alert" c={stats.alerts.length ? "red" : "green"} label="Papers due" value={stats.alerts.length} sub="FC, insurance, PUC, permit" />}
       </div>
 
+      {(perm.leadsAll || perm.money) && (
+        <div className="vz-card">
+          <div className="vz-eyebrow" style={{ marginTop:0 }}>Intelligence</div>
+          <div className="vz-inline" style={{ gap:8, flexWrap:"wrap" }}>
+            <button className="vz-btn alt" style={{ margin:0 }} onClick={() => setSheet({ type:"ceo" })}>Business overview</button>
+            <button className="vz-btn alt" style={{ margin:0 }} onClick={() => setSheet({ type:"salesperf" })}>Sales performance</button>
+            <button className="vz-btn alt" style={{ margin:0 }} onClick={() => setSheet({ type:"askai" })}>Ask</button>
+          </div>
+        </div>
+      )}
+
       {db.vehicles.length > 0 && (() => {
         const idle = Math.max(0, db.vehicles.length - stats.onRoad - stats.workshop);
         return (
@@ -11631,6 +12099,11 @@ function VibeCRM() {
       <F label="Expected campaign cost when none is budgeted (% of revenue)">
         <input type="number" value={db.settings.estCostPct || ""} onChange={e => setSetting("estCostPct", +e.target.value || 0)} inputMode="numeric" placeholder="default 55" />
       </F>
+      <div className="vz-eyebrow" style={{ marginTop:4 }}>Sales targets</div>
+      <div className="vz-2">
+        <F label="Monthly revenue target ₹"><input type="number" value={db.settings.monthRevenueTarget || ""} onChange={e => setSetting("monthRevenueTarget", +e.target.value || 0)} inputMode="numeric" placeholder="0 = none" /></F>
+        <F label="Monthly campaigns target"><input type="number" value={db.settings.monthCampaignTarget || ""} onChange={e => setSetting("monthCampaignTarget", +e.target.value || 0)} inputMode="numeric" placeholder="0 = none" /></F>
+      </div>
       <div className="vz-2">
         <F label="Stock categories (comma)"><input value={stockCatsOf(db.settings).join(", ")} onChange={e => setSetting("stockCategories", e.target.value.split(",").map(s => s.trim()).filter(Boolean))} /></F>
         <F label="Stock units (comma)"><input value={stockUnitsOf(db.settings).join(", ")} onChange={e => setSetting("stockUnits", e.target.value.split(",").map(s => s.trim()).filter(Boolean))} /></F>
@@ -12378,6 +12851,9 @@ function VibeCRM() {
       {sheet?.type === "stockmove" && <StockMoveForm items={db.stockItems} initItemId={sheet.itemId} onClose={() => setSheet(null)} onSave={saveStockMove} />}
       {sheet?.type === "fabjob" && orderOf(sheet.orderId) && <FabJobForm init={sheet.data} order={orderOf(sheet.orderId)} vehicles={db.vehicles} items={db.stockItems} settings={db.settings} onClose={() => setSheet(null)} onSave={saveFabJob} onDelete={deleteFabJob} />}
       {sheet?.type === "profitability" && <ProfitabilitySheet db={db} settings={db.settings} onClose={() => setSheet(null)} />}
+      {sheet?.type === "ceo" && <CeoSheet db={db} settings={db.settings} perm={perm} onClose={() => setSheet(null)} onGo={setTab} onOpenOrder={setOpenOrder} onSheet={setSheet} />}
+      {sheet?.type === "salesperf" && <SalesPerfSheet db={db} settings={db.settings} onClose={() => setSheet(null)} onGo={setTab} />}
+      {sheet?.type === "askai" && <AssistantSheet db={db} settings={db.settings} perm={perm} onClose={() => setSheet(null)} onGo={setTab} onSheet={setSheet} />}
 
       {invAsk && (() => {
         const o = invAsk.order;
