@@ -575,19 +575,19 @@ const LEVEL_CHIP = { overdue:"c-red", final:"c-yellow", early:"c-blue" };
    rules (api/db.php, api/sync.php, api/admin_users.php): hiding a button here
    is a convenience, not the protection. */
 const ROLES = {
-  "Super Admin": { tabs:["home","vendors","orders","field","fleet","money"], money:true,  settings:true,  users:true,  danger:true,  fleetEdit:true,  del:true,  invoice:true,  campaign:true, renewals:true },
-  "Admin":       { tabs:["home","vendors","orders","field","fleet","money"], money:true,  settings:true,  users:true,  danger:false, fleetEdit:true,  del:true,  invoice:true,  campaign:true, renewals:true },
+  "Super Admin": { tabs:["home","leads","vendors","orders","field","fleet","money"], leadsAll:true, money:true,  settings:true,  users:true,  danger:true,  fleetEdit:true,  del:true,  invoice:true,  campaign:true, renewals:true },
+  "Admin":       { tabs:["home","leads","vendors","orders","field","fleet","money"], leadsAll:true, money:true,  settings:true,  users:true,  danger:false, fleetEdit:true,  del:true,  invoice:true,  campaign:true, renewals:true },
   /* The manager runs sales as well as the field: he raises proforma and tax
      invoices, records collections and watches client balances. Settings and
      logins stay with the admins. */
-  "Manager":     { tabs:["home","vendors","orders","field","fleet","money"], money:true,  settings:false, users:false, danger:false, fleetEdit:true,  del:true,  invoice:true,  campaign:true, renewals:true },
+  "Manager":     { tabs:["home","leads","vendors","orders","field","fleet","money"], leadsAll:true, money:true,  settings:false, users:false, danger:false, fleetEdit:true,  del:true,  invoice:true,  campaign:true, renewals:true },
   /* Finance opens on Money. Customers and Campaigns stay because a tax invoice
      cannot be raised without them. Fleet, Home and Field are view-only. */
   "Finance":     { tabs:["money","vendors","orders","fleet","home","field"], money:true,  settings:true,  users:false, danger:false, fleetEdit:false, del:true,  invoice:true,  campaign:true, renewals:false },
   /* Sales: customers, campaigns, quotations and proformas. No money pages, no
      tax invoices, no deleting, no fleet changes. Fleet is view-only, to see
      what is free. */
-  "Salesperson": { tabs:["orders","vendors","home","fleet"],                 money:false, settings:false, users:false, danger:false, fleetEdit:false, del:false, invoice:false, campaign:true, renewals:false },
+  "Salesperson": { tabs:["leads","orders","vendors","home","fleet"], leadsAll:false,                money:false, settings:false, users:false, danger:false, fleetEdit:false, del:false, invoice:false, campaign:true, renewals:false },
 };
 /* Names used before these levels existed. Accounts keep working unchanged. */
 const ROLE_ALIAS = { "Director":"Super Admin", "":"Super Admin", "Field manager":"Manager" };
@@ -2113,8 +2113,9 @@ const blankData = () => ({
   users: [], vendors: [], suppliers: [], vehicles: [], drivers: [], managers: [], staff: [], orders: [], payments: [], jobs: [],
   advances: [], creditNotes: [], expenses: [], payruns: [], pettyTopups: [], bankClears: [], kmLogs: [], staffOuts: [], wageRates: [], weekNotes: [], dutyAdj: [],
   fuelCards: [], fuelTxns: [], followups: [], tallyMarks: [], vouchers: [], filings: [],
+  leads: [], leadActs: [], crmCfg: [], audit: [],
   proofs: [], renewals: [], attendance: [], occasions: [], reminderLog: {}, snoozes: {}, session: "", role: "", userId: "", mgr: null,
-  adminToken: "", adminName: "", adminRole: "", payLinks: [],
+  adminToken: "", adminName: "", adminRole: "", adminEmail: "", payLinks: [],
   tombstones: [], lastSync: "", lastPush: "",
 });
 
@@ -2124,11 +2125,13 @@ const blankData = () => ({
 const SYNC_KEYS = { vendors:"vendor", suppliers:"supplier", orders:"order", payments:"payment", vehicles:"vehicle", staff:"staff",
                     advances:"advance", creditNotes:"creditnote", expenses:"expense", payruns:"payrun", pettyTopups:"pettytopup",
                     fuelCards:"fuelcard", fuelTxns:"fueltxn", followups:"followup", tallyMarks:"tallymark", vouchers:"voucher", filings:"filing",
-                    bankClears:"bankclear", kmLogs:"kmlog", staffOuts:"staffout", wageRates:"wagerate", weekNotes:"weeknote", dutyAdj:"dutyadj" };
+                    bankClears:"bankclear", kmLogs:"kmlog", staffOuts:"staffout", wageRates:"wagerate", weekNotes:"weeknote", dutyAdj:"dutyadj",
+                    leads:"lead", leadActs:"leadact", crmCfg:"crmcfg", audit:"audit" };
 const SYNC_KEY_OF = { vendor:"vendors", supplier:"suppliers", order:"orders", payment:"payments", vehicle:"vehicles", staff:"staff",
                       advance:"advances", creditnote:"creditNotes", expense:"expenses", payrun:"payruns", pettytopup:"pettyTopups",
                       fuelcard:"fuelCards", fueltxn:"fuelTxns", followup:"followups", tallymark:"tallyMarks", voucher:"vouchers", filing:"filings",
-                      bankclear:"bankClears", kmlog:"kmLogs", staffout:"staffOuts", wagerate:"wageRates", weeknote:"weekNotes", dutyadj:"dutyAdj" };
+                      bankclear:"bankClears", kmlog:"kmLogs", staffout:"staffOuts", wagerate:"wageRates", weeknote:"weekNotes", dutyadj:"dutyAdj",
+                      lead:"leads", leadact:"leadActs", crmcfg:"crmCfg", audit:"audit" };
 
 /* Festival / occasion campaigns to remind customers about ahead of time.
    Dates are approximate — the admin can edit or add more. Reminders fire at each offset. */
@@ -2575,9 +2578,9 @@ function SuppliersSheet({ suppliers, onAdd, onEdit, onClose }) {
   );
 }
 
-function OrderForm({ init, vendors, settings = {}, onSave, onClose }) {
+function OrderForm({ init, vendors, settings = {}, onSave, onClose, presetVendorId }) {
   const [f, set] = useState(init || {
-    title:"", vendorId: vendors[0]?.id || "", vehicles:1, rate:1900, months:0,
+    title:"", vendorId: presetVendorId || vendors[0]?.id || "", vehicles:1, rate:1900, months:0,
     fabrication:0, flex:0, gst:true, advancePct:50, start:today(), end:"", route:"", stage:"Proforma", vehicleIds:[], sends:[],
     flow:2,   // raised under the quotation → confirmation → proforma → tax invoice pipeline
     // Left blank on purpose: every quotation states the standing rate anyway,
@@ -3354,10 +3357,420 @@ function JobForm({ vehicles, onSave, onClose }) {
   );
 }
 
+/* =====================================================================
+   CRM — leads, follow-ups and sales automation (ERP 2.0, modules 1 and 2)
+   ---------------------------------------------------------------------
+   A lead is an enquiry that has not become a customer yet. It moves along
+   LEAD_STAGES, belongs to one salesperson at a time, and carries its own
+   activity timeline. Nothing here replaces Customers or Campaigns: a lead
+   that books becomes a customer and a campaign, and stays linked to both.
+
+   Records: leads ("lead"), leadActs ("leadact", append-only), crmCfg
+   ("crmcfg", one shared record: team, sources, reasons, thresholds) and
+   audit ("audit", append-only). The server applies ownership rules
+   (api/sync.php): a salesperson is sent, and may change, only their own.
+   ===================================================================== */
+const LEAD_STAGES = ["New enquiry", "Assigned", "Contacted", "Interested", "Requirements collected", "Quotation sent",
+                     "Proforma sent", "Payment pending", "Converted / booked", "Campaign completed", "Lost / cancelled"];
+const LEAD_STAGE_HINT = {
+  "New enquiry":"Lead received", "Assigned":"Owner selected", "Contacted":"First contact recorded",
+  "Interested":"Customer has expressed interest", "Requirements collected":"Campaign requirements captured",
+  "Quotation sent":"Quotation issued", "Proforma sent":"Proforma invoice issued",
+  "Payment pending":"Payment due or awaiting confirmation", "Converted / booked":"Booking confirmed",
+  "Campaign completed":"Delivery completed and closed", "Lost / cancelled":"Closed with a reason",
+};
+const LEAD_OPEN = (l) => !["Converted / booked", "Campaign completed", "Lost / cancelled"].includes(l.stage);
+const LEAD_STAGE_CHIP = (s) => s === "Lost / cancelled" ? "c-red" : (s === "Converted / booked" || s === "Campaign completed") ? "c-green"
+  : (s === "New enquiry" || s === "Assigned") ? "c-yellow" : "c-blue";
+const ACT_TYPES = ["Call", "WhatsApp", "Email", "Meeting", "Note"];
+const CRM_DEFAULTS = {
+  id: "cfg",
+  team: [],                       // [{ email, name, active, accepts, onLeave }] — who takes leads, in round-robin order
+  rrLast: "",                     // email of whoever got the last round-robin lead
+  sources: ["Website", "Google Ads", "Facebook", "Instagram", "WhatsApp", "Phone call", "Referral", "Walk-in", "Other"],
+  lostReasons: ["Budget issue", "Timing", "Competitor selected", "No response", "Service unavailable", "Duplicate", "Not interested", "Cancelled", "Other"],
+  firstContactHours: 4,           // a new lead untouched for longer than this is escalated
+  overdueHours: 24,               // a follow-up this late is escalated to the manager
+  inactiveDays: 7,                // an open lead with no activity for this long is flagged
+  highValue: 200000,              // expected budget at or above this is flagged as high value
+};
+const crmCfgOf = (db) => ({ ...CRM_DEFAULTS, ...((db.crmCfg || []).find(c => c.id === "cfg") || {}) });
+const phoneKey = (p) => String(p || "").replace(/\D/g, "").slice(-10);
+const nameKey = (s) => String(s || "").toLowerCase().replace(/\b(pvt|private|ltd|limited|llp|and|co|company|the)\b/g, "").replace(/[^a-z0-9]/g, "");
+const nowLocalInput = (addHours = 0) => { const d = new Date(Date.now() + addHours * 3600000); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 16); };
+const whenText = (iso) => { if (!iso) return "—"; const d = new Date(iso); if (isNaN(d)) return "—";
+  return dmy(localDay(d)) + " " + String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0"); };
+const hoursSince = (iso) => iso ? (Date.now() - new Date(iso).getTime()) / 3600000 : Infinity;
+
+/* Likely duplicates of a lead being typed: same mobile, same email, or the same
+   company name once the "Pvt Ltd" noise is stripped. Weak matches are only ever
+   shown as a warning — nothing is merged automatically. */
+const leadDuplicates = (db, f) => {
+  const pk = phoneKey(f.phone), ek = String(f.email || "").trim().toLowerCase(), nk = nameKey(f.company);
+  const hit = (phone, email, name) => {
+    const why = [];
+    if (pk.length === 10 && phoneKey(phone) === pk) why.push("same mobile");
+    if (ek && String(email || "").trim().toLowerCase() === ek) why.push("same email");
+    if (nk.length >= 4 && nameKey(name) === nk) why.push("same company name");
+    return why;
+  };
+  const out = [];
+  (db.leads || []).forEach(l => { if (l.id === f.id) return; const why = hit(l.phone, l.email, l.company); if (why.length) out.push({ kind:"lead", rec:l, why, label:(l.company || l.person) + " — " + l.stage + (l.ownerName ? " · " + l.ownerName : "") }); });
+  (db.vendors || []).forEach(v => { const why = hit(v.phone, v.email, v.name); if (why.length) out.push({ kind:"customer", rec:v, why, label:v.name + " — existing customer" }); });
+  return out;
+};
+
+/* Next eligible salesperson after whoever took the last lead. Skips anyone
+   switched off, on leave, or not accepting leads. Returns null when nobody is
+   free — the lead then waits in the unassigned queue. */
+const nextInRoundRobin = (cfg) => {
+  const team = (cfg.team || []).filter(t => t.email);
+  const ok = team.filter(t => t.active !== false && t.accepts !== false && !t.onLeave);
+  if (!ok.length) return null;
+  const at = team.findIndex(t => t.email === cfg.rrLast);
+  for (let i = 1; i <= team.length; i++) { const t = team[(at + i + team.length) % team.length]; if (ok.includes(t)) return t; }
+  return ok[0];
+};
+
+const leadFlags = (l, cfg) => {
+  const f = [];
+  if (!LEAD_OPEN(l)) return f;
+  if (!l.ownerEmail) f.push("unassigned");
+  if (l.nextAt && new Date(l.nextAt).getTime() < Date.now()) f.push("overdue");
+  if (!l.lastContact && hoursSince(l.assignedAt || l.created) > (+cfg.firstContactHours || 4)) f.push("untouched");
+  if (hoursSince(l.lastTouch || l.created) > (+cfg.inactiveDays || 7) * 24) f.push("inactive");
+  if ((+l.budget || 0) >= (+cfg.highValue || 200000)) f.push("high value");
+  return f;
+};
+
+function LeadForm({ init, db, cfg, me, canAssign, onSave, onOpenExisting, onClose, checkServer }) {
+  const [f, set] = useState(init || {
+    company:"", person:"", phone:"", email:"", city:"", state: HOME_STATE, campaignLoc:"", billingLoc:"",
+    campType:"Local", vehicles:1, startDate:"", days:"", fabrication:"", budget:"", expRental:"",
+    source: cfg.sources[0] || "Other", sourceCampaign:"", note:"", assignTo: canAssign ? "__rr" : "__me",
+  });
+  const u = (k) => (e) => set({ ...f, [k]: e.target.value });
+  const dups = leadDuplicates(db, f);
+  const [remote, setRemote] = useState([]);       // matches held by other salespeople, which this device does not have
+  const [ackDup, setAckDup] = useState(false);
+  useEffect(() => {
+    let live = true;
+    const t = setTimeout(async () => {
+      if (!checkServer || (phoneKey(f.phone).length !== 10 && !String(f.email || "").includes("@"))) { setRemote([]); return; }
+      const r = await checkServer(f.phone, f.email, f.id || "");
+      if (live) setRemote(Array.isArray(r) ? r : []);
+    }, 600);
+    return () => { live = false; clearTimeout(t); };
+  }, [f.phone, f.email]);
+  const localIds = new Set(dups.filter(d => d.kind === "lead").map(d => d.rec.id));
+  const others = remote.filter(r => !localIds.has(r.id));
+  const anyDup = dups.length + others.length > 0;
+  const ready = (f.company.trim() || f.person.trim()) && (phoneKey(f.phone).length === 10 || String(f.email || "").includes("@")) && (!anyDup || ackDup || !!init);
+  const rr = nextInRoundRobin(cfg);
+  return (
+    <Sheet title={init ? "Edit lead" : "New lead"} onClose={onClose}>
+      <div className="vz-eyebrow" style={{ marginTop:0 }}>Who</div>
+      <F label="Company / shop"><input value={f.company} onChange={u("company")} placeholder="Sri Lakshmi Jewellers" /></F>
+      <div className="vz-2">
+        <F label="Contact person"><input value={f.person} onChange={u("person")} /></F>
+        <F label="Mobile"><input value={f.phone} onChange={u("phone")} inputMode="tel" placeholder="98420 11223" /></F>
+      </div>
+      <F label="Email"><input value={f.email} onChange={u("email")} type="email" inputMode="email" /></F>
+
+      {anyDup && !init && (
+        <div className="vz-card" style={{ background:"#FFF9E6", borderColor:"#F5DFA0" }}>
+          <div className="vz-title" style={{ fontSize:13 }}>This may already exist</div>
+          {dups.map((d, i) => (
+            <div className="vz-row" key={i} style={{ marginTop:8 }}>
+              <div className="vz-meta" style={{ marginTop:0 }}>{d.label}<br /><i>{d.why.join(", ")}</i></div>
+              {d.kind === "lead" && <button className="vz-chip c-blue" onClick={() => onOpenExisting(d.rec)}>Open</button>}
+            </div>
+          ))}
+          {others.map((r, i) => (
+            <div className="vz-meta" key={"r" + i} style={{ marginTop:8 }}>{r.company || "A lead"} — {r.stage}, with {r.ownerName || "the unassigned queue"}<br /><i>{r.why}</i></div>
+          ))}
+          <label className="vz-inline" style={{ marginTop:10, gap:8, fontSize:12.5, fontWeight:700 }}>
+            <input type="checkbox" checked={ackDup} onChange={e => setAckDup(e.target.checked)} style={{ width:"auto" }} />
+            This is a different enquiry — create it anyway
+          </label>
+        </div>
+      )}
+
+      <div className="vz-eyebrow">Where</div>
+      <div className="vz-2">
+        <F label="City"><input value={f.city} onChange={u("city")} /></F>
+        <F label="State"><select value={f.state} onChange={u("state")}>{STATES.map(s => <option key={s}>{s}</option>)}</select></F>
+      </div>
+      <div className="vz-2">
+        <F label="Campaign location"><input value={f.campaignLoc} onChange={u("campaignLoc")} placeholder="where the vans will run" /></F>
+        <F label="Billing location"><input value={f.billingLoc} onChange={u("billingLoc")} placeholder="if different" /></F>
+      </div>
+
+      <div className="vz-eyebrow">What they want</div>
+      <div className="vz-2">
+        <F label="Campaign type"><select value={f.campType} onChange={u("campType")}><option>Local</option><option>Outstation</option></select></F>
+        <F label="Vehicles"><input value={f.vehicles} onChange={u("vehicles")} inputMode="numeric" /></F>
+      </div>
+      <div className="vz-2">
+        <F label="Start date"><input type="date" value={f.startDate} onChange={u("startDate")} /></F>
+        <F label="Days"><input value={f.days} onChange={u("days")} inputMode="numeric" /></F>
+      </div>
+      <F label="Fabrication needed"><input value={f.fabrication} onChange={u("fabrication")} placeholder="e.g. 3D cut-out on all vans" /></F>
+      <div className="vz-2">
+        <F label="Expected budget ₹"><input value={f.budget} onChange={u("budget")} inputMode="numeric" /></F>
+        <F label="Expected rental ₹ / van / day"><input value={f.expRental} onChange={u("expRental")} inputMode="numeric" /></F>
+      </div>
+
+      <div className="vz-eyebrow">Where it came from</div>
+      <div className="vz-2">
+        <F label="Source"><select value={f.source} onChange={u("source")}>{cfg.sources.map(s => <option key={s}>{s}</option>)}</select></F>
+        <F label="Source campaign / referrer"><input value={f.sourceCampaign} onChange={u("sourceCampaign")} /></F>
+      </div>
+      <F label="Note"><textarea rows={2} value={f.note} onChange={u("note")} /></F>
+
+      {!init && canAssign && (
+        <F label="Give this lead to">
+          <select value={f.assignTo} onChange={u("assignTo")}>
+            <option value="__rr">Next in turn{rr ? " — " + rr.name : " — nobody is free, goes to the unassigned queue"}</option>
+            {(cfg.team || []).filter(t => t.email && t.active !== false).map(t => <option key={t.email} value={t.email}>{t.name}{t.onLeave ? " (on leave)" : ""}</option>)}
+            <option value="__none">Leave unassigned</option>
+          </select>
+        </F>
+      )}
+      {!init && !canAssign && <div className="vz-meta">This lead will be yours ({me.name}).</div>}
+      <button className="vz-btn" disabled={!ready} onClick={() => onSave(f)}>{init ? "Save lead" : "Create lead"}</button>
+      {!ready && <div className="vz-meta">Needs a company or contact name, and a 10-digit mobile or an email.</div>}
+    </Sheet>
+  );
+}
+
+function LeadDetail({ lead, db, cfg, me, canAssign, canMerge, onClose, onEdit, onLog, onStage, onAssign, onMerge, onConvert, onOpenCustomer }) {
+  const acts = (db.leadActs || []).filter(a => a.leadId === lead.id).sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  const [a, setA] = useState({ type:"Call", note:"", interest:"", objection:"", nextAction:"", nextAt:"" });
+  const [stage, setStage] = useState(lead.stage);
+  const [lost, setLost] = useState({ reason: cfg.lostReasons[0] || "Other", remark:"" });
+  const [re, setRe] = useState({ to:"", reason:"" });
+  const [mergeTo, setMergeTo] = useState("");
+  const flags = leadFlags(lead, cfg);
+  const others = (db.leads || []).filter(l => l.id !== lead.id && LEAD_OPEN(l));
+  const customer = lead.vendorId ? (db.vendors || []).find(v => v.id === lead.vendorId) : null;
+  const wa = phoneKey(lead.phone);
+  return (
+    <Sheet title={lead.no + " · " + (lead.company || lead.person)} onClose={onClose}>
+      <div className="vz-card">
+        <div className="vz-row">
+          <div>
+            <div className="vz-title">{lead.company || lead.person}</div>
+            <div className="vz-meta">{lead.person ? lead.person + " · " : ""}{lead.phone}{lead.email ? <><br />{lead.email}</> : null}
+              <br />{[lead.city, String(lead.state || "").replace(/^\d+-/, "")].filter(Boolean).join(", ")}</div>
+          </div>
+          <div style={{ textAlign:"right" }}>
+            <Chip c={LEAD_STAGE_CHIP(lead.stage)}>{lead.stage}</Chip>
+            <div className="vz-meta" style={{ marginTop:6 }}>{lead.ownerName || "Unassigned"}</div>
+          </div>
+        </div>
+        {flags.length > 0 && <div className="vz-inline" style={{ marginTop:8, flexWrap:"wrap", gap:6 }}>
+          {flags.map(x => <Chip key={x} c={x === "high value" ? "c-green" : "c-red"}>{x}</Chip>)}</div>}
+        <div className="vz-inline" style={{ marginTop:10, flexWrap:"wrap", gap:6 }}>
+          {wa.length === 10 && <a className="vz-chip c-green" href={"tel:+91" + wa}>Call</a>}
+          {wa.length === 10 && <a className="vz-chip c-green" target="_blank" rel="noopener" href={"https://wa.me/91" + wa}>WhatsApp</a>}
+          {lead.email && <a className="vz-chip c-blue" href={"mailto:" + lead.email}>Email</a>}
+          <button className="vz-chip c-blue" onClick={onEdit}>Edit details</button>
+        </div>
+      </div>
+
+      <div className="vz-card">
+        <div className="vz-kv"><span>Wants</span><b>{lead.vehicles || "?"} van(s) · {lead.days || "?"} day(s) · {lead.campType}</b></div>
+        <div className="vz-kv"><span>Start</span><b>{dmy(lead.startDate)}</b></div>
+        <div className="vz-kv"><span>Campaign location</span><b>{lead.campaignLoc || "—"}</b></div>
+        {lead.fabrication && <div className="vz-kv"><span>Fabrication</span><b>{lead.fabrication}</b></div>}
+        <div className="vz-kv"><span>Budget</span><b>{lead.budget ? inr(lead.budget) : "—"}{lead.expRental ? " · " + inr(lead.expRental) + "/van/day" : ""}</b></div>
+        <div className="vz-kv"><span>Source</span><b>{lead.source}{lead.sourceCampaign ? " · " + lead.sourceCampaign : ""}</b></div>
+        <div className="vz-kv"><span>Next follow-up</span><b style={{ color: flags.includes("overdue") ? "#B4262A" : undefined }}>{lead.nextAt ? whenText(lead.nextAt) : "none set"}{lead.nextNote ? " — " + lead.nextNote : ""}</b></div>
+        {lead.stage === "Lost / cancelled" && <div className="vz-kv"><span>Lost because</span><b>{lead.lostReason}{lead.lostRemark ? " — " + lead.lostRemark : ""}</b></div>}
+      </div>
+
+      <div className="vz-eyebrow">Record a follow-up</div>
+      <div className="vz-card">
+        <div className="vz-2">
+          <F label="What happened"><select value={a.type} onChange={e => setA({ ...a, type: e.target.value })}>{ACT_TYPES.map(t => <option key={t}>{t}</option>)}</select></F>
+          <F label="Interest"><select value={a.interest} onChange={e => setA({ ...a, interest: e.target.value })}><option value="">—</option><option>Hot</option><option>Warm</option><option>Cold</option></select></F>
+        </div>
+        <F label="What was discussed"><textarea rows={2} value={a.note} onChange={e => setA({ ...a, note: e.target.value })} /></F>
+        <div className="vz-2">
+          <F label="Objection, if any"><input value={a.objection} onChange={e => setA({ ...a, objection: e.target.value })} /></F>
+          <F label="Next action"><input value={a.nextAction} onChange={e => setA({ ...a, nextAction: e.target.value })} placeholder="send quotation" /></F>
+        </div>
+        <F label="Next follow-up — date and time"><input type="datetime-local" value={a.nextAt} onChange={e => setA({ ...a, nextAt: e.target.value })} /></F>
+        <div className="vz-inline" style={{ gap:6, flexWrap:"wrap" }}>
+          {[["Tomorrow", 24], ["In 3 days", 72], ["Next week", 168]].map(([l, h]) =>
+            <button key={l} className="vz-chip c-blue" onClick={() => setA({ ...a, nextAt: nowLocalInput(h) })}>{l}</button>)}
+        </div>
+        <button className="vz-btn" style={{ marginTop:10, marginBottom:0 }} disabled={!a.note.trim()}
+          onClick={() => { onLog(a); setA({ type:"Call", note:"", interest:"", objection:"", nextAction:"", nextAt:"" }); }}>Save follow-up</button>
+      </div>
+
+      <div className="vz-eyebrow">Move along the pipeline</div>
+      <div className="vz-card">
+        <F label="Stage"><select value={stage} onChange={e => setStage(e.target.value)}>{LEAD_STAGES.map(s => <option key={s} value={s}>{s} — {LEAD_STAGE_HINT[s]}</option>)}</select></F>
+        {stage === "Lost / cancelled" && <>
+          <F label="Reason — required"><select value={lost.reason} onChange={e => setLost({ ...lost, reason: e.target.value })}>{cfg.lostReasons.map(r => <option key={r}>{r}</option>)}</select></F>
+          <F label="Remarks"><input value={lost.remark} onChange={e => setLost({ ...lost, remark: e.target.value })} /></F>
+        </>}
+        <button className="vz-btn alt" style={{ marginBottom:0 }} disabled={stage === lead.stage} onClick={() => onStage(stage, lost)}>Update stage</button>
+      </div>
+
+      <div className="vz-eyebrow">Customer and campaign</div>
+      <div className="vz-card">
+        {customer
+          ? <><div className="vz-meta" style={{ marginTop:0 }}>Linked to customer <b>{customer.name}</b>.</div>
+              <button className="vz-btn alt" style={{ marginTop:10, marginBottom:0 }} onClick={() => onOpenCustomer(customer, true)}>Create quotation / campaign</button></>
+          : <><div className="vz-meta" style={{ marginTop:0 }}>When the enquiry is real, turn it into a customer. The lead and its history stay linked.</div>
+              <button className="vz-btn alt" style={{ marginTop:10, marginBottom:0 }} onClick={onConvert}>Make this a customer</button></>}
+      </div>
+
+      {canAssign && <>
+        <div className="vz-eyebrow">Reassign</div>
+        <div className="vz-card">
+          <div className="vz-2">
+            <F label="Give to"><select value={re.to} onChange={e => setRe({ ...re, to: e.target.value })}>
+              <option value="">— choose —</option>
+              {(cfg.team || []).filter(t => t.email && t.active !== false && t.email !== lead.ownerEmail).map(t => <option key={t.email} value={t.email}>{t.name}{t.onLeave ? " (on leave)" : ""}</option>)}
+              {lead.ownerEmail && <option value="__none">Unassigned queue</option>}
+            </select></F>
+            <F label="Reason — required"><input value={re.reason} onChange={e => setRe({ ...re, reason: e.target.value })} /></F>
+          </div>
+          <button className="vz-btn alt" style={{ marginBottom:0 }} disabled={!re.to || !re.reason.trim()} onClick={() => { onAssign(re.to, re.reason); setRe({ to:"", reason:"" }); }}>Reassign lead</button>
+        </div>
+      </>}
+
+      {canMerge && others.length > 0 && <>
+        <div className="vz-eyebrow">Duplicate of another lead?</div>
+        <div className="vz-card">
+          <F label="Merge this lead into"><select value={mergeTo} onChange={e => setMergeTo(e.target.value)}>
+            <option value="">— choose —</option>
+            {others.map(l => <option key={l.id} value={l.id}>{l.no} · {l.company || l.person} · {l.stage}</option>)}
+          </select></F>
+          <div className="vz-meta">Its follow-up history moves to the lead you choose; this one is closed as a duplicate. Nothing is deleted.</div>
+          <button className="vz-btn warn" style={{ marginTop:10, marginBottom:0 }} disabled={!mergeTo} onClick={() => onMerge(mergeTo)}>Merge</button>
+        </div>
+      </>}
+
+      <div className="vz-eyebrow">Timeline</div>
+      {acts.length === 0 && <div className="vz-card"><div className="vz-meta" style={{ marginTop:0 }}>Nothing recorded yet.</div></div>}
+      {acts.map(x => (
+        <div className="vz-card" key={x.id}>
+          <div className="vz-row">
+            <div className="vz-title" style={{ fontSize:13 }}>{x.type}{x.interest ? " · " + x.interest : ""}</div>
+            <div className="vz-meta" style={{ marginTop:0 }}>{whenText(x.at)} · {x.by}</div>
+          </div>
+          <div className="vz-meta">{x.note}{x.objection ? <><br />Objection: {x.objection}</> : null}{x.nextAction ? <><br />Next: {x.nextAction}{x.nextAt ? " by " + whenText(x.nextAt) : ""}</> : null}</div>
+        </div>
+      ))}
+      {(lead.assignHist || []).length > 0 && <>
+        <div className="vz-eyebrow">Assignment history</div>
+        <div className="vz-card">{(lead.assignHist || []).slice().reverse().map((h, i) =>
+          <div className="vz-meta" key={i} style={{ marginTop: i ? 6 : 0 }}>{whenText(h.at)} — {h.toName || "Unassigned"} ({h.mode}{h.reason ? ": " + h.reason : ""}) by {h.by}</div>)}</div>
+      </>}
+    </Sheet>
+  );
+}
+
+function CrmSettingsSheet({ cfg, canLoadLogins, loadLogins, onSave, onClose, setToast }) {
+  const [c, setC] = useState(cfg);
+  const [nw, setNw] = useState({ name:"", email:"" });
+  const setTeam = (i, patch) => setC({ ...c, team: c.team.map((t, j) => (j === i ? { ...t, ...patch } : t)) });
+  const move = (i, d) => { const t = c.team.slice(); const j = i + d; if (j < 0 || j >= t.length) return; [t[i], t[j]] = [t[j], t[i]]; setC({ ...c, team: t }); };
+  const listEdit = (key, label) => (
+    <F label={label + " — one per line"}><textarea rows={5} value={(c[key] || []).join("\n")}
+      onChange={e => setC({ ...c, [key]: e.target.value.split("\n") })} /></F>
+  );
+  return (
+    <Sheet title="CRM settings" onClose={onClose}>
+      <div className="vz-eyebrow" style={{ marginTop:0 }}>Sales team — round-robin order</div>
+      <div className="vz-card">
+        <div className="vz-meta" style={{ marginTop:0 }}>New leads go to each person in turn, top to bottom. Anyone switched off, on leave or not taking leads is skipped.</div>
+        {c.team.length === 0 && <div className="vz-meta">No one yet — add the salespeople below, using the email each one signs in with.</div>}
+        {c.team.map((t, i) => (
+          <div key={t.email} style={{ borderTop:"1px solid #E6EAF0", marginTop:10, paddingTop:10 }}>
+            <div className="vz-row">
+              <div><div className="vz-title" style={{ fontSize:13 }}>{i + 1}. {t.name}</div><div className="vz-meta" style={{ marginTop:0, wordBreak:"break-all" }}>{t.email}</div></div>
+              <div className="vz-inline" style={{ gap:4 }}>
+                <button className="vz-chip c-blue" onClick={() => move(i, -1)}>↑</button>
+                <button className="vz-chip c-blue" onClick={() => move(i, 1)}>↓</button>
+                <button className="vz-chip c-red" onClick={() => setC({ ...c, team: c.team.filter((_, j) => j !== i) })}>Remove</button>
+              </div>
+            </div>
+            <div className="vz-inline" style={{ gap:14, marginTop:6, flexWrap:"wrap", fontSize:12.5 }}>
+              <label className="vz-inline" style={{ gap:6 }}><input type="checkbox" style={{ width:"auto" }} checked={t.active !== false} onChange={e => setTeam(i, { active: e.target.checked })} />Active</label>
+              <label className="vz-inline" style={{ gap:6 }}><input type="checkbox" style={{ width:"auto" }} checked={t.accepts !== false} onChange={e => setTeam(i, { accepts: e.target.checked })} />Taking new leads</label>
+              <label className="vz-inline" style={{ gap:6 }}><input type="checkbox" style={{ width:"auto" }} checked={!!t.onLeave} onChange={e => setTeam(i, { onLeave: e.target.checked })} />On leave</label>
+            </div>
+          </div>
+        ))}
+        <div className="vz-2" style={{ marginTop:12 }}>
+          <F label="Name"><input value={nw.name} onChange={e => setNw({ ...nw, name: e.target.value })} /></F>
+          <F label="Sign-in email"><input value={nw.email} onChange={e => setNw({ ...nw, email: e.target.value })} type="email" /></F>
+        </div>
+        <div className="vz-inline" style={{ gap:8, flexWrap:"wrap" }}>
+          <button className="vz-chip c-green" disabled={!nw.name.trim() || !nw.email.includes("@")} onClick={() => {
+            const email = nw.email.trim().toLowerCase();
+            if (c.team.some(t => t.email === email)) { setToast("Already in the team"); return; }
+            setC({ ...c, team: [...c.team, { name: nw.name.trim(), email, active:true, accepts:true, onLeave:false }] }); setNw({ name:"", email:"" });
+          }}>+ Add to team</button>
+          {canLoadLogins && <button className="vz-chip c-blue" onClick={async () => {
+            const rows = await loadLogins(); if (!rows) { setToast("Could not load the logins"); return; }
+            const have = new Set(c.team.map(t => t.email));
+            const add = rows.filter(r => ["Salesperson", "Manager"].includes(roleKey(r.role)) && !have.has(String(r.email).toLowerCase()))
+              .map(r => ({ name: r.name || r.email, email: String(r.email).toLowerCase(), active:true, accepts: roleKey(r.role) === "Salesperson", onLeave:false }));
+            setC({ ...c, team: [...c.team, ...add] }); setToast(add.length ? add.length + " added from the logins" : "Everyone is already listed");
+          }}>Add everyone with a sales login</button>}
+        </div>
+      </div>
+
+      <div className="vz-eyebrow">When to raise the alarm</div>
+      <div className="vz-2">
+        <F label="New lead untouched for (hours)"><input inputMode="numeric" value={c.firstContactHours} onChange={e => setC({ ...c, firstContactHours: e.target.value })} /></F>
+        <F label="Follow-up late by (hours)"><input inputMode="numeric" value={c.overdueHours} onChange={e => setC({ ...c, overdueHours: e.target.value })} /></F>
+      </div>
+      <div className="vz-2">
+        <F label="No activity for (days)"><input inputMode="numeric" value={c.inactiveDays} onChange={e => setC({ ...c, inactiveDays: e.target.value })} /></F>
+        <F label="High-value lead from ₹"><input inputMode="numeric" value={c.highValue} onChange={e => setC({ ...c, highValue: e.target.value })} /></F>
+      </div>
+
+      <div className="vz-eyebrow">Lists</div>
+      {listEdit("sources", "Lead sources")}
+      {listEdit("lostReasons", "Lost / cancelled reasons")}
+      <button className="vz-btn" onClick={() => onSave({ ...c,
+        sources: (c.sources || []).map(s => s.trim()).filter(Boolean), lostReasons: (c.lostReasons || []).map(s => s.trim()).filter(Boolean),
+        firstContactHours: +c.firstContactHours || 4, overdueHours: +c.overdueHours || 24, inactiveDays: +c.inactiveDays || 7, highValue: +c.highValue || 200000 })}>Save CRM settings</button>
+    </Sheet>
+  );
+}
+
+function AuditSheet({ rows, onClose }) {
+  const [q, setQ] = useState("");
+  const list = (rows || []).slice().sort((a, b) => String(b.at).localeCompare(String(a.at)))
+    .filter(r => (r.by + r.action + r.entity + r.summary).toLowerCase().includes(q.toLowerCase())).slice(0, 300);
+  return (
+    <Sheet title="Audit log" onClose={onClose}>
+      <div className="vz-meta" style={{ marginTop:0 }}>Who did what, newest first. Entries cannot be edited or removed.</div>
+      <input className="vz-search" placeholder="Search the log" value={q} onChange={e => setQ(e.target.value)} />
+      {list.length === 0 && <Empty head="Nothing recorded" sub="Actions on leads and logins appear here." />}
+      {list.map(r => (
+        <div className="vz-card" key={r.id}>
+          <div className="vz-row"><div className="vz-title" style={{ fontSize:13 }}>{r.action}</div><div className="vz-meta" style={{ marginTop:0 }}>{whenText(r.at)}</div></div>
+          <div className="vz-meta">{r.summary}<br />{r.by} · {r.role}</div>
+        </div>
+      ))}
+    </Sheet>
+  );
+}
+
 /* Office logins, managed by a Super Admin (any level) or an Admin (staff only). The password is set here and never
    comes back from the server, so it has to be handed over at the time — the
    sheet keeps it on screen until it is dismissed for exactly that reason. */
-function OfficeUsersSheet({ setToast, onClose, myRole }) {
+function OfficeUsersSheet({ setToast, onClose, myRole, onAudit }) {
   const canSet = rolesManagedBy(myRole);           // the levels this person may create or remove
   const [users, setUsers] = useState(null);        // null = still loading
   const [err, setErr] = useState("");
@@ -3378,6 +3791,7 @@ function OfficeUsersSheet({ setToast, onClose, myRole }) {
     setBusy(false);
     if (!res || res.error) { setToast(res && res.error ? res.error : "Could not create that login"); return; }
     setMade({ ...f });
+    if (onAudit) onAudit("Login created", "login", f.email, f.name + " (" + f.email + ") as " + f.role);
     set({ name:"", email:"", password:"", role:"Salesperson" });
     load();
   };
@@ -3387,6 +3801,7 @@ function OfficeUsersSheet({ setToast, onClose, myRole }) {
     const res = await apiPost("admin_users.php", { delete_id: u.id });
     if (!res || res.error) { setToast(res && res.error ? res.error : "Could not remove that login"); return; }
     setToast("Login removed");
+    if (onAudit) onAudit("Login removed", "login", u.email, (u.name || u.email) + " (" + roleKey(u.role) + ")");
     load();
   };
 
@@ -7229,6 +7644,7 @@ function VibeCRM() {
   const setMode = (v) => setDb(d => ({ ...d, role: v }));
   const [gate, setGate] = useState({ step:"choose", userId:"", name:"", pin:"", pin2:"" });
   const [tab, setTab] = useState("home");
+  const [leadView, setLeadView] = useState("open");   // which slice of the pipeline the Leads page is showing
   const [sheet, setSheet] = useState(null);
   const [send, setSend] = useState(null);
   const [fleetView, setFleetView] = useState("vehicles");
@@ -7422,7 +7838,12 @@ function VibeCRM() {
   // Ask the server whether an admin exists yet (login) or needs first-time setup.
   useEffect(() => {
     if (!loaded) return;
-    apiGet("admin_status.php").then(r => { if (r) setAdminCfg(r); });
+    apiGet("admin_status.php").then(r => {
+      if (!r) return;
+      setAdminCfg(r);
+      if (r.me && r.me.email) setDb(d => (d.adminToken && (d.adminEmail !== r.me.email || d.adminRole !== r.me.role)
+        ? { ...d, adminEmail: r.me.email, adminRole: r.me.role || d.adminRole, adminName: r.me.name || d.adminName } : d));
+    });
   }, [loaded, gate.step, db.adminToken]);
 
   // Razorpay setup state, refreshed when Settings or the payment-link sheet opens.
@@ -9623,7 +10044,7 @@ function VibeCRM() {
   const signOut = () => {
     if (ADMIN_TOKEN) { try { apiPost("admin_logout.php", {}); } catch (e) {} }  // best-effort: kill the server session
     setAdminToken("");
-    setDb(d => ({ ...d, role: "", userId: "", adminToken: "", adminName: "", adminRole: "" }));
+    setDb(d => ({ ...d, role: "", userId: "", adminToken: "", adminName: "", adminRole: "", adminEmail: "" }));
     setGate({ step:"choose", userId:"", name:"", pin:"", pin2:"", email:"", pw:"", setupCode:"" });
     setLocked(false); setLockPin("");
     setTab("home");
@@ -9643,7 +10064,7 @@ function VibeCRM() {
     const rl = res.role || "Director";
     const u = { id: "admin", name: nm, role: rl, pin: pin };
     setDb(d => ({ ...d, users: [u], userId: "admin", role: "manager",
-      adminToken: res.token, adminName: nm, adminRole: rl }));
+      adminToken: res.token, adminName: nm, adminRole: rl, adminEmail: String(res.email || "").toLowerCase() }));
     setLocked(false); setLockPin("");
     setGate({ step:"choose", userId:"", name:"", pin:"", pin2:"", email:"", pw:"", setupCode:"" });
     setTab("home");
@@ -9760,6 +10181,182 @@ function VibeCRM() {
       </div>
     </div>
   );
+
+  /* ---------------- CRM: leads and follow-ups ---------------- */
+  const crmCfg = crmCfgOf(db);
+  const meId = { email: String(db.adminEmail || "").toLowerCase(), name: db.adminName || "Admin" };
+  const isMine = (l) => (meId.email ? l.ownerEmail === meId.email : l.ownerName === meId.name);
+  const logAudit = (action, entity, entityId, summary) => put("audit", { id: "a" + Date.now().toString(36) + uid(), at: new Date().toISOString(),
+    by: meId.name, email: meId.email, role: roleKey(db.adminRole), action, entity, entityId, summary });
+  const addAct = (lead, a, ownerEmail) => put("leadActs", { id: "t" + Date.now().toString(36) + uid(), leadId: lead.id,
+    ownerEmail: ownerEmail === undefined ? (lead.ownerEmail || "") : ownerEmail, at: new Date().toISOString(), by: meId.name, ...a });
+  const ownerEntry = (to, by, mode, reason) => ({ at: new Date().toISOString(), toEmail: to ? to.email : "", toName: to ? to.name : "", by, mode, reason: reason || "" });
+
+  const saveLead = (f) => {
+    const { assignTo, ...fields } = f;
+    if (f.id) {                                   // editing: ownership and stage are changed elsewhere, with a reason
+      put("leads", { ...fields, lastTouch: new Date().toISOString() });
+      logAudit("Lead edited", "lead", f.id, f.no + " " + (f.company || f.person));
+      setSheet({ type:"leadview", id: f.id }); setToast("Lead saved"); return;
+    }
+    const now = new Date().toISOString();
+    let owner = null, mode = "self";
+    if (!perm.leadsAll) owner = { email: meId.email, name: meId.name };
+    else if (assignTo === "__rr") { owner = nextInRoundRobin(crmCfg); mode = "round-robin";
+      if (owner) put("crmCfg", { ...crmCfg, id:"cfg", rrLast: owner.email }); }
+    else if (assignTo && assignTo !== "__none") { owner = (crmCfg.team || []).find(t => t.email === assignTo) || null; mode = "manual"; }
+    const d = new Date();
+    const lead = { ...fields, id: "l" + Date.now().toString(36) + uid(),
+      no: "L-" + String(d.getFullYear()).slice(2) + pad2(d.getMonth() + 1) + pad2(d.getDate()) + "-" + uid().slice(0, 3).toUpperCase(),
+      stage: owner ? "Assigned" : "New enquiry", ownerEmail: owner ? owner.email : "", ownerName: owner ? owner.name : "",
+      assignedAt: owner ? now : "", assignHist: [ownerEntry(owner, meId.name, owner ? mode : "unassigned queue", "")],
+      created: now, createdBy: meId.name, lastTouch: now, lastContact: "", nextAt: "", nextNote: "" };
+    put("leads", lead);
+    if (f.note) addAct(lead, { type:"Note", note: f.note });
+    logAudit("Lead created", "lead", lead.id, lead.no + " " + (lead.company || lead.person) + " → " + (lead.ownerName || "unassigned queue") + " (" + mode + ")");
+    setSheet({ type:"leadview", id: lead.id });
+    setToast(owner ? "Lead created — with " + owner.name : "Lead created — waiting in the unassigned queue");
+  };
+  const logFollowup = (l, a) => {
+    const now = new Date().toISOString(), contact = a.type !== "Note";
+    const nextAt = a.nextAt ? new Date(a.nextAt).toISOString() : "";
+    addAct(l, { type: a.type, note: a.note.trim(), interest: a.interest, objection: a.objection.trim(), nextAction: a.nextAction.trim(), nextAt });
+    put("leads", { ...l, lastTouch: now, lastContact: contact ? now : (l.lastContact || ""), interest: a.interest || l.interest || "",
+      nextAt, nextNote: a.nextAction.trim(),
+      stage: contact && (l.stage === "New enquiry" || l.stage === "Assigned") ? "Contacted" : l.stage });
+    setToast(nextAt ? "Saved — next follow-up " + whenText(nextAt) : "Follow-up saved");
+  };
+  const changeStage = (l, stage, lost) => {
+    const isLost = stage === "Lost / cancelled";
+    put("leads", { ...l, stage, lastTouch: new Date().toISOString(), nextAt: (isLost || stage === "Campaign completed") ? "" : (l.nextAt || ""),
+      lostReason: isLost ? lost.reason : "", lostRemark: isLost ? lost.remark.trim() : "", closedAt: LEAD_OPEN({ stage }) ? "" : new Date().toISOString() });
+    addAct(l, { type:"Stage", note: l.stage + " → " + stage + (isLost ? " (" + lost.reason + (lost.remark ? ": " + lost.remark.trim() : "") + ")" : "") });
+    logAudit("Lead stage changed", "lead", l.id, l.no + ": " + l.stage + " → " + stage + (isLost ? " — " + lost.reason : ""));
+    setToast("Stage updated");
+  };
+  const assignLead = (l, to, reason) => {
+    const t = to === "__none" ? null : (crmCfg.team || []).find(x => x.email === to) || null;
+    const now = new Date().toISOString();
+    put("leads", { ...l, ownerEmail: t ? t.email : "", ownerName: t ? t.name : "", assignedAt: t ? now : "", lastTouch: now,
+      stage: t && l.stage === "New enquiry" ? "Assigned" : l.stage,
+      assignHist: [...(l.assignHist || []), ownerEntry(t, meId.name, "reassigned", reason.trim())] });
+    // the history travels with the lead: re-stamp it so it reaches the new owner
+    (db.leadActs || []).filter(x => x.leadId === l.id).forEach(x => put("leadActs", { ...x, ownerEmail: t ? t.email : "" }));
+    addAct(l, { type:"Assigned", note: (l.ownerName || "Unassigned") + " → " + (t ? t.name : "Unassigned") + " — " + reason.trim() }, t ? t.email : "");
+    logAudit("Lead reassigned", "lead", l.id, l.no + ": " + (l.ownerName || "unassigned") + " → " + (t ? t.name : "unassigned") + " — " + reason.trim());
+    setToast(t ? "Now with " + t.name : "Moved to the unassigned queue");
+  };
+  const mergeLead = (l, targetId) => {
+    const target = (db.leads || []).find(x => x.id === targetId); if (!target) return;
+    (db.leadActs || []).filter(x => x.leadId === l.id).forEach(x => put("leadActs", { ...x, leadId: target.id, ownerEmail: target.ownerEmail || "" }));
+    addAct(target, { type:"Note", note: "Merged in duplicate lead " + l.no + " (" + (l.company || l.person) + ")" });
+    put("leads", { ...l, stage:"Lost / cancelled", lostReason:"Duplicate", lostRemark:"Merged into " + target.no, mergedInto: target.id, nextAt:"", closedAt: new Date().toISOString() });
+    logAudit("Leads merged", "lead", l.id, l.no + " merged into " + target.no);
+    setSheet({ type:"leadview", id: target.id }); setToast("Merged into " + target.no);
+  };
+  const convertLead = (l) => {
+    const dup = leadDuplicates({ leads: [], vendors: db.vendors }, l)[0];
+    const v = dup ? dup.rec : { id: uid(), name: l.company || l.person, cat:"Other", person: l.person || "", phone: l.phone || "", email: l.email || "",
+      gst:"", area: l.city || "", note: "From lead " + l.no, state: l.state || HOME_STATE, creditDays: 0 };
+    if (!dup) put("vendors", v);
+    put("leads", { ...l, vendorId: v.id, lastTouch: new Date().toISOString() });
+    addAct(l, { type:"Note", note: dup ? "Linked to existing customer " + v.name : "Customer record created: " + v.name });
+    logAudit("Lead made a customer", "lead", l.id, l.no + " → " + v.name);
+    setToast(dup ? "Linked to existing customer " + v.name : "Customer created");
+  };
+
+  const Leads = () => {
+    const mine = (db.leads || []).filter(l => perm.leadsAll || isMine(l));
+    const open = mine.filter(LEAD_OPEN);
+    const dayOf = (iso) => (iso ? localDay(iso) : "");
+    const VIEWS = [
+      ["new",      "New leads",          "user",     "yellow", l => LEAD_OPEN(l) && !l.lastContact && !!l.ownerEmail, "not yet contacted"],
+      ["today",    "Today's follow-ups", "calendar", "blue",   l => LEAD_OPEN(l) && dayOf(l.nextAt) === today(), "due today"],
+      ["overdue",  "Overdue follow-ups", "alert",    "red",    l => LEAD_OPEN(l) && l.nextAt && new Date(l.nextAt).getTime() < Date.now() && dayOf(l.nextAt) !== today(), "past due"],
+      ["interest", "Interested",         "trendUp",  "green",  l => l.stage === "Interested" || l.stage === "Requirements collected", "qualified"],
+      ["quote",    "Quotation pending",  "order",    "orange", l => l.stage === "Quotation sent", "awaiting a decision"],
+      ["proforma", "Proforma pending",   "order",    "orange", l => l.stage === "Proforma sent", "awaiting payment"],
+      ["payment",  "Payment pending",    "wallet",   "red",    l => l.stage === "Payment pending", "money due"],
+      ["won",      "Converted",          "check",    "green",  l => l.stage === "Converted / booked" || l.stage === "Campaign completed", "booked"],
+      ["lost",     "Lost leads",         "trendDown","",       l => l.stage === "Lost / cancelled", "with reasons"],
+    ];
+    const MGR = [
+      ["unassigned", "Unassigned queue", l => LEAD_OPEN(l) && !l.ownerEmail],
+      ["untouched",  "Untouched too long", l => leadFlags(l, crmCfg).includes("untouched")],
+      ["inactive",   "Gone quiet", l => leadFlags(l, crmCfg).includes("inactive")],
+      ["high",       "High value", l => leadFlags(l, crmCfg).includes("high value")],
+    ];
+    const test = leadView === "open" ? LEAD_OPEN : leadView === "all" ? (() => true)
+      : (VIEWS.find(v => v[0] === leadView) || [])[4] || (MGR.find(v => v[0] === leadView) || [])[2] || LEAD_OPEN;
+    const label = leadView === "open" ? "Open leads" : leadView === "all" ? "All leads" : ((VIEWS.find(v => v[0] === leadView) || MGR.find(v => v[0] === leadView) || [])[1] || "Leads");
+    const rank = (l) => (l.nextAt ? new Date(l.nextAt).getTime() : 9e15);
+    const list = mine.filter(test).filter(l => [l.no, l.company, l.person, l.phone, l.city, l.ownerName, l.source].join(" ").toLowerCase().includes(q.toLowerCase()))
+      .sort((a, b) => rank(a) - rank(b) || String(b.created).localeCompare(String(a.created)));
+    const lostWhy = {}; mine.filter(l => l.stage === "Lost / cancelled").forEach(l => { lostWhy[l.lostReason || "Other"] = (lostWhy[l.lostReason || "Other"] || 0) + 1; });
+    const mth = today().slice(0, 7);
+    return (
+      <>
+        <div className="vz-grid" style={{ marginBottom:10 }}>
+          {VIEWS.map(([k, lbl, icon, c, fn, sub]) => (
+            <div key={k} role="button" tabIndex={0} style={{ cursor:"pointer", outline: leadView === k ? "2px solid var(--blue)" : "none", borderRadius:14 }}
+              onClick={() => setLeadView(leadView === k ? "open" : k)}>
+              <IconStat icon={icon} c={c} label={lbl} value={mine.filter(fn).length} sub={sub} />
+            </div>
+          ))}
+        </div>
+
+        {perm.leadsAll && (
+          <div className="vz-card">
+            <div className="vz-row">
+              <div className="vz-title" style={{ fontSize:13 }}>Needs a manager's eye</div>
+              <button className="vz-chip c-blue" onClick={() => setSheet({ type:"crmcfg" })}>CRM settings</button>
+            </div>
+            <div className="vz-inline" style={{ marginTop:8, flexWrap:"wrap", gap:6 }}>
+              {MGR.map(([k, lbl, fn]) => { const n = mine.filter(fn).length; return (
+                <button key={k} className={"vz-chip " + (leadView === k ? "c-blue" : n && k !== "high" ? "c-red" : "c-green")} onClick={() => setLeadView(leadView === k ? "open" : k)}>{lbl} · {n}</button>); })}
+            </div>
+            {(crmCfg.team || []).length === 0
+              ? <div className="vz-meta">No sales team is set up yet, so new leads cannot be shared out in turn. Open CRM settings to add the salespeople.</div>
+              : <div style={{ marginTop:10 }}>
+                  {(crmCfg.team || []).map(t => { const ls = (db.leads || []).filter(l => l.ownerEmail === t.email); const op = ls.filter(LEAD_OPEN); return (
+                    <div className="vz-kv" key={t.email}>
+                      <span>{t.name}{t.onLeave ? " (on leave)" : t.active === false ? " (off)" : t.accepts === false ? " (not taking leads)" : ""}</span>
+                      <b>{op.length} open · {op.filter(l => leadFlags(l, crmCfg).includes("overdue")).length} overdue · {ls.filter(l => l.stage === "Converted / booked" && String(l.closedAt || "").slice(0, 7) === mth).length} won this month</b>
+                    </div>); })}
+                </div>}
+          </div>
+        )}
+
+        <div className="vz-inline" style={{ gap:6, flexWrap:"wrap", marginBottom:8 }}>
+          <button className={"vz-chip " + (leadView === "open" ? "c-blue" : "c-green")} onClick={() => setLeadView("open")}>Open · {open.length}</button>
+          <button className={"vz-chip " + (leadView === "all" ? "c-blue" : "c-green")} onClick={() => setLeadView("all")}>All · {mine.length}</button>
+        </div>
+        <input className="vz-search" placeholder={"Search " + label.toLowerCase()} value={q} onChange={e => setQ(e.target.value)} />
+        <div className="vz-eyebrow" style={{ marginTop:4 }}>{label} · {list.length}</div>
+        {leadView === "lost" && Object.keys(lostWhy).length > 0 && (
+          <div className="vz-card">{Object.entries(lostWhy).sort((a, b) => b[1] - a[1]).map(([r, n]) => <div className="vz-kv" key={r}><span>{r}</span><b>{n}</b></div>)}</div>
+        )}
+        {list.length === 0 && <Empty head={mine.length ? "Nothing here" : "No leads yet"} sub={mine.length ? "No lead matches this view." : "Add an enquiry with the + New lead button."} />}
+        {list.map(l => { const flags = leadFlags(l, crmCfg); return (
+          <button className="vz-card vz-tapcard" key={l.id} onClick={() => setSheet({ type:"leadview", id: l.id })}>
+            <div className="vz-row">
+              <div style={{ minWidth:0 }}>
+                <div className="vz-title">{l.company || l.person}</div>
+                <div className="vz-meta">{l.no} · {l.person ? l.person + " · " : ""}{l.phone}<br />
+                  {l.vehicles || "?"} van(s) · {l.days || "?"} day(s) · {l.campType} · {l.source}</div>
+              </div>
+              <div style={{ textAlign:"right" }}>
+                <Chip c={LEAD_STAGE_CHIP(l.stage)}>{l.stage}</Chip>
+                {perm.leadsAll && <div className="vz-meta" style={{ marginTop:6 }}>{l.ownerName || "Unassigned"}</div>}
+                {l.nextAt && LEAD_OPEN(l) && <div className="vz-meta" style={{ marginTop:4, color: flags.includes("overdue") ? "#B4262A" : undefined, fontWeight:700 }}>{whenText(l.nextAt)}</div>}
+              </div>
+            </div>
+            {flags.length > 0 && <div className="vz-inline" style={{ marginTop:8, flexWrap:"wrap", gap:6 }}>
+              {flags.map(x => <Chip key={x} c={x === "high value" ? "c-green" : "c-red"}>{x}</Chip>)}</div>}
+          </button>); })}
+      </>
+    );
+  };
 
   /* ---------------- settings ---------------- */
   const Settings = () => (
@@ -9985,6 +10582,7 @@ function VibeCRM() {
               job needs. {perm.danger ? "As Super Admin you can create any level." : "As Admin you can create and remove staff logins."}
             </div>
             <button className="vz-btn alt" style={{ marginTop:10 }} onClick={() => setSheet({ type:"users" })}>Manage office logins</button>
+            <button className="vz-btn alt" style={{ marginTop:8, marginBottom:0 }} onClick={() => setSheet({ type:"audit" })}>Open the audit log</button>
           </div>
         </>
       )}
@@ -10036,11 +10634,12 @@ function VibeCRM() {
   );
 
   /* ------------------------- chrome ------------------------- */
-  const TITLES = { home:"Control room", vendors:"Customers", orders:"Campaigns", field:"Field proof", fleet:"Fleet & drivers", money:"Finance" };
+  const TITLES = { home:"Control room", leads:"Leads & follow-ups", vendors:"Customers", orders:"Campaigns", field:"Field proof", fleet:"Fleet & drivers", money:"Finance" };
   const needServerAuth = mode === "manager" && !db.adminToken;   // must log in on the server before the app opens
   const adminLocked = mode === "manager" && locked && !!db.adminToken;
   const adminGated = needServerAuth || adminLocked;
   const fabFor = adminGated ? null : {
+    leads: ["New lead", () => setSheet({ type:"lead" })],
     vendors: perm.campaign ? ["Add customer", () => setSheet({ type:"vendor" })] : null,
     orders: perm.campaign ? ["New campaign", () => setSheet({ type:"order" })] : null,
     fleet: fleetView === "drivers" ? (perm.fleetEdit ? ["Add driver", () => setSheet({ type:"driver" })] : null)
@@ -10113,6 +10712,7 @@ function VibeCRM() {
           </div>
         )}
         {mode === "manager" && tab === "home" && Home()}
+        {mode === "manager" && tab === "leads" && Leads()}
         {mode === "manager" && tab === "vendors" && Vendors()}
         {mode === "manager" && tab === "orders" && Orders()}
         {mode === "manager" && tab === "field" && Field()}
@@ -10133,10 +10733,10 @@ function VibeCRM() {
       )}
       {mode === "manager" && !adminGated && (
         <nav className="vz-nav">
-          {[["home","Home"],["vendors","Customers"],["orders","Orders"],["field","Field"],["fleet","Fleet"],["money","Money"]]
+          {[["home","Home"],["leads","Leads"],["vendors","Customers"],["orders","Orders"],["field","Field"],["fleet","Fleet"],["money","Money"]]
             .filter(([k]) => perm.tabs.includes(k)).map(([k, l]) => (
             <button key={k} data-on={tab === k ? "1" : "0"} onClick={() => { setTab(k); setQ(""); }}>
-              <Icon d={ICONS[k === "vendors" ? "vendor" : k === "orders" ? "order" : k]} /><span>{l}</span>
+              <Icon d={ICONS[k === "vendors" ? "vendor" : k === "orders" ? "order" : k === "leads" ? "user" : k]} /><span>{l}</span>
             </button>
           ))}
         </nav>
@@ -10149,7 +10749,19 @@ function VibeCRM() {
 
       {sheet?.type === "settings" && Settings()}
       {sheet?.type === "gst" && <GstSheet db={db} vendorOf={vendorOf} onClose={() => setSheet(null)} />}
-      {sheet?.type === "users" && <OfficeUsersSheet setToast={setToast} onClose={() => setSheet(null)} myRole={db.adminRole} />}
+      {sheet?.type === "users" && <OfficeUsersSheet setToast={setToast} onClose={() => setSheet(null)} myRole={db.adminRole} onAudit={logAudit} />}
+      {sheet?.type === "audit" && <AuditSheet rows={db.audit} onClose={() => setSheet(null)} />}
+      {sheet?.type === "crmcfg" && <CrmSettingsSheet cfg={crmCfg} setToast={setToast} onClose={() => setSheet(null)}
+        canLoadLogins={perm.users} loadLogins={async () => { const r = await apiGet("admin_users.php"); return Array.isArray(r) ? r : null; }}
+        onSave={(c) => { put("crmCfg", { ...c, id:"cfg" }); logAudit("CRM settings changed", "crmcfg", "cfg", c.team.length + " in the sales team"); setSheet(null); setToast("CRM settings saved"); }} />}
+      {sheet?.type === "lead" && <LeadForm init={sheet.data} db={db} cfg={crmCfg} me={meId} canAssign={perm.leadsAll} onClose={() => setSheet(sheet.back ? { type:"leadview", id: sheet.back } : null)}
+        checkServer={async (phone, email, skip) => { const r = await apiPost("lead_check.php", { phone, email, skip }); return r && Array.isArray(r.matches) ? r.matches : []; }}
+        onOpenExisting={(l) => setSheet({ type:"leadview", id: l.id })} onSave={saveLead} />}
+      {sheet?.type === "leadview" && (() => { const l = (db.leads || []).find(x => x.id === sheet.id); if (!l) return null; return (
+        <LeadDetail lead={l} db={db} cfg={crmCfg} me={meId} canAssign={perm.leadsAll} canMerge={perm.leadsAll} onClose={() => setSheet(null)}
+          onEdit={() => setSheet({ type:"lead", data:l, back:l.id })} onLog={(a) => logFollowup(l, a)} onStage={(s, lost) => changeStage(l, s, lost)}
+          onAssign={(to, why) => assignLead(l, to, why)} onMerge={(id) => mergeLead(l, id)} onConvert={() => convertLead(l)}
+          onOpenCustomer={(v) => { setTab("orders"); setSheet({ type:"order", presetVendorId: v.id }); }} />); })()}
       {sheet?.type === "attendance" && <AttendanceSheet db={db} vehOf={vehOf} drvOf={drvOf} perm={perm}
         onPunchIn={officePunchIn} onPunchOut={officePunchOut}
         onEditStaff={(s) => setSheet({ type:"staff", data:s })}
@@ -10421,7 +11033,7 @@ function VibeCRM() {
           }} />
       )}
       {sheet?.type === "order" && (
-        <OrderForm init={sheet.data} vendors={db.vendors} settings={db.settings} onClose={() => setSheet(null)}
+        <OrderForm init={sheet.data} vendors={db.vendors} settings={db.settings} onClose={() => setSheet(null)} presetVendorId={sheet.presetVendorId}
           onSave={(x) => {
             // Editing a campaign that already has an invoice can move the very
             // figures a filed GSTR-1 was built from (rate, GST toggle, vehicles,
