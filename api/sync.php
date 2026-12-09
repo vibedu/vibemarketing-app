@@ -17,8 +17,8 @@ $myEmail = strtolower((string) $meRow['email']);
    changes to them either. Customers (vendor) and campaigns (order) ARE a shared
    sales book — every salesperson works the same customers and campaigns — so those
    stay readable; only money and owned-lead data are scoped. */
-const SALES_READ  = ['vendor', 'order', 'followup', 'vehicle', 'kmlog', 'lead', 'leadact', 'crmcfg', 'approval'];
-const SALES_WRITE = ['vendor', 'order', 'followup', 'lead', 'leadact', 'audit', 'approval'];
+const SALES_READ  = ['vendor', 'order', 'followup', 'vehicle', 'kmlog', 'lead', 'leadact', 'crmcfg', 'approval', 'custdoc'];
+const SALES_WRITE = ['vendor', 'order', 'followup', 'lead', 'leadact', 'audit', 'approval', 'custdoc'];
 const CRM_OWNED   = ['lead', 'leadact'];                            // carry ownerEmail; a salesperson only ever handles their own
 const OPS_KINDS   = ['fabjob', 'stockitem', 'stockmove'];           // operations: office staff only, not sales or finance
 function is_admin_role($role) { return $role === 'Super Admin' || $role === 'Admin'; }
@@ -45,7 +45,7 @@ function may_delete($role, $kind) {
 }
 function owner_of($data) { return strtolower((string) (is_array($data) ? ($data['ownerEmail'] ?? '') : '')); }
 
-const SYNC_KINDS = ['vendor', 'supplier', 'order', 'payment', 'vehicle', 'staff', 'advance', 'creditnote', 'debitnote', 'expense', 'payrun', 'pettytopup', 'fuelcard', 'fueltxn', 'followup', 'tallymark', 'voucher', 'filing', 'bankclear', 'kmlog', 'staffout', 'wagerate', 'weeknote', 'dutyadj', 'lead', 'leadact', 'crmcfg', 'audit', 'approval', 'fabjob', 'stockitem', 'stockmove'];
+const SYNC_KINDS = ['vendor', 'supplier', 'order', 'payment', 'vehicle', 'staff', 'advance', 'creditnote', 'debitnote', 'expense', 'payrun', 'pettytopup', 'fuelcard', 'fueltxn', 'followup', 'tallymark', 'voucher', 'filing', 'bankclear', 'kmlog', 'staffout', 'wagerate', 'weeknote', 'dutyadj', 'lead', 'leadact', 'crmcfg', 'audit', 'approval', 'fabjob', 'stockitem', 'stockmove', 'custdoc'];
 
 /* Say plainly when the table hasn't been created yet, rather than dying with an
    empty 500 that reaches the app as "could not send changes". */

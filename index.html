@@ -2562,7 +2562,7 @@ const blankData = () => ({
   users: [], vendors: [], suppliers: [], vehicles: [], drivers: [], managers: [], staff: [], orders: [], payments: [], jobs: [],
   advances: [], creditNotes: [], debitNotes: [], expenses: [], payruns: [], pettyTopups: [], bankClears: [], kmLogs: [], staffOuts: [], wageRates: [], weekNotes: [], dutyAdj: [],
   fuelCards: [], fuelTxns: [], followups: [], tallyMarks: [], vouchers: [], filings: [],
-  leads: [], leadActs: [], crmCfg: [], audit: [], approvals: [], stockItems: [], stockMoves: [], fabJobs: [],
+  leads: [], leadActs: [], crmCfg: [], audit: [], approvals: [], stockItems: [], stockMoves: [], fabJobs: [], custDocs: [],
   proofs: [], renewals: [], attendance: [], occasions: [], reminderLog: {}, snoozes: {}, session: "", role: "", userId: "", mgr: null,
   adminToken: "", adminName: "", adminRole: "", adminEmail: "", payLinks: [],
   tombstones: [], lastSync: "", lastPush: "",
@@ -2576,13 +2576,13 @@ const SYNC_KEYS = { vendors:"vendor", suppliers:"supplier", orders:"order", paym
                     fuelCards:"fuelcard", fuelTxns:"fueltxn", followups:"followup", tallyMarks:"tallymark", vouchers:"voucher", filings:"filing",
                     bankClears:"bankclear", kmLogs:"kmlog", staffOuts:"staffout", wageRates:"wagerate", weekNotes:"weeknote", dutyAdj:"dutyadj",
                     leads:"lead", leadActs:"leadact", crmCfg:"crmcfg", audit:"audit", approvals:"approval",
-                    stockItems:"stockitem", stockMoves:"stockmove", fabJobs:"fabjob" };
+                    stockItems:"stockitem", stockMoves:"stockmove", fabJobs:"fabjob", custDocs:"custdoc" };
 const SYNC_KEY_OF = { vendor:"vendors", supplier:"suppliers", order:"orders", payment:"payments", vehicle:"vehicles", staff:"staff",
                       advance:"advances", creditnote:"creditNotes", debitnote:"debitNotes", expense:"expenses", payrun:"payruns", pettytopup:"pettyTopups",
                       fuelcard:"fuelCards", fueltxn:"fuelTxns", followup:"followups", tallymark:"tallyMarks", voucher:"vouchers", filing:"filings",
                       bankclear:"bankClears", kmlog:"kmLogs", staffout:"staffOuts", wagerate:"wageRates", weeknote:"weekNotes", dutyadj:"dutyAdj",
                       lead:"leads", leadact:"leadActs", crmcfg:"crmCfg", audit:"audit", approval:"approvals",
-                      stockitem:"stockItems", stockmove:"stockMoves", fabjob:"fabJobs" };
+                      stockitem:"stockItems", stockmove:"stockMoves", fabjob:"fabJobs", custdoc:"custDocs" };
 
 /* Festival / occasion campaigns to remind customers about ahead of time.
    Dates are approximate — the admin can edit or add more. Reminders fire at each offset. */
@@ -3273,7 +3273,8 @@ const MiniBarChart = ({ cols, barColor }) => {
 };
 
 /* ---------------------------- forms ---------------------------- */
-function VendorForm({ init, canDel = true, onSave, onMerge, onDelete, onClose }) {
+const CUSTDOC_TYPES = ["GST certificate", "PAN card", "Agreement / contract", "Purchase order", "Address proof", "Other"];
+function VendorForm({ init, canDel = true, docs = [], onAddDoc, onDeleteDoc, onSave, onMerge, onDelete, onClose }) {
   const [f, set] = useState(() => {
     const base = init || { name:"", cat:"Jewellery", person:"", phone:"", email:"", gst:"", area:"", note:"", state: HOME_STATE, creditDays: 0 };
     return { ...base,
@@ -3303,6 +3304,26 @@ function VendorForm({ init, canDel = true, onSave, onMerge, onDelete, onClose })
     const { extraContacts, extraAddresses, ...rest } = f;
     onSave({ ...rest, contacts, addresses, id: f.id || uid(), creditDays: +f.creditDays || 0, state: f.state || HOME_STATE });
   };
+  // Customer documents — a scan of the GST certificate, an agreement, a PO.
+  // Each is its own synced record (one compressed image), attached to a saved
+  // customer, so a big file can never block the customer record from syncing.
+  const docRef = useRef(null);
+  const [docType, setDocType] = useState(CUSTDOC_TYPES[0]);
+  const [docLabel, setDocLabel] = useState("");
+  const [docBusy, setDocBusy] = useState(false);
+  const [pendDel, setPendDel] = useState("");
+  const grabDoc = async (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = "";
+    if (!file || !init || !onAddDoc) return;
+    setDocBusy(true);
+    try {
+      const img = await processShot(file, null);
+      onAddDoc({ id: uid(), vendorId: init.id, kind: docType, label: (docLabel || docType).trim(), img, at: new Date().toISOString() });
+      setDocLabel("");
+    } catch (err) {} finally { setDocBusy(false); }
+  };
+  const myDocs = (docs || []).filter(d => d.vendorId === (init && init.id)).sort((a, b) => String(b.at).localeCompare(String(a.at)));
   return (
     <Sheet title={init ? "Edit customer" : "New customer"} onClose={onClose}>
       {(init && (init.mergedFrom || []).length > 0) && (
@@ -3394,6 +3415,38 @@ function VendorForm({ init, canDel = true, onSave, onMerge, onDelete, onClose })
         </div>
       ))}
       <button className="vz-btn alt" onClick={addAddress}>+ Add another address</button>
+
+      <div className="vz-meta" style={{ marginTop:10, fontWeight:700, color:"#12192A" }}>Documents</div>
+      {!init ? (
+        <div className="vz-meta" style={{ marginTop:-2 }}>Save this customer first, then reopen to attach its GST certificate, agreement or PO.</div>
+      ) : (
+        <>
+          <div className="vz-meta" style={{ marginTop:-2 }}>
+            A scan of the GST certificate, an agreement, a purchase order. Photos are stored compressed — one clear page each.
+          </div>
+          {myDocs.map(d => (
+            <div className="vz-card" key={d.id} style={{ marginBottom:6 }}>
+              <div className="vz-row" style={{ alignItems:"center" }}>
+                <img src={d.img} alt={d.label} style={{ width:52, height:52, objectFit:"cover", borderRadius:8, cursor:"pointer", flex:"0 0 auto" }} onClick={() => viewImage(d.img, d.label || d.kind)} />
+                <div style={{ flex:1, minWidth:0, marginLeft:10 }}>
+                  <div className="vz-title" style={{ fontSize:14 }}>{d.label || d.kind}</div>
+                  <div className="vz-meta" style={{ marginTop:0 }}>{d.kind} · {dmy(d.at)}</div>
+                </div>
+                {onDeleteDoc && (pendDel === d.id
+                  ? <button className="vz-btn warn" style={{ margin:0, padding:"6px 10px", fontSize:13 }} onClick={() => { onDeleteDoc(d.id); setPendDel(""); }}>Tap again</button>
+                  : <button className="vz-btn alt" style={{ margin:0, padding:"6px 10px", fontSize:13 }} onClick={() => setPendDel(d.id)}>Remove</button>)}
+              </div>
+            </div>
+          ))}
+          {myDocs.length === 0 && <div className="vz-meta" style={{ marginBottom:6 }}>Nothing attached yet.</div>}
+          <div className="vz-2">
+            <F label="Document type"><select value={docType} onChange={e => setDocType(e.target.value)}>{CUSTDOC_TYPES.map(t => <option key={t}>{t}</option>)}</select></F>
+            <F label="Label (optional)"><input value={docLabel} onChange={e => setDocLabel(e.target.value)} placeholder={docType} /></F>
+          </div>
+          <button className="vz-btn alt" disabled={docBusy} onClick={() => docRef.current && docRef.current.click()}>{docBusy ? "Adding…" : "+ Add a document"}</button>
+          <input ref={docRef} className="vz-hidden" type="file" accept="image/*" capture="environment" onChange={grabDoc} />
+        </>
+      )}
 
       {init && <HistoryLog entries={init.history} />}
 
@@ -13445,7 +13498,10 @@ function VibeCRM() {
           onSave={(f) => doRenew(sheet.data, f)} />
       )}
       {sheet?.type === "vendor" && (
-        <VendorForm init={sheet.data} canDel={perm.del} onClose={() => setSheet(null)}
+        <VendorForm init={sheet.data} canDel={perm.del} docs={db.custDocs}
+          onAddDoc={(d) => { put("custDocs", d); logAudit("Customer document added", "vendor", d.vendorId, ((vendorOf(d.vendorId) || {}).name || "customer") + " — " + (d.label || d.kind)); setToast("Document added"); }}
+          onDeleteDoc={(id) => { const d = (db.custDocs || []).find(x => x.id === id); drop("custDocs", id); if (d) logAudit("Customer document removed", "vendor", d.vendorId, ((vendorOf(d.vendorId) || {}).name || "customer") + " — " + (d.label || d.kind)); setToast("Document removed"); }}
+          onClose={() => setSheet(null)}
           onSave={(x) => {
             const isNew = !sheet.data;
             put("vendors", withHistory("vendor", sheet.data, x)); setSheet(null);
