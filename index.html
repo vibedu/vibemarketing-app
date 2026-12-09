@@ -4781,12 +4781,31 @@ function CrmSettingsSheet({ cfg, canLoadLogins, loadLogins, onSave, onClose, set
 
 function AuditSheet({ rows, onClose }) {
   const [q, setQ] = useState("");
-  const list = (rows || []).slice().sort((a, b) => String(b.at).localeCompare(String(a.at)))
-    .filter(r => (r.by + r.action + r.entity + r.summary).toLowerCase().includes(q.toLowerCase())).slice(0, 300);
+  const sorted = (rows || []).slice().sort((a, b) => String(b.at).localeCompare(String(a.at)))
+    .filter(r => (r.by + r.action + r.entity + r.summary).toLowerCase().includes(q.toLowerCase()));
+  const list = sorted.slice(0, 300);
+  /* Export the full matching set — the whole log for the authorised admin who
+     opened this sheet, or just the rows the search narrows to — not only the
+     latest 300 shown on screen. */
+  const exportCsv = () => {
+    // Local date + time, so the export matches the IST times shown on the cards
+    // (the stored timestamp is UTC).
+    const pad = (n) => String(n).padStart(2, "0");
+    const whenOf = (at) => { if (!at) return ""; const d = new Date(at);
+      return pad(d.getDate()) + "/" + pad(d.getMonth() + 1) + "/" + d.getFullYear() + " " + pad(d.getHours()) + ":" + pad(d.getMinutes()); };
+    const head = ["When", "Who", "Role", "Action", "Entity", "Ref", "Summary"];
+    const body = sorted.map(r => [
+      whenOf(r.at), r.by || "", r.role || "", r.action || "", r.entity || "", r.entityId || "", r.summary || "",
+    ]);
+    downloadCsv("audit-log-" + today() + ".csv", [head, ...body]);
+  };
   return (
     <Sheet title="Audit log" onClose={onClose}>
       <div className="vz-meta" style={{ marginTop:0 }}>Who did what, newest first. Entries cannot be edited or removed.</div>
       <input className="vz-search" placeholder="Search the log" value={q} onChange={e => setQ(e.target.value)} />
+      <button className="vz-btn alt" style={{ margin:"0 0 10px" }} disabled={!sorted.length} onClick={exportCsv}>
+        Download Excel{q ? " (filtered)" : ""} · {sorted.length}
+      </button>
       {list.length === 0 && <Empty head="Nothing recorded" sub="Actions on leads and logins appear here." />}
       {list.map(r => (
         <div className="vz-card" key={r.id}>
@@ -4794,6 +4813,7 @@ function AuditSheet({ rows, onClose }) {
           <div className="vz-meta">{r.summary}<br />{r.by} · {r.role}</div>
         </div>
       ))}
+      {sorted.length > 300 && <div className="vz-meta">Showing the latest 300 — use Download Excel for all {sorted.length}.</div>}
     </Sheet>
   );
 }
