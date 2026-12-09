@@ -2562,7 +2562,7 @@ const blankData = () => ({
   users: [], vendors: [], suppliers: [], vehicles: [], drivers: [], managers: [], staff: [], orders: [], payments: [], jobs: [],
   advances: [], creditNotes: [], debitNotes: [], expenses: [], payruns: [], pettyTopups: [], bankClears: [], kmLogs: [], staffOuts: [], wageRates: [], weekNotes: [], dutyAdj: [],
   fuelCards: [], fuelTxns: [], followups: [], tallyMarks: [], vouchers: [], filings: [],
-  leads: [], leadActs: [], crmCfg: [], audit: [], approvals: [], stockItems: [], stockMoves: [], fabJobs: [],
+  leads: [], leadActs: [], crmCfg: [], audit: [], approvals: [], stockItems: [], stockMoves: [], fabJobs: [], payFails: [],
   proofs: [], renewals: [], attendance: [], occasions: [], reminderLog: {}, snoozes: {}, session: "", role: "", userId: "", mgr: null,
   adminToken: "", adminName: "", adminRole: "", adminEmail: "", payLinks: [],
   tombstones: [], lastSync: "", lastPush: "",
@@ -2576,13 +2576,13 @@ const SYNC_KEYS = { vendors:"vendor", suppliers:"supplier", orders:"order", paym
                     fuelCards:"fuelcard", fuelTxns:"fueltxn", followups:"followup", tallyMarks:"tallymark", vouchers:"voucher", filings:"filing",
                     bankClears:"bankclear", kmLogs:"kmlog", staffOuts:"staffout", wageRates:"wagerate", weekNotes:"weeknote", dutyAdj:"dutyadj",
                     leads:"lead", leadActs:"leadact", crmCfg:"crmcfg", audit:"audit", approvals:"approval",
-                    stockItems:"stockitem", stockMoves:"stockmove", fabJobs:"fabjob" };
+                    stockItems:"stockitem", stockMoves:"stockmove", fabJobs:"fabjob", payFails:"payfail" };
 const SYNC_KEY_OF = { vendor:"vendors", supplier:"suppliers", order:"orders", payment:"payments", vehicle:"vehicles", staff:"staff",
                       advance:"advances", creditnote:"creditNotes", debitnote:"debitNotes", expense:"expenses", payrun:"payruns", pettytopup:"pettyTopups",
                       fuelcard:"fuelCards", fueltxn:"fuelTxns", followup:"followups", tallymark:"tallyMarks", voucher:"vouchers", filing:"filings",
                       bankclear:"bankClears", kmlog:"kmLogs", staffout:"staffOuts", wagerate:"wageRates", weeknote:"weekNotes", dutyadj:"dutyAdj",
                       lead:"leads", leadact:"leadActs", crmcfg:"crmCfg", audit:"audit", approval:"approvals",
-                      stockitem:"stockItems", stockmove:"stockMoves", fabjob:"fabJobs" };
+                      stockitem:"stockItems", stockmove:"stockMoves", fabjob:"fabJobs", payfail:"payFails" };
 
 /* Festival / occasion campaigns to remind customers about ahead of time.
    Dates are approximate — the admin can edit or add more. Reminders fire at each offset. */
@@ -6343,6 +6343,38 @@ const receivables = (db, paidOn) => {
   const overdue = rows.filter(r => r.daysLeft < 0).reduce((s, r) => s + r.due, 0);
   return { rows, buckets, total, overdue };
 };
+
+function PayFailsSheet({ db, onDismiss, onOpenOrder, onClose }) {
+  const fails = (db.payFails || []).slice().sort((a, b) => String(b.at || "").localeCompare(String(a.at || "")));
+  const when = (iso) => { if (!iso) return ""; const d = new Date(iso); return isNaN(d) ? "" : dmy(d.toISOString().slice(0, 10)) + " " + d.toTimeString().slice(0, 5); };
+  return (
+    <Sheet title="Payment problems" onClose={onClose}>
+      <div className="vz-meta" style={{ marginTop:0 }}>
+        A customer's online payment failed, or a link you sent was cancelled or expired. Follow up, then dismiss it. Recording a payment the usual way doesn't clear these — they're a heads-up, not a ledger entry.
+      </div>
+      {fails.length === 0 && <div className="vz-card"><div className="vz-meta">No payment problems. Every link that was paid came through cleanly.</div></div>}
+      {fails.map(f => (
+        <div className="vz-card" key={f.id}>
+          <div className="vz-row">
+            <div style={{ minWidth:0 }}>
+              <div className="vz-title">{f.vendorName || "A customer"}{f.orderNo ? " · " + f.orderNo : ""}</div>
+              <div className="vz-meta">
+                <b style={{ color:"#B4262A" }}>{f.label || "Payment failed"}</b>
+                {f.amount ? " · " + inr(f.amount) : ""}{f.at ? " · " + when(f.at) : ""}
+                {f.reason ? <><br />{f.reason}</> : ""}
+              </div>
+            </div>
+            {f.amount ? <div className="vz-money" style={{ color:"#B4262A" }}>{inr(f.amount)}</div> : null}
+          </div>
+          <div className="vz-inline" style={{ marginTop:8, gap:8 }}>
+            {f.orderId && <button className="vz-chip" onClick={() => onOpenOrder(f.orderId)}>Open campaign</button>}
+            <button className="vz-chip c-red" onClick={() => onDismiss(f.id)}>Dismiss</button>
+          </div>
+        </div>
+      ))}
+    </Sheet>
+  );
+}
 
 function GstSheet({ db, vendorOf, onClose }) {
   const s = db.settings || {};
@@ -10173,6 +10205,32 @@ function VibeCRM() {
     } catch (e) {}
   }, [loaded, mode, db.adminToken, locked, perm.money, stats.paymentAlerts, db.settings.paymentAlertSound, db.settings.browserAlerts]);
 
+  /* A customer tried to pay online and it failed, or a payment link they were
+     sent was cancelled or expired — the webhook drops a "payfail" record and it
+     arrives here on the next sync. Whoever chases the money hears the same chime
+     as an overdue payment, but only for a failure that is genuinely NEW since the
+     app opened: the backlog already on the server at open is the baseline and
+     stays silent, and dismissing one never chimes. Money-permission only. */
+  useEffect(() => {
+    if (!loaded || mode !== "manager" || !db.adminToken || locked || !perm.money) return;
+    if (db.settings.paymentAlertSound === false) return;
+    const ids = (db.payFails || []).map(f => f.id);
+    const prev = window.__vibeFailIds;                 // undefined on the first run
+    window.__vibeFailIds = ids;
+    if (prev === undefined) return;                    // baseline silently
+    const fresh = (db.payFails || []).filter(f => !prev.includes(f.id));
+    if (!fresh.length) return;
+    playAlertChime();
+    try {
+      if (db.settings.browserAlerts && typeof Notification !== "undefined" && Notification.permission === "granted") {
+        new Notification("Vibe Marketing — payment problem", {
+          body: fresh.slice(0, 4).map(f => (f.vendorName || "A customer") + " · " + (f.label || "payment failed")
+            + (f.amount ? " · " + inr(f.amount) : "")).join("\n"),
+        });
+      }
+    } catch (e) {}
+  }, [loaded, mode, db.adminToken, locked, perm.money, db.payFails, db.settings.paymentAlertSound, db.settings.browserAlerts]);
+
   /* ---------- send helpers ---------- */
   const logSend = (order, kind, channel) => {
     const now = new Date().toISOString();
@@ -12141,6 +12199,18 @@ function VibeCRM() {
             : "Everything this month is in the books."}
         </div>
 
+        {(db.payFails || []).length > 0 && (
+          <button className="vz-card vz-tapcard" style={{ width:"100%", textAlign:"left", background:"#FDECEC", borderColor:"#F3C0C0", marginBottom:10 }}
+            onClick={() => setSheet({ type:"payissues" })}>
+            <div className="vz-row">
+              <div style={{ minWidth:0 }}>
+                <div className="vz-title" style={{ color:"#B4262A" }}>⚠ {(db.payFails || []).length} payment problem{(db.payFails || []).length === 1 ? "" : "s"}</div>
+                <div className="vz-meta">A customer's payment failed, or a link was cancelled/expired — tap to follow up.</div>
+              </div>
+            </div>
+          </button>
+        )}
+
         <div className="vz-eyebrow">
           Pending from customers
           <button onClick={() => setSheet({ type:"receivables" })}>Who owes what</button>
@@ -13369,6 +13439,12 @@ function VibeCRM() {
           onOpenOrder={(id) => { setSheet(null); setOpenOrder(id); }}
           onSend={sendStatement}
           onFollowup={(row) => setSheet({ type:"followup", data:row })} />
+      )}
+      {sheet?.type === "payissues" && (
+        <PayFailsSheet db={db}
+          onOpenOrder={(id) => { setSheet(null); setOpenOrder(id); }}
+          onDismiss={(id) => { drop("payFails", id); setToast("Dismissed"); }}
+          onClose={() => setSheet(null)} />
       )}
       {sheet?.type === "followup" && (
         <FollowupForm row={sheet.data} db={db} onClose={() => setSheet({ type:"receivables" })}
