@@ -45,7 +45,7 @@ function may_delete($role, $kind) {
 }
 function owner_of($data) { return strtolower((string) (is_array($data) ? ($data['ownerEmail'] ?? '') : '')); }
 
-const SYNC_KINDS = ['vendor', 'supplier', 'order', 'payment', 'vehicle', 'staff', 'advance', 'creditnote', 'debitnote', 'expense', 'payrun', 'pettytopup', 'fuelcard', 'fueltxn', 'followup', 'tallymark', 'voucher', 'filing', 'bankclear', 'kmlog', 'staffout', 'wagerate', 'weeknote', 'dutyadj', 'lead', 'leadact', 'crmcfg', 'audit', 'approval', 'fabjob', 'stockitem', 'stockmove'];
+const SYNC_KINDS = ['vendor', 'supplier', 'order', 'payment', 'vehicle', 'staff', 'advance', 'creditnote', 'debitnote', 'expense', 'payrun', 'pettytopup', 'fuelcard', 'fueltxn', 'followup', 'tallymark', 'voucher', 'filing', 'bankclear', 'kmlog', 'staffout', 'wagerate', 'weeknote', 'dutyadj', 'lead', 'leadact', 'crmcfg', 'audit', 'approval', 'fabjob', 'stockitem', 'stockmove', 'bill'];
 
 /* Say plainly when the table hasn't been created yet, rather than dying with an
    empty 500 that reaches the app as "could not send changes". */
