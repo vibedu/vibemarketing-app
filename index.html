@@ -2679,6 +2679,8 @@ function VendorForm({ init, canDel = true, onSave, onMerge, onDelete, onClose })
       ))}
       <button className="vz-btn alt" onClick={addAddress}>+ Add another address</button>
 
+      {init && <HistoryLog entries={init.history} />}
+
       <button className="vz-btn" style={{ marginTop:10 }} disabled={!f.name.trim()} onClick={saveCustomer}>Save customer</button>
       {init && onMerge && <button className="vz-btn alt" style={{ marginBottom: canDel ? 8 : 0 }} onClick={() => onMerge(init)}>Merge into another customer…</button>}
       {init && canDel && <button className="vz-btn warn" onClick={() => onDelete(init.id)}>Delete customer</button>}
@@ -2769,6 +2771,35 @@ function SuppliersSheet({ suppliers, onAdd, onEdit, onClose }) {
         </button>
       ))}
     </Sheet>
+  );
+}
+
+/* A read-only trail of who changed what, newest first — one card per save,
+   each listing the fields that moved with their old value struck through. */
+function HistoryLog({ entries, title = "Change history" }) {
+  const [open, setOpen] = useState(false);
+  const list = (entries || []).filter(Boolean);
+  if (!list.length) return null;
+  const shown = open ? list : list.slice(0, 3);
+  return (
+    <div style={{ marginTop:10 }}>
+      <div className="vz-meta" style={{ fontWeight:700, color:"#12192A" }}>{title}</div>
+      {shown.map((h, i) => (
+        <div className="vz-card" key={i} style={{ marginBottom:6 }}>
+          <div className="vz-meta" style={{ fontWeight:600 }}>{dmy(h.at)} · {h.by || "office"}{h.created ? " · created" : ""}</div>
+          {(h.changes || []).map((c, j) => (
+            <div className="vz-meta" key={j}>
+              {c.field}: <span style={{ textDecoration:"line-through", opacity:.65 }}>{c.from || "—"}</span> → <b>{c.to || "—"}</b>
+            </div>
+          ))}
+        </div>
+      ))}
+      {list.length > 3 && (
+        <button className="vz-btn alt" style={{ padding:"5px 10px", fontSize:13 }} onClick={() => setOpen(o => !o)}>
+          {open ? "Show less" : "Show all " + list.length + " changes"}
+        </button>
+      )}
+    </div>
   );
 }
 
@@ -2889,6 +2920,7 @@ function OrderForm({ init, vendors, settings = {}, onSave, onClose }) {
         <div className="vz-kv"><span style={{ fontWeight:700, color:"#12192A" }}>Quotation total</span><b className="vz-money" style={{ fontSize:16 }}>{inr(m.total)}</b></div>
         <div className="vz-kv"><span>Advance to start</span><b className="vz-money">{inr(m.advance)}</b></div>
       </div>
+      {init && <HistoryLog entries={init.history} />}
       <button className="vz-btn" disabled={!f.title.trim() || m.days <= 0 || (!f.dayWise && (!f.start || !f.end))}
         onClick={() => onSave({ ...f, id: f.id || uid(), days: m.days, months: Math.max(1, Math.round(m.days / 30)),
           start: f.dayWise ? "" : f.start, end: f.dayWise ? "" : f.end })}>
@@ -8124,6 +8156,59 @@ function VibeCRM() {
     setSheet(null);
     setToast("Merged " + dup.name + " into " + surv.name + (moved ? " · " + moved + " campaign(s) moved" : ""));
   };
+
+  /* Field-level audit trail. On every save of a customer or a campaign we
+     compare the record as it was with what is being saved and keep a note of
+     each field that moved — label, old value, new value — stamped with who and
+     when. The trail rides inside the record (capped), so it syncs with it and
+     needs no separate store. ids are resolved to names, money and dates are
+     formatted, so the log reads in plain words. */
+  const stName = (s) => (String(s || "").split("-")[1] || s || "—");
+  const auditSpec = {
+    vendor: [
+      ["name", "Shop name"], ["cat", "Category"], ["person", "Main contact"], ["phone", "Phone"],
+      ["email", "Email"], ["gst", "GSTIN"], ["area", "Address"], ["state", "State", stName],
+      ["creditDays", "Credit period", d => (+d || 0) + " days"],
+      ["billing", "Billing", b => (b === "monthly" ? "Month by month" : "On completion")],
+      ["note", "Notes"],
+    ],
+    order: [
+      ["title", "Campaign"], ["vendorId", "Customer", id => (vendorOf(id) || {}).name || "—"],
+      ["contactId", "Contact", (id, rec) => { const c = contactsOf(vendorOf(rec.vendorId)).find(x => x.id === id); return c ? (c.name || "—") : "Primary"; }],
+      ["addressId", "Bill-to address", (id, rec) => { const a = addressesOf(vendorOf(rec.vendorId)).find(x => x.id === id); return a ? (a.label || "Main") : "Primary"; }],
+      ["rate", "Rate", inr], ["vehicles", "Vehicles"], ["days", "Days"],
+      ["gst", "GST", b => (b ? "Yes" : "No")],
+      ["billing", "Billing", b => (b === "monthly" ? "Month by month" : "On completion")],
+      ["route", "Route"], ["stage", "Stage", stageLabel],
+      ["advancePct", "Advance %"], ["outRate", "Outstation rate", v => (v ? inr(v) : "—")],
+      ["fabrication", "Fabrication", v => (v ? inr(v) : "—")], ["flex", "Flex", v => (v ? inr(v) : "—")],
+      ["start", "Start", v => (v ? dmy(v) : "—")], ["end", "End", v => (v ? dmy(v) : "—")],
+    ],
+  };
+  const norm = (x) => ((x === undefined || x === null) ? "" : String(x));
+  const auditChanges = (kind, old, next) => {
+    const out = [];
+    (auditSpec[kind] || []).forEach(([k, label, fmt]) => {
+      if (norm(old[k]) === norm(next[k])) return;
+      const f = fmt || (x => (norm(x) === "" ? "—" : String(x)));
+      out.push({ field: label, from: norm(old[k]) === "" ? "—" : f(old[k], next), to: norm(next[k]) === "" ? "—" : f(next[k], next) });
+    });
+    if (kind === "vendor") {
+      const ca = contactsOf(old).length, cb = contactsOf(next).length;
+      if (ca !== cb) out.push({ field: "Contacts", from: ca + "", to: cb + "" });
+      const aa = addressesOf(old).length, ab = addressesOf(next).length;
+      if (aa !== ab) out.push({ field: "Billing addresses", from: aa + "", to: ab + "" });
+    }
+    return out;
+  };
+  const withHistory = (kind, old, next) => {
+    const now = new Date().toISOString(), by = db.adminName || "office";
+    const base = (old && old.history) || [];
+    if (!old) return { ...next, history: [{ at: now, by, created: true }].concat(base).slice(0, 60) };
+    const changes = auditChanges(kind, old, next);
+    if (!changes.length) return next;
+    return { ...next, history: [{ at: now, by, changes }].concat(base).slice(0, 60) };
+  };
   // A person's rate periods, with each one's Opening/Closing KM read back
   // from db.kmLogs (where they actually live) so reopening the form shows
   // what was entered last, not a blank field. Opening KM stays tied to the
@@ -10996,7 +11081,7 @@ function VibeCRM() {
         <VendorForm init={sheet.data} canDel={perm.del} onClose={() => setSheet(null)}
           onSave={(x) => {
             const isNew = !sheet.data;
-            put("vendors", x); setSheet(null);
+            put("vendors", withHistory("vendor", sheet.data, x)); setSheet(null);
             if (isNew && (x.phone || x.email)) setTimeout(() => sendCustomerReminder({ kind:"welcome", key:"welcome|" + x.id, vendor:x }), 200);
           }}
           onMerge={perm.del && db.vendors.length > 1 ? ((dup) => setSheet({ type:"mergecustomer", data: dup })) : null}
@@ -11069,14 +11154,15 @@ function VibeCRM() {
             const rec = { ...x, no: x.no || issued.no, created: x.created || today(), sends: x.sends || [], vehicleIds: x.vehicleIds || [],
               igst: isInterstate(effVendor(vendorOf(x.vendorId), x), db.settings), qtVersions, qtRevAt };
             if (issued) setSetting(issued.key, issued.n);
-            put("orders", rec);
+            const recH = withHistory("order", sheet.data, rec);
+            put("orders", recH);
             setSheet(null);
             // The proper document, not a text message: this used to fire the
             // plain-text version automatically while the actual formatted PDF
             // sat one tap away on the order screen — so the one send that
             // happens without anyone asking for it was the weaker one.
             // Only for a brand-new campaign — a later edit shouldn't reopen it.
-            if (!sheet.data && db.settings.autoSendProforma) setTimeout(() => openDoc(rec, "quotation"), 250);
+            if (!sheet.data && db.settings.autoSendProforma) setTimeout(() => openDoc(recH, "quotation"), 250);
           }} />
       )}
       {sheet?.type === "confirm" && (() => {
