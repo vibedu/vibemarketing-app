@@ -13178,6 +13178,24 @@ function VibeCRM() {
             </div>
           </div>
         )}
+        {mode === "manager" && (() => {
+          /* Work is saved on the device immediately, then synced. If syncing has
+             been failing (or the phone is offline) with changes still waiting, say
+             so plainly — otherwise staff think it's backed up when it isn't. Only
+             fires on a real, sustained problem, not a momentary blip. */
+          const offline = typeof navigator !== "undefined" && navigator.onLine === false;
+          const stale = db.lastSync ? (Date.now() - new Date(db.lastSync).getTime() > 15 * 60 * 1000) : false;
+          const trouble = (offline && pending > 0) || (!!syncState.error && (pending > 0 || stale));
+          if (!trouble) return null;
+          const n = pending, chg = n + " change" + (n === 1 ? "" : "s");
+          return (
+            <div className="vz-banner" style={{ background:"#FFF4E5", color:"#8A5300", padding:"8px 12px", fontSize:12.5, fontWeight:700 }}>
+              {offline
+                ? "You're offline — " + chg + " will be backed up online as soon as the connection is back. Your work is safe on this device."
+                : "Can't reach the server right now" + (n > 0 ? " — " + chg + " not yet backed up" : "") + ". Your work is safe on this device and will sync once the server is reachable."}
+            </div>
+          );
+        })()}
         {mode === "manager" && tab === "home" && Home()}
         {mode === "manager" && tab === "leads" && Leads()}
         {mode === "manager" && tab === "vendors" && Vendors()}
