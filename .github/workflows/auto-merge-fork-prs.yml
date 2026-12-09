@@ -1,0 +1,56 @@
+name: Smart auto-merge (Benazir's PRs)
+
+# Benazir works in a fork and opens PRs into main. This auto-merges her SAFE PRs
+# (frontend / docs) so they deploy to prod via Hostinger with no manual step, while
+# HOLDING any PR that touches server/auth/payment code (api/), the automation itself
+# (.github/), or database migrations (db/) for an owner to review and merge by hand.
+#
+# Uses pull_request_target so it runs the base-branch version of this workflow with a
+# write token — a PR can't change these rules to merge itself. It never checks out or
+# runs the fork's code; it only reads the file list and merges. The owner still merges
+# anything gated, and anyone can revert a merge.
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  triage-and-merge:
+    # Only Benazir's non-draft PRs that target main.
+    if: >
+      github.event.pull_request.user.login == 'vibedubenazir-cyber' &&
+      github.event.pull_request.base.ref == 'main' &&
+      github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    steps:
+      - name: Triage changed paths, then merge or hold
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          FILES=$(gh pr view "$PR" --repo "$REPO" --json files --jq '.files[].path')
+          echo "Changed files:"; echo "$FILES"
+
+          # Paths that must be reviewed by a human before they reach production.
+          GATED=$(echo "$FILES" | grep -E '^(api/|\.github/|db/)' || true)
+
+          if [ -n "$GATED" ]; then
+            echo "PR touches gated paths — holding for owner review."
+            gh pr edit "$PR" --repo "$REPO" --add-label "needs-owner-review" || true
+            gh pr comment "$PR" --repo "$REPO" --body "⏸️ **Held for owner review.** This PR changes server/auth/payment code (\`api/\`), the CI automation (\`.github/\`), or database migrations (\`db/\`). Smart auto-merge skips these on purpose — an owner reviews and merges this one manually."
+            exit 0
+          fi
+
+          echo "Only safe paths changed — auto-merging."
+          if gh pr merge "$PR" --repo "$REPO" --merge; then
+            echo "Merged — Hostinger will deploy from main."
+          else
+            echo "Could not auto-merge (conflict or a pending check)."
+            gh pr comment "$PR" --repo "$REPO" --body "⚠️ **Auto-merge could not complete** — likely a merge conflict or a pending check. Resolve it, or an owner can merge manually." || true
+          fi

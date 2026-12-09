@@ -75,19 +75,31 @@ function require_admin() {
   }
 }
 
-/* Only a Director may manage office logins. Accounts created before roles
-   existed have no role stored and are treated as Directors. */
-function require_director() {
+/* Access levels: Super Admin > Admin > staff (Manager, Finance, Salesperson).
+   Accounts made before these existed are stored as 'Director' (or blank) and
+   'Field manager'; they are read as Super Admin and Manager, so nothing has to
+   be changed in the database for them to keep working. */
+const STAFF_ROLES = ['Manager', 'Finance', 'Salesperson'];
+function role_norm($r) {
+  $r = trim((string) $r);
+  if ($r === '' || $r === 'Director') return 'Super Admin';
+  if ($r === 'Field manager') return 'Manager';
+  return in_array($r, ['Super Admin', 'Admin', 'Manager', 'Finance', 'Salesperson'], true) ? $r : 'Salesperson';
+}
+function role_of($a) { return role_norm($a['role'] ?? ''); }
+
+/* The signed-in account, if its level is one of $roles; otherwise stop. */
+function require_role(array $roles) {
   $a = current_admin();
   if (!$a) { http_response_code(401); echo json_encode(['error' => 'admin auth required']); exit; }
-  $role = isset($a['role']) && $a['role'] !== '' ? $a['role'] : 'Director';
-  if ($role !== 'Director') {
+  if (!in_array(role_of($a), $roles, true)) {
     http_response_code(403);
-    echo json_encode(['error' => 'only a Director can do this']);
+    echo json_encode(['error' => 'your login is not allowed to do this']);
     exit;
   }
   return $a;
 }
+function require_director() { return require_role(['Super Admin']); }   // older name, kept for callers
 
 function fail($msg, $code = 400) {
   http_response_code($code);

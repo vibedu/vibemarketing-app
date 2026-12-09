@@ -56,6 +56,7 @@ db()->query('DELETE FROM admin_sessions WHERE expires_at < UTC_TIMESTAMP()');
 echo json_encode([
   'ok'    => true,
   'token' => $token,
+  'email' => $email,
   'name'  => $row['name'] !== '' ? $row['name'] : $row['email'],
   // Accounts made before roles existed have none stored; they are Directors.
   'role'  => (isset($row['role']) && $row['role'] !== '') ? $row['role'] : 'Director',

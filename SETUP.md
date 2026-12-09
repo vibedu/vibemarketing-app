@@ -1,5 +1,9 @@
 # Vibe Marketing — putting it into use
 
+> **Note — parts of this guide are out of date.** It was written for the first, phone-only version.
+> The app now runs at app.vibemarketing.in on Hostinger (not Netlify), office staff sign in with their own
+> email and password, records sync to the server, and drivers no longer have logins. Section 5 (backups) still applies.
+
 Files in this folder: `index.html`, `manifest.json`, `icon.svg`. Keep them together.
 
 ## 1. Get the link live (about 3 minutes, free)

@@ -11,7 +11,7 @@ with a small PHP + MySQL backend in `api/`. Data + photos live on Hostinger.
 - `db/` — MySQL schema/migration scripts (run manually in phpMyAdmin; not deployed)
 
 ## Deploy
-Pushing to `main` auto-deploys to Hostinger over FTP via `.github/workflows/deploy.yml`.
+Pushing to `main` deploys to Hostinger through Hostinger's own Git deployment (hPanel → Git), which pulls from this repository. Live at app.vibemarketing.in.
 `api/config.php` (DB password) and `uploads/` live **only on the server** and are never
 committed or overwritten.
 
