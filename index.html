@@ -951,6 +951,8 @@ const docPages = async ({ kind, s, v, o, m }) => {
   g.fillText(isInvoice ? "TAX INVOICE" : DOC_KIND_LABEL[docKind], RIGHT, 132);
   g.fillStyle = DOC_INK; F("600", 23);
   g.fillText(docNoLabel, RIGHT, 176);
+  const qtRev = docKind === "quotation" ? (o._rev || ((o.qtVersions || []).length ? (o.qtVersions.length + 1) : 0)) : 0;
+  if (qtRev) { g.fillStyle = DOC_MUTE; F("600", 18); g.fillText("Revision " + qtRev, RIGHT, 200); }
 
   y = Math.max(leftEnd + 14, 216);
   g.strokeStyle = DOC_LINE; g.lineWidth = 1.5;
@@ -8881,12 +8883,28 @@ function VibeCRM() {
       <>
         <div className="vz-eyebrow" style={{ marginTop:6 }}>Documents — in order</div>
 
-        <Step n="1" title="Quotation" chip={qtIssued ? "Issued" : "Not issued"} tone={qtIssued ? "c-green" : "c-grey"}>
-          <div className="vz-meta">{qtIssued ? docNoOf(o, "quotation") + " · " + dmy(o.qtDate || o.created) : "The price offer. Nothing is committed until the customer confirms."}</div>
+        <Step n="1" title="Quotation" chip={qtIssued ? ((o.qtVersions || []).length ? "Rev " + ((o.qtVersions || []).length + 1) : "Issued") : "Not issued"} tone={qtIssued ? "c-green" : "c-grey"}>
+          <div className="vz-meta">{qtIssued ? docNoOf(o, "quotation") + " · " + dmy(o.qtDate || o.created) + ((o.qtVersions || []).length ? " · revised " + dmy(o.qtRevAt) : "") : "The price offer. Nothing is committed until the customer confirms."}</div>
           <div className="vz-inline" style={{ marginTop:8, flexWrap:"wrap" }}>
             <button className="vz-chip c-blue" disabled={docBusy} onClick={() => openDoc(o, "quotation")}>{docBusy ? "Preparing…" : "View / PDF"}</button>
             <button className="vz-chip c-green" onClick={() => { setOpenOrder(null); sendDoc(o, "quotation"); }}>Send</button>
           </div>
+          {(o.qtVersions || []).length > 0 && (
+            <div style={{ marginTop:10 }}>
+              <div className="vz-meta" style={{ fontWeight:700, color:"#12192A", marginBottom:2 }}>
+                Earlier versions — revised {(o.qtVersions || []).length} time{(o.qtVersions || []).length === 1 ? "" : "s"} since first issued. Each is kept exactly as it went out.
+              </div>
+              {(o.qtVersions || []).slice().reverse().map(ver => (
+                <div className="vz-kv" key={ver.rev} style={{ background:"#FAFBFC", padding:"8px 11px", border:"1px solid var(--line)", borderRadius:9, marginTop:6 }}>
+                  <span style={{ minWidth:0 }}>
+                    <b style={{ fontWeight:700 }}>Rev {ver.rev}</b> · {ver.no}<br />
+                    <small style={{ color:"var(--muted)" }}>{inr(ver.total)} · replaced {dmy(ver.at)}{ver.by ? " · " + ver.by : ""}</small>
+                  </span>
+                  <button className="vz-chip c-blue" disabled={docBusy} onClick={() => openDoc({ ...ver.snapshot, _rev: ver.rev, _revAt: ver.at }, "quotation")}>View</button>
+                </div>
+              ))}
+            </div>
+          )}
         </Step>
 
         <Step n="2" title="Customer confirmation" chip={confirmed ? "Confirmed" : "Awaiting"} tone={confirmed ? "c-green" : "c-yellow"}>
@@ -10803,12 +10821,43 @@ function VibeCRM() {
                 if (financialChange) { setToast(filedLockMsg(lockedBill)); return; }
               }
             }
+            // Quotation versioning — once a quotation has been issued, keep each
+            // edit that changes what it priced as a read-only snapshot, so the
+            // document the customer already holds is never silently overwritten.
+            let qtVersions = x.qtVersions || [];
+            let qtRevAt = x.qtRevAt;
+            if (sheet.data) {
+              const orig = sheet.data;
+              const wasIssued = !!(orig.qtNo || (!orig.flow && orig.no));
+              if (wasIssued) {
+                const a = orderMath(orig), b = orderMath(x);
+                const pricedChange = x.vendorId !== orig.vendorId || (x.title || "") !== (orig.title || "")
+                  || (x.route || "") !== (orig.route || "")
+                  || a.sub !== b.sub || a.gst !== b.gst || a.total !== b.total || a.outRate !== b.outRate;
+                if (pricedChange) {
+                  const snap = {
+                    id: orig.id, flow: orig.flow, title: orig.title, vendorId: orig.vendorId, route: orig.route,
+                    vehicles: orig.vehicles, rate: orig.rate, days: orig.days, dayWise: orig.dayWise,
+                    start: orig.start, end: orig.end, months: orig.months,
+                    fabrication: orig.fabrication, flex: orig.flex, outRate: orig.outRate, outKm: orig.outKm,
+                    advancePct: orig.advancePct, gst: orig.gst, igst: orig.igst,
+                    qtNo: orig.qtNo, no: orig.no, qtDate: orig.qtDate || orig.created, created: orig.created,
+                  };
+                  const prior = orig.qtVersions || [];
+                  qtVersions = prior.concat([{
+                    rev: prior.length + 1, at: new Date().toISOString(), by: db.adminName || "office",
+                    no: docNoOf(orig, "quotation"), total: a.total, snapshot: snap,
+                  }]);
+                  qtRevAt = new Date().toISOString();
+                }
+              }
+            }
             let issued = null;
             if (!x.no) { issued = nextOrderNo(); }
             // Stamp the tax treatment from the customer's state now, so every
             // later screen prints the right pair without needing the customer.
             const rec = { ...x, no: x.no || issued.no, created: x.created || today(), sends: x.sends || [], vehicleIds: x.vehicleIds || [],
-              igst: isInterstate(vendorOf(x.vendorId), db.settings) };
+              igst: isInterstate(vendorOf(x.vendorId), db.settings), qtVersions, qtRevAt };
             if (issued) setSetting(issued.key, issued.n);
             put("orders", rec);
             setSheet(null);
