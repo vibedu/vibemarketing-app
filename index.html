@@ -2533,12 +2533,20 @@ const MiniBarChart = ({ cols, barColor }) => {
 };
 
 /* ---------------------------- forms ---------------------------- */
-function VendorForm({ init, canDel = true, onSave, onDelete, onClose }) {
+function VendorForm({ init, canDel = true, onSave, onMerge, onDelete, onClose }) {
   const [f, set] = useState(init || { name:"", cat:"Jewellery", person:"", phone:"", email:"", gst:"", area:"", note:"", state: HOME_STATE, creditDays: 0 });
   const u = (k) => (e) => set({ ...f, [k]: e.target.value });
   const inter = isInterstate(f, {});
   return (
     <Sheet title={init ? "Edit customer" : "New customer"} onClose={onClose}>
+      {(init && (init.mergedFrom || []).length > 0) && (
+        <div className="vz-card" style={{ background:"#F3FBF6", borderColor:"#BEE6CC", marginBottom:10 }}>
+          <div className="vz-meta" style={{ fontWeight:700, color:"#12192A" }}>Merged in</div>
+          {(init.mergedFrom || []).map((mf, i) => (
+            <div className="vz-meta" key={i}>{mf.name} · {dmy(mf.at)}{mf.orders ? " · " + mf.orders + " campaign(s)" : ""}{mf.by ? " · " + mf.by : ""}</div>
+          ))}
+        </div>
+      )}
       <F label="Shop name"><input value={f.name} onChange={u("name")} placeholder="Vasan Thanga Maligai" /></F>
       <div className="vz-2">
         <F label="Category"><select value={f.cat} onChange={u("cat")}>{CATEGORIES.map(c => <option key={c}>{c}</option>)}</select></F>
@@ -2581,7 +2589,52 @@ function VendorForm({ init, canDel = true, onSave, onDelete, onClose }) {
       </div>
       <F label="Notes"><textarea rows={2} value={f.note} onChange={u("note")} /></F>
       <button className="vz-btn" disabled={!f.name.trim()} onClick={() => onSave({ ...f, id: f.id || uid(), creditDays: +f.creditDays || 0, state: f.state || HOME_STATE })}>Save customer</button>
+      {init && onMerge && <button className="vz-btn alt" style={{ marginBottom: canDel ? 8 : 0 }} onClick={() => onMerge(init)}>Merge into another customer…</button>}
       {init && canDel && <button className="vz-btn warn" onClick={() => onDelete(init.id)}>Delete customer</button>}
+    </Sheet>
+  );
+}
+
+/* Fold a duplicate customer into the real one. The customer being edited is the
+   duplicate to remove; here you pick the one to keep. Its campaigns and
+   follow-ups move across and any missing detail is filled in from the duplicate. */
+function MergeCustomerSheet({ dup, others, campaignsOf, onMerge, onClose }) {
+  const [q, setQ] = useState("");
+  const [sel, setSel] = useState("");
+  const list = (others || []).filter(v => v.id !== dup.id
+    && ((v.name || "") + " " + (v.area || "")).toLowerCase().includes(q.toLowerCase()));
+  const surv = (others || []).find(v => v.id === sel);
+  const dupCount = campaignsOf(dup.id);
+  return (
+    <Sheet title="Merge customer" onClose={onClose}>
+      <div className="vz-card" style={{ background:"#FFF6F6", borderColor:"#F2C9C9" }}>
+        <div className="vz-title">{dup.name}</div>
+        <div className="vz-meta">{dupCount} campaign{dupCount === 1 ? "" : "s"} · this record is the duplicate and will be removed.</div>
+      </div>
+      <div className="vz-meta" style={{ marginTop:2, marginBottom:8 }}>
+        Pick the customer to keep. Everything on <b>{dup.name}</b> — its campaigns, follow-ups and anything billed —
+        moves to the one you choose, and any detail it is missing is filled in from this one. This cannot be undone.
+      </div>
+      <input className="vz-search" placeholder="Search the customer to keep" value={q} onChange={e => setQ(e.target.value)} />
+      {list.length === 0 && <div className="vz-meta">No other customer to merge into.</div>}
+      {list.map(v => (
+        <button key={v.id} className="vz-card vz-tapcard"
+          style={sel === v.id ? { borderColor:"#178951", background:"#F3FBF6" } : undefined}
+          onClick={() => setSel(v.id)}>
+          <div className="vz-row">
+            <div style={{ minWidth:0 }}>
+              <div className="vz-title">{v.name}{sel === v.id ? " · ✓ keep" : ""}</div>
+              <div className="vz-meta">{[v.person, v.area].filter(Boolean).join(" · ")}</div>
+            </div>
+            <div className="vz-meta">{campaignsOf(v.id)} campaigns</div>
+          </div>
+        </button>
+      ))}
+      {surv && (
+        <button className="vz-btn" onClick={() => onMerge(dup.id, surv.id)}>
+          Merge {dup.name} into {surv.name}
+        </button>
+      )}
     </Sheet>
   );
 }
@@ -7921,6 +7974,41 @@ function VibeCRM() {
     }
     return next;
   });
+
+  /* Fold one customer (a duplicate) into another and remove it: every campaign
+     and follow-up on the duplicate is re-pointed to the survivor, any detail the
+     survivor is missing is filled in from the duplicate, and a note of the merge
+     is kept on the survivor (mergedFrom). The whole thing is one state update so
+     it syncs as a set — the re-pointed records, the enriched survivor, and the
+     tombstone for the duplicate — and it cannot be undone. */
+  const mergeCustomer = (dupId, survId) => {
+    if (!dupId || !survId || dupId === survId) return;
+    const dup = db.vendors.find(v => v.id === dupId);
+    const surv = db.vendors.find(v => v.id === survId);
+    if (!dup || !surv) return;
+    const moved = db.orders.filter(o => o.vendorId === dupId).length;
+    setDb(d => {
+      const dd = (d.vendors || []).find(v => v.id === dupId);
+      const sv = (d.vendors || []).find(v => v.id === survId);
+      if (!dd || !sv) return d;
+      const stamp = new Date().toISOString();
+      const FILL = ["person", "phone", "email", "gst", "area", "note", "state"];
+      const filled = { ...sv };
+      FILL.forEach(k => { if ((filled[k] === undefined || filled[k] === "") && dd[k] !== undefined && dd[k] !== "") filled[k] = dd[k]; });
+      filled.mergedFrom = [...(sv.mergedFrom || []), { id: dd.id, name: dd.name, at: stamp, by: d.adminName || "office", orders: (d.orders || []).filter(o => o.vendorId === dupId).length }];
+      filled.updatedAt = stamp;
+      return {
+        ...d,
+        vendors: (d.vendors || []).filter(v => v.id !== dupId).map(v => (v.id === survId ? filled : v)),
+        orders: (d.orders || []).map(o => (o.vendorId === dupId ? { ...o, vendorId: survId, updatedAt: stamp } : o)),
+        followups: (d.followups || []).map(fu => (fu.vendorId === dupId ? { ...fu, vendorId: survId, updatedAt: stamp } : fu)),
+        tombstones: [...(d.tombstones || []).filter(t => !(t.key === "vendors" && t.id === dupId)),
+                     { key: "vendors", id: dupId, updatedAt: stamp }].slice(-500),
+      };
+    });
+    setSheet(null);
+    setToast("Merged " + dup.name + " into " + surv.name + (moved ? " · " + moved + " campaign(s) moved" : ""));
+  };
   // A person's rate periods, with each one's Opening/Closing KM read back
   // from db.kmLogs (where they actually live) so reopening the form shows
   // what was entered last, not a blank field. Opening KM stays tied to the
@@ -10796,12 +10884,19 @@ function VibeCRM() {
             put("vendors", x); setSheet(null);
             if (isNew && (x.phone || x.email)) setTimeout(() => sendCustomerReminder({ kind:"welcome", key:"welcome|" + x.id, vendor:x }), 200);
           }}
+          onMerge={perm.del && db.vendors.length > 1 ? ((dup) => setSheet({ type:"mergecustomer", data: dup })) : null}
           onDelete={(id) => {
-            if (db.orders.some(o => o.vendorId === id)) { setToast("This vendor has campaigns — delete those first"); return; }
+            if (db.orders.some(o => o.vendorId === id)) { setToast("This customer has campaigns — merge it into another customer, or delete those campaigns first"); return; }
             const vn = (db.vendors.find(x => x.id === id) || {}).name || "this customer";
             if (!window.confirm("Delete " + vn + "? This cannot be undone.")) return;
             drop("vendors", id); setSheet(null); setToast("Customer deleted");
           }} />
+      )}
+      {sheet?.type === "mergecustomer" && (
+        <MergeCustomerSheet dup={sheet.data} others={db.vendors}
+          campaignsOf={(id) => db.orders.filter(o => o.vendorId === id).length}
+          onClose={() => setSheet({ type:"vendor", data: sheet.data })}
+          onMerge={mergeCustomer} />
       )}
       {sheet?.type === "order" && (
         <OrderForm init={sheet.data} vendors={db.vendors} settings={db.settings} onClose={() => setSheet(null)}
