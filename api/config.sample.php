@@ -26,3 +26,26 @@ define('UPLOAD_URL', '/uploads');
 define('RAZORPAY_KEY_ID',         'rzp_test_REPLACE_ME');
 define('RAZORPAY_KEY_SECRET',     'REPLACE_WITH_RAZORPAY_KEY_SECRET');
 define('RAZORPAY_WEBHOOK_SECRET', 'REPLACE_WITH_WEBHOOK_SECRET');
+
+/* ---- Background notification delivery -----------------------------------
+   Powers api/cron_notify.php, the worker that actually sends queued reminders
+   (WhatsApp + email) on a schedule, so they go out even when nobody has the
+   app open. See db/db-notifications.sql and the header of api/cron_notify.php.
+
+   CRON_SECRET: a long random string ONLY you and the cron job know. The worker
+   refuses to run without it. Generate one and paste it into the cron URL too. */
+define('CRON_SECRET', 'REPLACE_WITH_A_LONG_RANDOM_STRING');
+
+/* Email goes out through PHP mail(), which works on Hostinger with no extra
+   service — just set the From address and name shown to recipients. */
+define('NOTIFY_FROM_EMAIL', 'no-reply@vibemarketing.in');
+define('NOTIFY_FROM_NAME',  'Vibe Marketing');
+
+/* WhatsApp needs a provider (a BSP, or a thin middleware over the Meta Cloud
+   API). Leave these as-is to keep WhatsApp OFF — the worker then skips WhatsApp
+   rows cleanly and still sends email. When ready, point the URL at your
+   provider's send endpoint and paste its API key; adjust the JSON shape in
+   cn_whatsapp() inside api/cron_notify.php if the provider expects something
+   different from { to, message, template }. */
+define('WHATSAPP_API_URL', 'REPLACE_WITH_PROVIDER_SEND_URL');
+define('WHATSAPP_API_KEY', 'REPLACE_WITH_PROVIDER_API_KEY');
