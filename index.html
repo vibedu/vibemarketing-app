@@ -631,6 +631,30 @@ const isInterstate = (v, settings) => {
   return code !== home;
 };
 
+/* A customer can carry more than one contact person and more than one billing
+   address. The first of each is the primary, and it is mirrored into the plain
+   person/phone/email and area/gst/state fields, so everything that reads those
+   keeps working for a single-contact customer with no arrays at all. */
+const contactsOf = (v) => (v && v.contacts && v.contacts.length) ? v.contacts
+  : [{ id: "c_primary", name: (v && v.person) || "", role: "Primary", phone: (v && v.phone) || "", email: (v && v.email) || "" }];
+const addressesOf = (v) => (v && v.addresses && v.addresses.length) ? v.addresses
+  : [{ id: "a_primary", label: "Main office", text: (v && v.area) || "", gst: (v && v.gst) || "", state: (v && v.state) || HOME_STATE }];
+const contactFor = (v, o) => contactsOf(v).find(c => c.id === (o && o.contactId)) || contactsOf(v)[0];
+const addressFor = (v, o) => addressesOf(v).find(a => a.id === (o && o.addressId)) || addressesOf(v)[0];
+/* The customer seen through one campaign's chosen contact and billing address:
+   person/phone/email from the picked contact, address/GSTIN/state from the
+   picked branch (a branch with its own GSTIN and state bills in its own state —
+   its empty GSTIN is kept empty so the tax falls back to that state). Name, id,
+   credit terms and billing stay the customer's own, so code that reads the
+   primary is unaffected. */
+const effVendor = (v, o) => {
+  if (!v) return v;
+  const c = contactFor(v, o), a = addressFor(v, o);
+  return { ...v,
+    person: c.name || v.person, phone: c.phone || v.phone, email: c.email || v.email,
+    area: a.text || v.area, gst: a.gst, state: a.state || v.state };
+};
+
 /* ---- credit terms ----------------------------------------------------------
    How long a customer gets to pay, agreed per customer. 0 means the standing
    terms: due on or before the last day of the campaign. Everything that ages a
@@ -1319,6 +1343,8 @@ const docPages = async ({ kind, s, v, o, m }) => {
   g.fillText(isInvoice ? "TAX INVOICE" : DOC_KIND_LABEL[docKind], RIGHT, 132);
   g.fillStyle = DOC_INK; F("600", 23);
   g.fillText(docNoLabel, RIGHT, 176);
+  const qtRev = docKind === "quotation" ? (o._rev || ((o.qtVersions || []).length ? (o.qtVersions.length + 1) : 0)) : 0;
+  if (qtRev) { g.fillStyle = DOC_MUTE; F("600", 18); g.fillText("Revision " + qtRev, RIGHT, 200); }
 
   y = Math.max(leftEnd + 14, 216);
   g.strokeStyle = DOC_LINE; g.lineWidth = 1.5;
@@ -2080,6 +2106,101 @@ const creditNotePage = async ({ s, v, o, cn }) => {
   return [{ url: P.c.toDataURL("image/jpeg", 0.92), w: PAGE_W, h: PAGE_H }];
 };
 
+/* The debit note document — the credit note's mirror: it ADDS to what the
+   customer owes rather than reducing it. */
+const debitNotePage = async ({ s, v, o, cn }) => {
+  const M = 64, RIGHT = PAGE_W - M;
+  const money = (n) => Number(n || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const logo = await inkLogo();
+  const P = newDocPage(), g = P.g, F = P.F, wrap = P.wrap;
+  let y = 64;
+
+  if (logo) {
+    const lw = 580, lh = Math.round(lw * logo.height / logo.width);
+    g.drawImage(logo, M, y, lw, lh); y += lh + 20;
+  } else {
+    g.textAlign = "left"; g.fillStyle = DOC_INK; F("800", 36);
+    g.fillText((s.company || "Vibe Marketing").toUpperCase(), M, y + 32); y += 62;
+  }
+  g.textAlign = "left"; g.fillStyle = DOC_MUTE; F("500", 19);
+  [].concat(wrap(s.address || "", 500), s.gstin ? ["GSTIN " + s.gstin] : [], ["Mob: " + CONTACT.phone])
+    .filter(Boolean).forEach(l => { g.fillText(l, M, y); y += 25; });
+  const leftEnd = y;
+
+  g.textAlign = "right";
+  g.fillStyle = DOC_ORANGE; F("800", 54); g.fillText("DEBIT NOTE", RIGHT, 132);
+  g.fillStyle = DOC_INK; F("600", 23); g.fillText("Note# " + cn.no, RIGHT, 176);
+
+  y = Math.max(leftEnd + 14, 216);
+  g.strokeStyle = DOC_LINE; g.lineWidth = 1.5;
+  g.beginPath(); g.moveTo(M, y); g.lineTo(RIGHT, y); g.stroke();
+  y += 42;
+
+  g.textAlign = "left";
+  g.fillStyle = DOC_ORANGE; F("800", 19); g.fillText("ISSUED TO", M, y); y += 33;
+  g.fillStyle = DOC_INK; F("800", 27); g.fillText(v ? v.name : "—", M, y); y += 31;
+  F("500", 20); g.fillStyle = DOC_MUTE;
+  [v && v.area ? v.area : "", v && v.gst ? "GSTIN " + v.gst : ""].filter(Boolean)
+    .forEach(l => { g.fillText(l, M, y); y += 25; });
+  y += 22;
+
+  const pos = stateOf(v).split("-");
+  g.fillStyle = DOC_INK; F("600", 20);
+  g.fillText("Place of supply: " + (pos[1] || "Tamil Nadu") + " (" + pos[0] + ")", M, y); y += 40;
+
+  const meta = [["Note Date", dmy(cn.date)], ["Against Invoice", "#" + (cn.againstInv || "—")],
+                ["Campaign", o.title || "—"], ["Reason", cn.reason || "—"]];
+  const cw = (RIGHT - M) / 2;
+  g.fillStyle = "#F2F3F5"; g.fillRect(M, y, RIGHT - M, 44);
+  g.strokeStyle = DOC_LINE; g.lineWidth = 1;
+  g.strokeRect(M, y, RIGHT - M, 176);
+  for (let i = 1; i < 4; i++) { g.beginPath(); g.moveTo(M, y + i * 44); g.lineTo(RIGHT, y + i * 44); g.stroke(); }
+  g.beginPath(); g.moveTo(M + cw, y); g.lineTo(M + cw, y + 176); g.stroke();
+  meta.forEach((r, i) => {
+    g.textAlign = "left";
+    g.fillStyle = DOC_MUTE; F("700", 17); g.fillText(r[0].toUpperCase(), M + 14, y + i * 44 + 28);
+    g.fillStyle = DOC_INK;  F("600", 20);
+    const val = wrap(String(r[1]), cw - 28)[0];
+    g.fillText(val, M + cw + 14, y + i * 44 + 28);
+  });
+  y += 176 + 44;
+
+  const tl = 700;
+  const row = (label, val, opt) => {
+    const o2 = opt || {}, h = o2.h || 46;
+    if (o2.fill) { g.fillStyle = o2.fill; g.fillRect(tl, y, RIGHT - tl, h); }
+    g.strokeStyle = DOC_LINE; g.lineWidth = 1; g.strokeRect(tl, y, RIGHT - tl, h);
+    g.fillStyle = o2.fg || DOC_INK; F(o2.bold ? "800" : "500", o2.size || 21);
+    g.textAlign = "left";  g.fillText(label, tl + 16, y + h / 2 + 8);
+    g.textAlign = "right"; g.fillText(val, RIGHT - 16, y + h / 2 + 8);
+    y += h;
+  };
+  row("Taxable value charged", money(cn.sub));
+  if (+cn.gst > 0) {
+    if (cn.igst > 0) row("IGST 18%", money(cn.igst));
+    else { row("CGST 9%", money(cn.cgst)); row("SGST 9%", money(cn.sgst)); }
+  }
+  row("Total charged", money(cn.total), { fill: "#3A3A3A", fg: "#fff", bold: true, h: 54, size: 23 });
+  y += 32;
+
+  g.textAlign = "left"; g.fillStyle = DOC_MUTE; F("700", 17);
+  g.fillText("TOTAL IN WORDS", M, y); y += 28;
+  g.fillStyle = DOC_INK; F("600", 20);
+  wrap(rupeesInWords(cn.total), RIGHT - M).forEach(l => { g.fillText(l, M, y); y += 26; });
+  y += 30;
+
+  g.fillStyle = DOC_MUTE; F("500", 19);
+  wrap("This debit note adds to the amount payable against the invoice named above. "
+     + "The original invoice remains valid and unchanged.", RIGHT - M)
+    .forEach(l => { g.fillText(l, M, y); y += 26; });
+
+  g.fillStyle = DOC_ORANGE; g.fillRect(0, PAGE_H - 9, PAGE_W, 9);
+  g.textAlign = "center"; g.fillStyle = DOC_MUTE; F("500", 17);
+  g.fillText((s.company || "Vibe Marketing") + "   ·   " + CONTACT.phone, PAGE_W / 2, PAGE_H - 32);
+
+  return [{ url: P.c.toDataURL("image/jpeg", 0.92), w: PAGE_W, h: PAGE_H }];
+};
+
 /* Payroll report PDF — a plain table, paginating itself with a repeating
    header, in the same shape as the office's own Excel sheet and the CSV
    export next to it. `cols` is [{key, label, w (percent), align}], `rows`
@@ -2439,7 +2560,7 @@ const blankData = () => ({
     bankOpeningBalance: 0, bankOpeningDate: today(),
   },
   users: [], vendors: [], suppliers: [], vehicles: [], drivers: [], managers: [], staff: [], orders: [], payments: [], jobs: [],
-  advances: [], creditNotes: [], expenses: [], payruns: [], pettyTopups: [], bankClears: [], kmLogs: [], staffOuts: [], wageRates: [], weekNotes: [], dutyAdj: [],
+  advances: [], creditNotes: [], debitNotes: [], expenses: [], payruns: [], pettyTopups: [], bankClears: [], kmLogs: [], staffOuts: [], wageRates: [], weekNotes: [], dutyAdj: [],
   fuelCards: [], fuelTxns: [], followups: [], tallyMarks: [], vouchers: [], filings: [],
   leads: [], leadActs: [], crmCfg: [], audit: [], approvals: [], stockItems: [], stockMoves: [], fabJobs: [],
   proofs: [], renewals: [], attendance: [], occasions: [], reminderLog: {}, snoozes: {}, session: "", role: "", userId: "", mgr: null,
@@ -2451,13 +2572,13 @@ const blankData = () => ({
    knows them by. Everything else (settings, occasions, proofs, attendance) is
    either device-local by design or already synced by its own endpoint. */
 const SYNC_KEYS = { vendors:"vendor", suppliers:"supplier", orders:"order", payments:"payment", vehicles:"vehicle", staff:"staff",
-                    advances:"advance", creditNotes:"creditnote", expenses:"expense", payruns:"payrun", pettyTopups:"pettytopup",
+                    advances:"advance", creditNotes:"creditnote", debitNotes:"debitnote", expenses:"expense", payruns:"payrun", pettyTopups:"pettytopup",
                     fuelCards:"fuelcard", fuelTxns:"fueltxn", followups:"followup", tallyMarks:"tallymark", vouchers:"voucher", filings:"filing",
                     bankClears:"bankclear", kmLogs:"kmlog", staffOuts:"staffout", wageRates:"wagerate", weekNotes:"weeknote", dutyAdj:"dutyadj",
                     leads:"lead", leadActs:"leadact", crmCfg:"crmcfg", audit:"audit", approvals:"approval",
                     stockItems:"stockitem", stockMoves:"stockmove", fabJobs:"fabjob" };
 const SYNC_KEY_OF = { vendor:"vendors", supplier:"suppliers", order:"orders", payment:"payments", vehicle:"vehicles", staff:"staff",
-                      advance:"advances", creditnote:"creditNotes", expense:"expenses", payrun:"payruns", pettytopup:"pettyTopups",
+                      advance:"advances", creditnote:"creditNotes", debitnote:"debitNotes", expense:"expenses", payrun:"payruns", pettytopup:"pettyTopups",
                       fuelcard:"fuelCards", fueltxn:"fuelTxns", followup:"followups", tallymark:"tallyMarks", voucher:"vouchers", filing:"filings",
                       bankclear:"bankClears", kmlog:"kmLogs", staffout:"staffOuts", wagerate:"wageRates", weeknote:"weekNotes", dutyadj:"dutyAdj",
                       lead:"leads", leadact:"leadActs", crmcfg:"crmCfg", audit:"audit", approval:"approvals",
@@ -3152,12 +3273,46 @@ const MiniBarChart = ({ cols, barColor }) => {
 };
 
 /* ---------------------------- forms ---------------------------- */
-function VendorForm({ init, canDel = true, onSave, onDelete, onClose }) {
-  const [f, set] = useState(init || { name:"", cat:"Jewellery", person:"", phone:"", email:"", gst:"", area:"", note:"", state: HOME_STATE, creditDays: 0 });
+function VendorForm({ init, canDel = true, onSave, onMerge, onDelete, onClose }) {
+  const [f, set] = useState(() => {
+    const base = init || { name:"", cat:"Jewellery", person:"", phone:"", email:"", gst:"", area:"", note:"", state: HOME_STATE, creditDays: 0 };
+    return { ...base,
+      // The primary contact/address live in the plain fields; these hold only
+      // the extras (contacts[1:] / addresses[1:]) while the form is open.
+      extraContacts: (init && init.contacts && init.contacts.length > 1) ? init.contacts.slice(1) : [],
+      extraAddresses: (init && init.addresses && init.addresses.length > 1) ? init.addresses.slice(1) : [] };
+  });
   const u = (k) => (e) => set({ ...f, [k]: e.target.value });
   const inter = isInterstate(f, {});
+  const addContact = () => set({ ...f, extraContacts: [...(f.extraContacts || []), { id: uid(), name:"", role:"", phone:"", email:"" }] });
+  const setContact = (i, k, val) => set({ ...f, extraContacts: (f.extraContacts || []).map((c, j) => (j === i ? { ...c, [k]: val } : c)) });
+  const delContact = (i) => set({ ...f, extraContacts: (f.extraContacts || []).filter((_, j) => j !== i) });
+  const addAddress = () => set({ ...f, extraAddresses: [...(f.extraAddresses || []), { id: uid(), label:"", text:"", gst:"", state: f.state || HOME_STATE }] });
+  const setAddress = (i, k, val) => set({ ...f, extraAddresses: (f.extraAddresses || []).map((a, j) => (j === i ? { ...a, [k]: val } : a)) });
+  const delAddress = (i) => set({ ...f, extraAddresses: (f.extraAddresses || []).filter((_, j) => j !== i) });
+  const saveCustomer = () => {
+    const extraC = (f.extraContacts || []).filter(c => (c.name || c.phone || c.email || "").toString().trim());
+    const extraA = (f.extraAddresses || []).filter(a => (a.text || "").toString().trim());
+    const prC = { id: (init && init.contacts && init.contacts[0] && init.contacts[0].id) || "c_primary",
+      name: f.person || "", role: "Primary", phone: f.phone || "", email: f.email || "" };
+    const prA = { id: (init && init.addresses && init.addresses[0] && init.addresses[0].id) || "a_primary",
+      label: (init && init.addresses && init.addresses[0] && init.addresses[0].label) || "Main office",
+      text: f.area || "", gst: f.gst || "", state: f.state || HOME_STATE };
+    const contacts = extraC.length ? [prC, ...extraC.map(c => ({ ...c, id: c.id || uid() }))] : undefined;
+    const addresses = extraA.length ? [prA, ...extraA.map(a => ({ ...a, id: a.id || uid(), state: a.state || HOME_STATE }))] : undefined;
+    const { extraContacts, extraAddresses, ...rest } = f;
+    onSave({ ...rest, contacts, addresses, id: f.id || uid(), creditDays: +f.creditDays || 0, state: f.state || HOME_STATE });
+  };
   return (
     <Sheet title={init ? "Edit customer" : "New customer"} onClose={onClose}>
+      {(init && (init.mergedFrom || []).length > 0) && (
+        <div className="vz-card" style={{ background:"#F3FBF6", borderColor:"#BEE6CC", marginBottom:10 }}>
+          <div className="vz-meta" style={{ fontWeight:700, color:"#12192A" }}>Merged in</div>
+          {(init.mergedFrom || []).map((mf, i) => (
+            <div className="vz-meta" key={i}>{mf.name} · {dmy(mf.at)}{mf.orders ? " · " + mf.orders + " campaign(s)" : ""}{mf.by ? " · " + mf.by : ""}</div>
+          ))}
+        </div>
+      )}
       <F label="Shop name"><input value={f.name} onChange={u("name")} placeholder="Vasan Thanga Maligai" /></F>
       <div className="vz-2">
         <F label="Category"><select value={f.cat} onChange={u("cat")}>{CATEGORIES.map(c => <option key={c}>{c}</option>)}</select></F>
@@ -3199,8 +3354,96 @@ function VendorForm({ init, canDel = true, onSave, onDelete, onClose }) {
           : ""}
       </div>
       <F label="Notes"><textarea rows={2} value={f.note} onChange={u("note")} /></F>
-      <button className="vz-btn" disabled={!f.name.trim()} onClick={() => onSave({ ...f, id: f.id || uid(), creditDays: +f.creditDays || 0, state: f.state || HOME_STATE })}>Save customer</button>
+
+      <div className="vz-meta" style={{ marginTop:8, fontWeight:700, color:"#12192A" }}>More people at this customer</div>
+      <div className="vz-meta" style={{ marginTop:-2 }}>
+        The contact above is the main one. Add others — accounts, a branch manager — and a campaign can be addressed to whichever one you pick.
+      </div>
+      {(f.extraContacts || []).map((c, i) => (
+        <div className="vz-card" key={c.id || i} style={{ marginBottom:6 }}>
+          <div className="vz-2">
+            <F label="Name"><input value={c.name || ""} onChange={e => setContact(i, "name", e.target.value)} /></F>
+            <F label="Role"><input value={c.role || ""} onChange={e => setContact(i, "role", e.target.value)} placeholder="Accounts" /></F>
+          </div>
+          <div className="vz-2">
+            <F label="WhatsApp"><input value={c.phone || ""} onChange={e => setContact(i, "phone", e.target.value)} inputMode="tel" /></F>
+            <F label="Email"><input value={c.email || ""} onChange={e => setContact(i, "email", e.target.value)} inputMode="email" /></F>
+          </div>
+          <button className="vz-btn warn" style={{ padding:"6px 10px", fontSize:13 }} onClick={() => delContact(i)}>Remove this contact</button>
+        </div>
+      ))}
+      <button className="vz-btn alt" onClick={addContact}>+ Add another contact</button>
+
+      <div className="vz-meta" style={{ marginTop:10, fontWeight:700, color:"#12192A" }}>More billing addresses</div>
+      <div className="vz-meta" style={{ marginTop:-2 }}>
+        The address above is the main one. Add a branch address — each can carry its own GSTIN and state — to bill a campaign to that branch. A branch in another state is taxed for that state.
+      </div>
+      {(f.extraAddresses || []).map((a, i) => (
+        <div className="vz-card" key={a.id || i} style={{ marginBottom:6 }}>
+          <div className="vz-2">
+            <F label="Label"><input value={a.label || ""} onChange={e => setAddress(i, "label", e.target.value)} placeholder="RS Puram branch" /></F>
+            <F label="GSTIN (if different)"><input value={a.gst || ""} onChange={e => setAddress(i, "gst", e.target.value)} /></F>
+          </div>
+          <F label="Address (as it should print on the invoice)"><textarea rows={2} value={a.text || ""} onChange={e => setAddress(i, "text", e.target.value)} /></F>
+          <F label="State (place of supply)">
+            <select value={a.state || HOME_STATE} onChange={e => setAddress(i, "state", e.target.value)}>
+              {STATES.map(s => <option key={s} value={s}>{s.split("-")[1]} ({s.slice(0, 2)})</option>)}
+            </select>
+          </F>
+          <button className="vz-btn warn" style={{ padding:"6px 10px", fontSize:13 }} onClick={() => delAddress(i)}>Remove this address</button>
+        </div>
+      ))}
+      <button className="vz-btn alt" onClick={addAddress}>+ Add another address</button>
+
+      {init && <HistoryLog entries={init.history} />}
+
+      <button className="vz-btn" style={{ marginTop:10 }} disabled={!f.name.trim()} onClick={saveCustomer}>Save customer</button>
+      {init && onMerge && <button className="vz-btn alt" style={{ marginBottom: canDel ? 8 : 0 }} onClick={() => onMerge(init)}>Merge into another customer…</button>}
       {init && canDel && <button className="vz-btn warn" onClick={() => onDelete(init.id)}>Delete customer</button>}
+    </Sheet>
+  );
+}
+
+/* Fold a duplicate customer into the real one. The customer being edited is the
+   duplicate to remove; here you pick the one to keep. Its campaigns and
+   follow-ups move across and any missing detail is filled in from the duplicate. */
+function MergeCustomerSheet({ dup, others, campaignsOf, onMerge, onClose }) {
+  const [q, setQ] = useState("");
+  const [sel, setSel] = useState("");
+  const list = (others || []).filter(v => v.id !== dup.id
+    && ((v.name || "") + " " + (v.area || "")).toLowerCase().includes(q.toLowerCase()));
+  const surv = (others || []).find(v => v.id === sel);
+  const dupCount = campaignsOf(dup.id);
+  return (
+    <Sheet title="Merge customer" onClose={onClose}>
+      <div className="vz-card" style={{ background:"#FFF6F6", borderColor:"#F2C9C9" }}>
+        <div className="vz-title">{dup.name}</div>
+        <div className="vz-meta">{dupCount} campaign{dupCount === 1 ? "" : "s"} · this record is the duplicate and will be removed.</div>
+      </div>
+      <div className="vz-meta" style={{ marginTop:2, marginBottom:8 }}>
+        Pick the customer to keep. Everything on <b>{dup.name}</b> — its campaigns, follow-ups and anything billed —
+        moves to the one you choose, and any detail it is missing is filled in from this one. This cannot be undone.
+      </div>
+      <input className="vz-search" placeholder="Search the customer to keep" value={q} onChange={e => setQ(e.target.value)} />
+      {list.length === 0 && <div className="vz-meta">No other customer to merge into.</div>}
+      {list.map(v => (
+        <button key={v.id} className="vz-card vz-tapcard"
+          style={sel === v.id ? { borderColor:"#178951", background:"#F3FBF6" } : undefined}
+          onClick={() => setSel(v.id)}>
+          <div className="vz-row">
+            <div style={{ minWidth:0 }}>
+              <div className="vz-title">{v.name}{sel === v.id ? " · ✓ keep" : ""}</div>
+              <div className="vz-meta">{[v.person, v.area].filter(Boolean).join(" · ")}</div>
+            </div>
+            <div className="vz-meta">{campaignsOf(v.id)} campaigns</div>
+          </div>
+        </button>
+      ))}
+      {surv && (
+        <button className="vz-btn" onClick={() => onMerge(dup.id, surv.id)}>
+          Merge {dup.name} into {surv.name}
+        </button>
+      )}
     </Sheet>
   );
 }
@@ -3247,6 +3490,35 @@ function SuppliersSheet({ suppliers, onAdd, onEdit, onClose }) {
   );
 }
 
+/* A read-only trail of who changed what, newest first — one card per save,
+   each listing the fields that moved with their old value struck through. */
+function HistoryLog({ entries, title = "Change history" }) {
+  const [open, setOpen] = useState(false);
+  const list = (entries || []).filter(Boolean);
+  if (!list.length) return null;
+  const shown = open ? list : list.slice(0, 3);
+  return (
+    <div style={{ marginTop:10 }}>
+      <div className="vz-meta" style={{ fontWeight:700, color:"#12192A" }}>{title}</div>
+      {shown.map((h, i) => (
+        <div className="vz-card" key={i} style={{ marginBottom:6 }}>
+          <div className="vz-meta" style={{ fontWeight:600 }}>{dmy(h.at)} · {h.by || "office"}{h.created ? " · created" : ""}</div>
+          {(h.changes || []).map((c, j) => (
+            <div className="vz-meta" key={j}>
+              {c.field}: <span style={{ textDecoration:"line-through", opacity:.65 }}>{c.from || "—"}</span> → <b>{c.to || "—"}</b>
+            </div>
+          ))}
+        </div>
+      ))}
+      {list.length > 3 && (
+        <button className="vz-btn alt" style={{ padding:"5px 10px", fontSize:13 }} onClick={() => setOpen(o => !o)}>
+          {open ? "Show less" : "Show all " + list.length + " changes"}
+        </button>
+      )}
+    </div>
+  );
+}
+
 function OrderForm({ init, vendors, settings = {}, onSave, onClose, presetVendorId }) {
   const [f, set] = useState(init || {
     title:"", vendorId: presetVendorId || vendors[0]?.id || "", vehicles:1, rate:(+settings.rateLocal || 2000), months:0,
@@ -3274,7 +3546,31 @@ function OrderForm({ init, vendors, settings = {}, onSave, onClose, presetVendor
   return (
     <Sheet title={init ? "Edit campaign" : "New campaign"} onClose={onClose}>
       <F label="Campaign name"><input value={f.title} onChange={u("title")} placeholder="Aadi offer 25%" /></F>
-      <F label="Customer"><select value={f.vendorId} onChange={u("vendorId")}>{vendors.map(v => <option key={v.id} value={v.id}>{v.name}</option>)}</select></F>
+      <F label="Customer"><select value={f.vendorId} onChange={e => set({ ...f, vendorId: e.target.value, contactId: undefined, addressId: undefined })}>{vendors.map(v => <option key={v.id} value={v.id}>{v.name}</option>)}</select></F>
+      {(() => {
+        const cv = vendors.find(v => v.id === f.vendorId);
+        if (!cv) return null;
+        const cs = contactsOf(cv), as = addressesOf(cv);
+        if (cs.length <= 1 && as.length <= 1) return null;
+        return (
+          <div className="vz-2">
+            {cs.length > 1 ? (
+              <F label="Contact for this campaign">
+                <select value={f.contactId || cs[0].id} onChange={u("contactId")}>
+                  {cs.map(c => <option key={c.id} value={c.id}>{(c.name || "—") + (c.role ? " · " + c.role : "")}</option>)}
+                </select>
+              </F>
+            ) : <div />}
+            {as.length > 1 ? (
+              <F label="Bill to address">
+                <select value={f.addressId || as[0].id} onChange={u("addressId")}>
+                  {as.map(a => <option key={a.id} value={a.id}>{(a.label || "Main") + (a.gst ? " · " + a.gst : "")}</option>)}
+                </select>
+              </F>
+            ) : <div />}
+          </div>
+        );
+      })()}
       <div className="vz-2">
         <F label="Vehicles"><input type="number" value={f.vehicles} onChange={num("vehicles")} inputMode="numeric" min="0" /></F>
         <F label="Rate / vehicle / day"><input type="number" value={f.rate} onChange={num("rate")} inputMode="numeric" min="0" /></F>
@@ -3377,6 +3673,7 @@ function OrderForm({ init, vendors, settings = {}, onSave, onClose, presetVendor
         <div className="vz-kv"><span style={{ fontWeight:700, color:"#12192A" }}>Quotation total</span><b className="vz-money" style={{ fontSize:16 }}>{inr(m.total)}</b></div>
         <div className="vz-kv"><span>Advance to start</span><b className="vz-money">{inr(m.advance)}</b></div>
       </div>
+      {init && <HistoryLog entries={init.history} />}
       <button className="vz-btn" disabled={!f.title.trim() || m.days <= 0 || (!f.dayWise && (!f.start || !f.end))}
         onClick={() => onSave({ ...f, id: f.id || uid(), days: m.days, months: Math.max(1, Math.round(m.days / 30)),
           start: f.dayWise ? "" : f.start, end: f.dayWise ? "" : f.end })}>
@@ -4682,6 +4979,11 @@ const cnMath = (order, taxable) => {
 };
 const notesFor = (db, orderId) => (db.creditNotes || []).filter(c => c.orderId === orderId);
 const creditedOn = (db, orderId) => notesFor(db, orderId).reduce((s, c) => s + (+c.total || 0), 0);
+/* Debit notes mirror credit notes: a controlled charge raised AFTER an invoice
+   (extra work, an upward rate correction) that leaves the original invoice
+   untouched and adds to what the customer owes. Same GST math (cnMath). */
+const dnotesFor = (db, orderId) => (db.debitNotes || []).filter(c => c.orderId === orderId);
+const debitedOn = (db, orderId) => dnotesFor(db, orderId).reduce((s, c) => s + (+c.total || 0), 0);
 
 /* ---------------------------- money out ----------------------------
    Everything that leaves the business other than wages: what it was, what it
@@ -4798,6 +5100,22 @@ const dayBook = (db, month) => {
     if (cro < 0) lines.push({ cr: LEDGERS.roundoff, amount: -cro });
     lines.push({ cr: party, amount: c.total });
     out.push({ id: "cn_" + c.id, date: c.date, type: "Credit Note", ref: c.no,
+               party, narration: c.reason || "", amount: c.total, lines });
+  });
+
+  // Debit notes — an extra charge after the invoice: booked like a sale.
+  (db.debitNotes || []).forEach(c => {
+    if (!inMonth(c.date)) return;
+    const o = (db.orders || []).find(x => x.id === c.orderId) || {};
+    const party = vendorName(o.vendorId);
+    const lines = [{ dr: party, amount: c.total }, { cr: LEDGERS.sales, amount: c.sub }];
+    if (c.igst > 0) lines.push({ cr: LEDGERS.igst, amount: c.igst });
+    if (c.cgst > 0) lines.push({ cr: LEDGERS.cgst, amount: c.cgst });
+    if (c.sgst > 0) lines.push({ cr: LEDGERS.sgst, amount: c.sgst });
+    const dro = r2(c.total - c.sub - (+c.cgst || 0) - (+c.sgst || 0) - (+c.igst || 0));
+    if (dro > 0) lines.push({ cr: LEDGERS.roundoff, amount: dro });
+    if (dro < 0) lines.push({ dr: LEDGERS.roundoff, amount: -dro });
+    out.push({ id: "dn_" + c.id, date: c.date, type: "Debit Note", ref: c.no,
                party, narration: c.reason || "", amount: c.total, lines });
   });
 
@@ -6008,6 +6326,15 @@ const receivables = (db, paidOn) => {
       const dueOn = b.dueDate || dueDateOf(o, v);
       rows.push({ o, v, m, bill: b, paid, credited, due, dueOn, daysLeft: daysTo(dueOn) || 0 });
     });
+    // Debit notes add to the campaign's receivable, settled after its invoices.
+    dnotesFor(db, o.id).forEach(dn => {
+      const total = +dn.total || 0;
+      const paid = Math.min(cash, total); cash -= paid;
+      const credited = Math.min(credit, total - paid); credit -= credited;
+      const due = Math.round(total - paid - credited);
+      if (due <= 0) return;
+      rows.push({ o, v, m, bill: { invNo: dn.no, total, date: dn.date }, paid, credited, due, dueOn: dn.date, daysLeft: daysTo(dn.date) || 0 });
+    });
   });
   rows.sort((a, b) => (a.dueOn < b.dueOn ? -1 : 1));
   const buckets = {}; AGE_BUCKETS.forEach(b => { buckets[b.k] = 0; });
@@ -6046,9 +6373,16 @@ function GstSheet({ db, vendorOf, onClose }) {
   const noteSum = notes.reduce((t, x) => ({
     taxable: t.taxable + (+x.c.sub || 0), tax: t.tax + (+x.c.gst || 0), total: t.total + (+x.c.total || 0),
   }), { taxable:0, tax:0, total:0 });
+  const dnotes = (db.debitNotes || [])
+    .filter(c => String(c.date || "").slice(0, 7) === month)
+    .map(c => ({ c, o: (db.orders || []).find(o => o.id === c.orderId), v: vendorOf((( db.orders || []).find(o => o.id === c.orderId) || {}).vendorId) }))
+    .sort((a, b) => (a.c.date < b.c.date ? -1 : 1));
+  const dnoteSum = dnotes.reduce((t, x) => ({
+    taxable: t.taxable + (+x.c.sub || 0), tax: t.tax + (+x.c.gst || 0), total: t.total + (+x.c.total || 0),
+  }), { taxable:0, tax:0, total:0 });
   const inputGst = inputGstIn(db, month);
   const outputGst = r2(sum.cgst + sum.sgst + sum.igst);
-  const netGst = Math.max(0, r2(outputGst - noteSum.tax - inputGst));
+  const netGst = Math.max(0, r2(outputGst + dnoteSum.tax - noteSum.tax - inputGst));
 
   // Money actually received in the month, whatever it was invoiced against.
   const receipts = (db.payments || []).filter(p => String(p.date || "").slice(0, 7) === month);
@@ -6089,8 +6423,18 @@ function GstSheet({ db, vendorOf, onClose }) {
         -(c.cgst || 0), "", -(c.sgst || 0), "", -(c.igst || 0), -c.total,
       ]));
     }
+    if (dnotes.length) {
+      rows.push([]);
+      rows.push(["DEBIT NOTES — additional charges"]);
+      rows.push(["Note No", "Date", "Customer", "Against Invoice", "Reason", "", "Taxable", "", "CGST", "", "SGST", "", "IGST", "Total"]);
+      dnotes.forEach(({ c, v }) => rows.push([
+        c.no, dmy(c.date), v ? v.name : "", c.againstInv || "", c.reason || "", "", +c.sub || 0, "",
+        (c.cgst || 0), "", (c.sgst || 0), "", (c.igst || 0), c.total,
+      ]));
+    }
     rows.push([]);
     rows.push(["", "", "", "", "", "Output tax", "", "", "", "", "", "", "", outputGst]);
+    rows.push(["", "", "", "", "", "Add debit notes", "", "", "", "", "", "", "", dnoteSum.tax]);
     rows.push(["", "", "", "", "", "Less credit notes", "", "", "", "", "", "", "", -noteSum.tax]);
     rows.push(["", "", "", "", "", "Less input GST on expenses", "", "", "", "", "", "", "", -inputGst]);
     rows.push(["", "", "", "", "", "NET GST PAYABLE", "", "", "", "", "", "", "", netGst]);
@@ -6121,8 +6465,8 @@ function GstSheet({ db, vendorOf, onClose }) {
       <div className="vz-grid" style={{ marginBottom:6 }}>
         <div className="vz-stat"><i>Taxable value</i><b style={{ fontSize:17 }}>{inr(sum.taxable)}</b><small>{invoices.length} invoice{invoices.length === 1 ? "" : "s"}</small></div>
         <div className="vz-stat"><i>GST payable</i><b style={{ fontSize:17 }}>{inr(netGst)}</b>
-          <small>{noteSum.tax || inputGst
-            ? "output " + inr(outputGst) + (noteSum.tax ? " − notes " + inr(noteSum.tax) : "") + (inputGst ? " − input " + inr(inputGst) : "")
+          <small>{noteSum.tax || dnoteSum.tax || inputGst
+            ? "output " + inr(outputGst) + (dnoteSum.tax ? " + DN " + inr(dnoteSum.tax) : "") + (noteSum.tax ? " − notes " + inr(noteSum.tax) : "") + (inputGst ? " − input " + inr(inputGst) : "")
             : (sum.igst > 0 ? "IGST " + inr(sum.igst) + " · " : "") + "CGST " + inr(sum.cgst) + " · SGST " + inr(sum.sgst)}</small></div>
         <div className="vz-stat"><i>Invoiced</i><b style={{ fontSize:17 }}>{inr(sum.total)}</b><small>including tax</small></div>
         <div className="vz-stat"><i>Received</i><b style={{ fontSize:17 }}>{inr(received)}</b><small>{tds > 0 ? inr(tds) + " TDS deducted" : receipts.length + " payment" + (receipts.length === 1 ? "" : "s")}</small></div>
@@ -6177,11 +6521,31 @@ function GstSheet({ db, vendorOf, onClose }) {
         </>
       )}
 
-      {(noteSum.tax > 0 || inputGst > 0) && (
+      {dnotes.length > 0 && (
+        <>
+          <div className="vz-eyebrow">Debit notes · {monthLabel(month)}</div>
+          {dnotes.map(({ c, v }) => (
+            <div className="vz-card" key={c.id} style={{ background:"#F3FBF6", borderColor:"#BEE6CC" }}>
+              <div className="vz-row">
+                <div style={{ minWidth:0 }}>
+                  <div className="vz-title">{c.no} · {v ? v.name : "—"}</div>
+                  <div className="vz-meta">{dmy(c.date)} · against invoice #{c.againstInv} · {c.reason || "no reason given"}</div>
+                </div>
+                <b className="vz-money" style={{ color:"#178951" }}>+ {inr(c.total)}</b>
+              </div>
+              <div className="vz-kv"><span>Taxable added</span><b className="vz-money">+ {inr(c.sub)}</b></div>
+              {(+c.gst || 0) > 0 && <div className="vz-kv"><span>Tax added</span><b className="vz-money">+ {inr(c.gst)}</b></div>}
+            </div>
+          ))}
+        </>
+      )}
+
+      {(noteSum.tax > 0 || dnoteSum.tax > 0 || inputGst > 0) && (
         <>
           <div className="vz-eyebrow">What actually leaves on the 20th</div>
           <div className="vz-card">
             <div className="vz-kv"><span>Tax charged on invoices</span><b className="vz-money">{inr(outputGst)}</b></div>
+            {dnoteSum.tax > 0 && <div className="vz-kv"><span>Add debit notes</span><b className="vz-money">+ {inr(dnoteSum.tax)}</b></div>}
             {noteSum.tax > 0 && <div className="vz-kv"><span>Less credit notes</span><b className="vz-money">− {inr(noteSum.tax)}</b></div>}
             {inputGst > 0 && <div className="vz-kv"><span>Less input GST on expenses</span><b className="vz-money">− {inr(inputGst)}</b></div>}
             <div className="vz-kv"><span style={{ fontWeight:700 }}>Net GST payable</span><b className="vz-money" style={{ fontSize:15 }}>{inr(netGst)}</b></div>
@@ -6839,6 +7203,74 @@ function CreditNoteForm({ db, vendorOf, paidOn, nextNo, onSave, onClose }) {
   );
 }
 
+/* A debit note mirrors the credit note: a controlled charge raised AFTER the
+   invoice (extra vehicle, more days, an upward rate correction). It leaves the
+   original invoice untouched and ADDS to the customer's balance and output GST. */
+function DebitNoteForm({ db, vendorOf, paidOn, nextNo, onSave, onClose }) {
+  const billed = (db.orders || [])
+    .filter(o => o.invNo || (o.parts || []).length)
+    .sort((a, b) => (String(a.invDate || a.created) < String(b.invDate || b.created) ? 1 : -1));
+  const [f, set] = useState({ orderId: billed[0]?.id || "", date: today(), amount:"", reason:"" });
+  const o = billed.find(x => x.id === f.orderId);
+  const v = o ? vendorOf(o.vendorId) : null;
+  const bills = o ? billsOf(o, v) : [];
+  const invoiced = bills.reduce((s, b) => s + (+b.total || 0), 0);
+  const sub = Math.round(+f.amount || 0);
+  const m = cnMath(o, sub);
+  const ready = o && sub > 0 && f.reason.trim();
+  return (
+    <Sheet title="Raise a debit note" onClose={onClose}>
+      <F label="Against which invoice">
+        <select value={f.orderId} onChange={e => set({ ...f, orderId: e.target.value, amount:"" })}>
+          {billed.map(x => {
+            const vv = vendorOf(x.vendorId);
+            const nos = billsOf(x, vv).map(b => "#" + b.invNo).join(", ");
+            return <option key={x.id} value={x.id}>{nos} · {vv ? vv.name : "—"} · {x.title}</option>;
+          })}
+        </select>
+      </F>
+      {!o && <div className="vz-meta">No invoice has been raised yet — there is nothing to add to.</div>}
+      {o && <>
+        <div className="vz-card" style={{ background:"#FAFBFC" }}>
+          <div className="vz-kv"><span>Invoiced</span><b className="vz-money">{inr(invoiced)}</b></div>
+          <div className="vz-kv"><span>Received</span><b className="vz-money">{inr(paidOn(o.id))}</b></div>
+        </div>
+        <F label="Extra amount to charge ₹ (before GST)">
+          <input type="number" value={f.amount} onChange={e => set({ ...f, amount: e.target.value })} inputMode="numeric" />
+        </F>
+        <div className="vz-2">
+          <F label="Date"><input type="date" value={f.date} onChange={e => set({ ...f, date: e.target.value })} /></F>
+          <F label="Note number"><input value={nextNo} readOnly style={{ fontFamily:"var(--mono)" }} /></F>
+        </div>
+        <F label="Reason (printed on the note)">
+          <input value={f.reason} onChange={e => set({ ...f, reason: e.target.value })}
+            placeholder="extra vehicle / additional days / rate corrected up" />
+        </F>
+        <div className="vz-card">
+          <div className="vz-kv"><span>Taxable charged</span><b className="vz-money">{inr(m.sub)}</b></div>
+          {o.gst && (m.inter
+            ? <div className="vz-kv"><span>IGST 18%</span><b className="vz-money">{inr(m.igst)}</b></div>
+            : <div className="vz-kv"><span>CGST + SGST</span><b className="vz-money">{inr(m.cgst)} + {inr(m.sgst)}</b></div>)}
+          <div className="vz-kv"><span style={{ fontWeight:700 }}>Debit note total</span><b className="vz-money" style={{ fontSize:15 }}>{inr(m.total)}</b></div>
+        </div>
+        {!f.reason.trim() && <div className="vz-meta" style={{ color:"#8A6100" }}>A reason is required — it goes on the note and the GST return.</div>}
+        <button className="vz-btn" disabled={!ready}
+          onClick={() => onSave({
+            id: uid(), orderId: o.id, no: nextNo, date: f.date, reason: f.reason.trim(),
+            againstInv: bills.map(b => b.invNo).join(", "),
+            sub: m.sub, gst: m.gst, cgst: m.cgst, sgst: m.sgst, igst: m.igst, total: m.total, roundOff: m.roundOff,
+          })}>
+          Raise debit note for {inr(m.total)}
+        </button>
+        <div className="vz-meta">
+          The invoice stays exactly as it was sent. This note adds the amount and its tax,
+          and the customer's balance rises by {inr(m.total)}.
+        </div>
+      </>}
+    </Sheet>
+  );
+}
+
 /* ---------------------------- the day book ----------------------------
    The entry made once, here, instead of again in Tally. Every voucher the
    month produced, with both its sides, ticked off as it goes into the books
@@ -7016,13 +7448,16 @@ const periodFigures = (db, from, to, paidOn) => {
     return billsOf(o, v).filter(b => inP(b.date)).map(b => ({ o, v, b }));
   });
   const notes = (db.creditNotes || []).filter(c => inP(c.date));
+  const dnotes = (db.debitNotes || []).filter(c => inP(c.date));
   const receipts = (db.payments || []).filter(p => inP(p.date));
   const spend = (db.expenses || []).filter(e => inP(e.date));
   const jobs = (db.jobs || []).filter(j => inP(j.date));
   const runs = (db.payruns || []).filter(p => p.paidOn && inP(p.paidOn));
 
-  const revenue = bills.reduce((s, x) => s + (+x.b.sub || 0), 0) - notes.reduce((s, c) => s + (+c.sub || 0), 0);
-  const outTax = r2(bills.reduce((s, x) => s + (+x.b.gst || 0), 0) - notes.reduce((s, c) => s + (+c.gst || 0), 0));
+  const revenue = bills.reduce((s, x) => s + (+x.b.sub || 0), 0) - notes.reduce((s, c) => s + (+c.sub || 0), 0)
+                + dnotes.reduce((s, c) => s + (+c.sub || 0), 0);
+  const outTax = r2(bills.reduce((s, x) => s + (+x.b.gst || 0), 0) - notes.reduce((s, c) => s + (+c.gst || 0), 0)
+                + dnotes.reduce((s, c) => s + (+c.gst || 0), 0));
   const inTax = spend.reduce((s, e) => s + (+e.gstPaid || 0), 0);
   const collected = receipts.reduce((s, p) => s + (+p.amount || 0), 0);
   const tds = receipts.reduce((s, p) => s + (+p.tds || 0), 0);
@@ -7036,7 +7471,7 @@ const periodFigures = (db, from, to, paidOn) => {
   const overhead = Object.entries(byCat).filter(([c]) => !DIRECT.includes(c)).reduce((s, [, v]) => s + v, 0);
 
   const grossCost = wages + direct + workshop;
-  return { from, to, bills, notes, receipts, spend, jobs, runs, byCat,
+  return { from, to, bills, notes, dnotes, receipts, spend, jobs, runs, byCat,
            revenue, outTax, inTax, netTax: Math.max(0, outTax - inTax),
            collected, tds, wages, workshop, direct, overhead,
            gross: revenue - grossCost, net: revenue - grossCost - overhead, grossCost };
@@ -7152,6 +7587,11 @@ function ReportsSheet({ db, paidOn, vendorOf, vehOf, drvOf, put, drop, who, onCl
         const o = (db.orders || []).find(x => x.id === c.orderId);
         if (!o || o.vendorId !== v.id) return;
         entries.push({ date: c.date, what: "Credit note " + c.no + " · " + (c.reason || ""), dr: 0, cr: c.total });
+      });
+      (db.debitNotes || []).forEach(c => {
+        const o = (db.orders || []).find(x => x.id === c.orderId);
+        if (!o || o.vendorId !== v.id) return;
+        entries.push({ date: c.date, what: "Debit note " + c.no + " · " + (c.reason || ""), dr: c.total, cr: 0 });
       });
       (db.payments || []).forEach(p => {
         const o = (db.orders || []).find(x => x.id === p.orderId);
@@ -7275,6 +7715,13 @@ function ReportsSheet({ db, paidOn, vendorOf, vehOf, drvOf, put, drop, who, onCl
     f.notes.forEach(c => {
       const o = (db.orders || []).find(x => x.id === c.orderId) || {};
       rows.push([c.no, dmy(c.date), (vendorOf(o.vendorId) || {}).name || "", c.againstInv, c.reason, -c.sub, -c.gst, -c.total]);
+    });
+    rows.push([]);
+    rows.push(["Debit notes — additional charges"]);
+    rows.push(["Note No", "Date", "Customer", "Against invoice", "Reason", "Taxable", "Tax", "Total"]);
+    f.dnotes.forEach(c => {
+      const o = (db.orders || []).find(x => x.id === c.orderId) || {};
+      rows.push([c.no, dmy(c.date), (vendorOf(o.vendorId) || {}).name || "", c.againstInv, c.reason, c.sub, c.gst, c.total]);
     });
     rows.push([]);
     rows.push(["Total taxable value", f.revenue]);
@@ -7934,7 +8381,9 @@ function ForecastSheet({ db, paidOn, onClose }) {
       .reduce((s, b) => s + (+b.gst || 0), 0);
     const credited = (db.creditNotes || []).filter(c => String(c.date || "").slice(0, 7) === prev)
       .reduce((s, c) => s + (+c.gst || 0), 0);
-    const gstOut = Math.max(0, r2(outTax - credited - inputGstIn(db, prev)));
+    const debited = (db.debitNotes || []).filter(c => String(c.date || "").slice(0, 7) === prev)
+      .reduce((s, c) => s + (+c.gst || 0), 0);
+    const gstOut = Math.max(0, r2(outTax + debited - credited - inputGstIn(db, prev)));
 
     // Straight off the vehicle records, not the alert list: alerts only reach
     // 30 days ahead, and a forecast that stops at 30 days is not a forecast.
@@ -9474,6 +9923,95 @@ function VibeCRM() {
     }
     return next;
   });
+
+  /* Fold one customer (a duplicate) into another and remove it: every campaign
+     and follow-up on the duplicate is re-pointed to the survivor, any detail the
+     survivor is missing is filled in from the duplicate, and a note of the merge
+     is kept on the survivor (mergedFrom). The whole thing is one state update so
+     it syncs as a set — the re-pointed records, the enriched survivor, and the
+     tombstone for the duplicate — and it cannot be undone. */
+  const mergeCustomer = (dupId, survId) => {
+    if (!dupId || !survId || dupId === survId) return;
+    const dup = db.vendors.find(v => v.id === dupId);
+    const surv = db.vendors.find(v => v.id === survId);
+    if (!dup || !surv) return;
+    const moved = db.orders.filter(o => o.vendorId === dupId).length;
+    setDb(d => {
+      const dd = (d.vendors || []).find(v => v.id === dupId);
+      const sv = (d.vendors || []).find(v => v.id === survId);
+      if (!dd || !sv) return d;
+      const stamp = new Date().toISOString();
+      const FILL = ["person", "phone", "email", "gst", "area", "note", "state"];
+      const filled = { ...sv };
+      FILL.forEach(k => { if ((filled[k] === undefined || filled[k] === "") && dd[k] !== undefined && dd[k] !== "") filled[k] = dd[k]; });
+      filled.mergedFrom = [...(sv.mergedFrom || []), { id: dd.id, name: dd.name, at: stamp, by: d.adminName || "office", orders: (d.orders || []).filter(o => o.vendorId === dupId).length }];
+      filled.updatedAt = stamp;
+      return {
+        ...d,
+        vendors: (d.vendors || []).filter(v => v.id !== dupId).map(v => (v.id === survId ? filled : v)),
+        orders: (d.orders || []).map(o => (o.vendorId === dupId ? { ...o, vendorId: survId, updatedAt: stamp } : o)),
+        followups: (d.followups || []).map(fu => (fu.vendorId === dupId ? { ...fu, vendorId: survId, updatedAt: stamp } : fu)),
+        tombstones: [...(d.tombstones || []).filter(t => !(t.key === "vendors" && t.id === dupId)),
+                     { key: "vendors", id: dupId, updatedAt: stamp }].slice(-500),
+      };
+    });
+    setSheet(null);
+    setToast("Merged " + dup.name + " into " + surv.name + (moved ? " · " + moved + " campaign(s) moved" : ""));
+  };
+
+  /* Field-level audit trail. On every save of a customer or a campaign we
+     compare the record as it was with what is being saved and keep a note of
+     each field that moved — label, old value, new value — stamped with who and
+     when. The trail rides inside the record (capped), so it syncs with it and
+     needs no separate store. ids are resolved to names, money and dates are
+     formatted, so the log reads in plain words. */
+  const stName = (s) => (String(s || "").split("-")[1] || s || "—");
+  const auditSpec = {
+    vendor: [
+      ["name", "Shop name"], ["cat", "Category"], ["person", "Main contact"], ["phone", "Phone"],
+      ["email", "Email"], ["gst", "GSTIN"], ["area", "Address"], ["state", "State", stName],
+      ["creditDays", "Credit period", d => (+d || 0) + " days"],
+      ["billing", "Billing", b => (b === "monthly" ? "Month by month" : "On completion")],
+      ["note", "Notes"],
+    ],
+    order: [
+      ["title", "Campaign"], ["vendorId", "Customer", id => (vendorOf(id) || {}).name || "—"],
+      ["contactId", "Contact", (id, rec) => { const c = contactsOf(vendorOf(rec.vendorId)).find(x => x.id === id); return c ? (c.name || "—") : "Primary"; }],
+      ["addressId", "Bill-to address", (id, rec) => { const a = addressesOf(vendorOf(rec.vendorId)).find(x => x.id === id); return a ? (a.label || "Main") : "Primary"; }],
+      ["rate", "Rate", inr], ["vehicles", "Vehicles"], ["days", "Days"],
+      ["discount", "Discount", v => (v ? inr(v) : "—")],
+      ["gst", "GST", b => (b ? "Yes" : "No")],
+      ["billing", "Billing", b => (b === "monthly" ? "Month by month" : "On completion")],
+      ["route", "Route"], ["stage", "Stage", stageLabel],
+      ["advancePct", "Advance %"], ["outRate", "Outstation rate", v => (v ? inr(v) : "—")],
+      ["fabrication", "Fabrication", v => (v ? inr(v) : "—")], ["flex", "Flex", v => (v ? inr(v) : "—")],
+      ["start", "Start", v => (v ? dmy(v) : "—")], ["end", "End", v => (v ? dmy(v) : "—")],
+    ],
+  };
+  const norm = (x) => ((x === undefined || x === null) ? "" : String(x));
+  const auditChanges = (kind, old, next) => {
+    const out = [];
+    (auditSpec[kind] || []).forEach(([k, label, fmt]) => {
+      if (norm(old[k]) === norm(next[k])) return;
+      const f = fmt || (x => (norm(x) === "" ? "—" : String(x)));
+      out.push({ field: label, from: norm(old[k]) === "" ? "—" : f(old[k], next), to: norm(next[k]) === "" ? "—" : f(next[k], next) });
+    });
+    if (kind === "vendor") {
+      const ca = contactsOf(old).length, cb = contactsOf(next).length;
+      if (ca !== cb) out.push({ field: "Contacts", from: ca + "", to: cb + "" });
+      const aa = addressesOf(old).length, ab = addressesOf(next).length;
+      if (aa !== ab) out.push({ field: "Billing addresses", from: aa + "", to: ab + "" });
+    }
+    return out;
+  };
+  const withHistory = (kind, old, next) => {
+    const now = new Date().toISOString(), by = db.adminName || "office";
+    const base = (old && old.history) || [];
+    if (!old) return { ...next, history: [{ at: now, by, created: true }].concat(base).slice(0, 60) };
+    const changes = auditChanges(kind, old, next);
+    if (!changes.length) return next;
+    return { ...next, history: [{ at: now, by, changes }].concat(base).slice(0, 60) };
+  };
   // A person's rate periods, with each one's Opening/Closing KM read back
   // from db.kmLogs (where they actually live) so reopening the form shows
   // what was entered last, not a blank field. Opening KM stays tied to the
@@ -9659,7 +10197,7 @@ function VibeCRM() {
     if (kind === "proforma" && !isConfirmed(o0)) { setToast("Record the customer's confirmation before sending a proforma invoice"); return; }
     const { rec: o, fresh } = withDocNo(o0, kind);
     if (fresh) put("orders", o);
-    const v = vendorOf(o.vendorId), m = orderMath(o), no = docNoOf(o, kind);
+    const v = effVendor(vendorOf(o.vendorId), o), m = orderMath(o), no = docNoOf(o, kind);
     setSend({
       title: (auto ? "Auto-send " : "Send ") + KIND_TITLE[kind].toLowerCase(), auto, to: v ? v.name : "—",
       phone: v?.phone, email: v?.email, subject: KIND_TITLE[kind] + " " + no + " — Vibe Marketing",
@@ -9668,7 +10206,7 @@ function VibeCRM() {
     });
   };
   const sendReminder = (o) => {
-    const v = vendorOf(o.vendorId), m = orderMath(o);
+    const v = effVendor(vendorOf(o.vendorId), o), m = orderMath(o);
     setSend({
       title: "Send reminder", to: v ? v.name : "—", phone: v?.phone, email: v?.email,
       subject: "Reminder — quotation " + docNoOf(o, "quotation"), text: reminderText(o, v, m, Math.abs(daysTo(o.created) || 0)),
@@ -9691,7 +10229,7 @@ function VibeCRM() {
     if (kind === "proforma" && !isConfirmed(o0)) { setToast("Record the customer's confirmation before issuing a proforma invoice"); return; }
     const { rec: o, fresh } = withDocNo(o0, kind);
     if (fresh) put("orders", o);
-    const v = vendorOf(o.vendorId), m = orderMath(o), s = db.settings;
+    const v = effVendor(vendorOf(o.vendorId), o), m = orderMath(o), s = db.settings;
     setDocBusy(true);
     try {
       const pages = await docPages({ kind, s, v, o, m });
@@ -9732,7 +10270,7 @@ function VibeCRM() {
     });
   };
   const sendReceipt = (o, p) => {
-    const v = vendorOf(o.vendorId), m = orderMath(o);
+    const v = effVendor(vendorOf(o.vendorId), o), m = orderMath(o);
     setSend({
       title: "Auto-send receipt", auto: true, to: v ? v.name : "—", phone: v?.phone, email: v?.email,
       subject: "Payment received — " + o.no, text: receiptText(o, v, p, paidOn(o.id) + p.amount, m),
@@ -10091,6 +10629,29 @@ function VibeCRM() {
     setDocBusy(false);
   };
 
+  /* The debit note document — the credit note's mirror. */
+  const openDebitNote = async (cn) => {
+    const o = orderOf(cn.orderId), v = o ? vendorOf(o.vendorId) : null;
+    setDocBusy(true);
+    try {
+      const pages = await debitNotePage({ s: db.settings, v, o: o || {}, cn });
+      const blob = pdfFromPages(pages);
+      setSheet(null);
+      setDoc({
+        pages, blob, title: "DEBIT NOTE", order: o, vendor: v,
+        file: "Debit-Note-" + String(cn.no).replace(/\W+/g, "-") + ".pdf",
+        text: ["Hello " + (v ? (v.person || v.name) : "") + ",", "",
+               "Debit note " + cn.no + " for " + inr(cn.total) + " has been raised against invoice #"
+               + cn.againstInv + " (" + (o ? o.title : "") + ").",
+               "Reason: " + cn.reason + ".", "",
+               "Your outstanding increases by " + inr(cn.total) + ". The original invoice remains unchanged.",
+               "", "Thank you.", signOff()].join("\n"),
+        subject: "Debit note " + cn.no + " — " + (db.settings.company || "Vibe Marketing"),
+      });
+    } catch (e) { setToast("Could not build the debit note"); }
+    setDocBusy(false);
+  };
+
   /* The payroll report PDF — built from whichever rows the payroll screen's
      own filter (week / month / campaign) currently has on screen, so the
      download always matches what was on screen when it was asked for. */
@@ -10439,12 +11000,28 @@ function VibeCRM() {
       <>
         <div className="vz-eyebrow" style={{ marginTop:6 }}>Documents — in order</div>
 
-        <Step n="1" title="Quotation" chip={qtIssued ? "Issued" : "Not issued"} tone={qtIssued ? "c-green" : "c-grey"}>
-          <div className="vz-meta">{qtIssued ? docNoOf(o, "quotation") + " · " + dmy(o.qtDate || o.created) : "The price offer. Nothing is committed until the customer confirms."}</div>
+        <Step n="1" title="Quotation" chip={qtIssued ? ((o.qtVersions || []).length ? "Rev " + ((o.qtVersions || []).length + 1) : "Issued") : "Not issued"} tone={qtIssued ? "c-green" : "c-grey"}>
+          <div className="vz-meta">{qtIssued ? docNoOf(o, "quotation") + " · " + dmy(o.qtDate || o.created) + ((o.qtVersions || []).length ? " · revised " + dmy(o.qtRevAt) : "") : "The price offer. Nothing is committed until the customer confirms."}</div>
           <div className="vz-inline" style={{ marginTop:8, flexWrap:"wrap" }}>
             <button className="vz-chip c-blue" disabled={docBusy} onClick={() => openDoc(o, "quotation")}>{docBusy ? "Preparing…" : "View / PDF"}</button>
             <button className="vz-chip c-green" onClick={() => { setOpenOrder(null); sendDoc(o, "quotation"); }}>Send</button>
           </div>
+          {(o.qtVersions || []).length > 0 && (
+            <div style={{ marginTop:10 }}>
+              <div className="vz-meta" style={{ fontWeight:700, color:"#12192A", marginBottom:2 }}>
+                Earlier versions — revised {(o.qtVersions || []).length} time{(o.qtVersions || []).length === 1 ? "" : "s"} since first issued. Each is kept exactly as it went out.
+              </div>
+              {(o.qtVersions || []).slice().reverse().map(ver => (
+                <div className="vz-kv" key={ver.rev} style={{ background:"#FAFBFC", padding:"8px 11px", border:"1px solid var(--line)", borderRadius:9, marginTop:6 }}>
+                  <span style={{ minWidth:0 }}>
+                    <b style={{ fontWeight:700 }}>Rev {ver.rev}</b> · {ver.no}<br />
+                    <small style={{ color:"var(--muted)" }}>{inr(ver.total)} · replaced {dmy(ver.at)}{ver.by ? " · " + ver.by : ""}</small>
+                  </span>
+                  <button className="vz-chip c-blue" disabled={docBusy} onClick={() => openDoc({ ...ver.snapshot, _rev: ver.rev, _revAt: ver.at }, "quotation")}>View</button>
+                </div>
+              ))}
+            </div>
+          )}
         </Step>
 
         <Step n="2" title="Customer confirmation" chip={confirmed ? "Confirmed" : "Awaiting"} tone={confirmed ? "c-green" : "c-yellow"}>
@@ -10813,7 +11390,7 @@ function VibeCRM() {
   const raiseInvoice = (o, km) => {
     const locked = filingCovering(db, "gstr1", today());
     if (locked) { setToast(filedLockMsg(locked)); setInvAsk(null); return; }
-    const v = vendorOf(o.vendorId);
+    const v = effVendor(vendorOf(o.vendorId), o);
     // Enforced here too, not only by the button: a tax invoice is the one
     // document that reaches GSTR-1, so nothing may raise it early.
     const gate = hasInvoice(o) && billingOf(o, v) !== "monthly" ? { ok:true } : invoiceGate(orderOf(o.id) || o, v);
@@ -11656,6 +12233,30 @@ function VibeCRM() {
                 <b className="vz-money" style={{ color:"#B4262A" }}>− {inr(c.total)}</b>
               </div>
               <button className="vz-chip c-blue" style={{ marginTop:9 }} onClick={() => openCreditNote(c)}>Open the note</button>
+            </div>
+          );
+        })}
+
+        <div className="vz-eyebrow">
+          Debit notes
+          <button onClick={() => setSheet({ type:"debitnote" })}>Raise one</button>
+        </div>
+        <div className="vz-meta" style={{ marginTop:-4, marginBottom:10 }}>
+          An extra charge after an invoice has gone out — a late addition, more days, or a rate corrected
+          upward. The invoice itself stays exactly as it was sent; this adds to what the customer owes.
+        </div>
+        {(db.debitNotes || []).slice(0, 4).map(c => {
+          const o = orderOf(c.orderId), v = o ? vendorOf(o.vendorId) : null;
+          return (
+            <div className="vz-card" key={c.id} style={{ background:"#F3FBF6", borderColor:"#BEE6CC" }}>
+              <div className="vz-row">
+                <div style={{ minWidth:0 }}>
+                  <div className="vz-title">{c.no} · {v ? v.name : "—"}</div>
+                  <div className="vz-meta">{dmy(c.date)} · against #{c.againstInv} · {c.reason}</div>
+                </div>
+                <b className="vz-money" style={{ color:"#178951" }}>+ {inr(c.total)}</b>
+              </div>
+              <button className="vz-chip c-blue" style={{ marginTop:9 }} onClick={() => openDebitNote(c)}>Open the note</button>
             </div>
           );
         })}
@@ -12711,6 +13312,19 @@ function VibeCRM() {
             openCreditNote(cn);
           }} />
       )}
+      {sheet?.type === "debitnote" && (
+        <DebitNoteForm db={db} vendorOf={vendorOf} paidOn={paidOn}
+          nextNo={"DN/" + new Date().getFullYear() + "/" + String(db.settings.nextDnNo || 1).padStart(3, "0")}
+          onClose={() => setSheet(null)}
+          onSave={(dn) => {
+            const locked = filingCovering(db, "gstr1", dn.date);
+            if (locked) { setToast(filedLockMsg(locked)); return; }
+            put("debitNotes", dn);
+            setSetting("nextDnNo", (db.settings.nextDnNo || 1) + 1);
+            setToast("Debit note " + dn.no + " raised");
+            openDebitNote(dn);
+          }} />
+      )}
       {sheet?.type === "paymentalerts" && (
         <PaymentAlertsSheet list={stats.paymentAlerts} onClose={() => setSheet(null)}
           onOpenOrder={(id) => { setSheet(null); setOpenOrder(id); }}
@@ -12834,15 +13448,22 @@ function VibeCRM() {
         <VendorForm init={sheet.data} canDel={perm.del} onClose={() => setSheet(null)}
           onSave={(x) => {
             const isNew = !sheet.data;
-            put("vendors", x); setSheet(null);
+            put("vendors", withHistory("vendor", sheet.data, x)); setSheet(null);
             if (isNew && (x.phone || x.email)) setTimeout(() => sendCustomerReminder({ kind:"welcome", key:"welcome|" + x.id, vendor:x }), 200);
           }}
+          onMerge={perm.del && db.vendors.length > 1 ? ((dup) => setSheet({ type:"mergecustomer", data: dup })) : null}
           onDelete={(id) => {
-            if (db.orders.some(o => o.vendorId === id)) { setToast("This vendor has campaigns — delete those first"); return; }
+            if (db.orders.some(o => o.vendorId === id)) { setToast("This customer has campaigns — merge it into another customer, or delete those campaigns first"); return; }
             const vn = (db.vendors.find(x => x.id === id) || {}).name || "this customer";
             if (!window.confirm("Delete " + vn + "? This cannot be undone.")) return;
             drop("vendors", id); setSheet(null); setToast("Customer deleted");
           }} />
+      )}
+      {sheet?.type === "mergecustomer" && (
+        <MergeCustomerSheet dup={sheet.data} others={db.vendors}
+          campaignsOf={(id) => db.orders.filter(o => o.vendorId === id).length}
+          onClose={() => setSheet({ type:"vendor", data: sheet.data })}
+          onMerge={mergeCustomer} />
       )}
       {sheet?.type === "order" && (
         <OrderForm init={sheet.data} vendors={db.vendors} settings={db.settings} onClose={() => setSheet(null)} presetVendorId={sheet.presetVendorId}
@@ -12862,22 +13483,54 @@ function VibeCRM() {
                 if (financialChange) { setToast(filedLockMsg(lockedBill)); return; }
               }
             }
+            // Quotation versioning — once a quotation has been issued, keep each
+            // edit that changes what it priced as a read-only snapshot, so the
+            // document the customer already holds is never silently overwritten.
+            let qtVersions = x.qtVersions || [];
+            let qtRevAt = x.qtRevAt;
+            if (sheet.data) {
+              const orig = sheet.data;
+              const wasIssued = !!(orig.qtNo || (!orig.flow && orig.no));
+              if (wasIssued) {
+                const a = orderMath(orig), b = orderMath(x);
+                const pricedChange = x.vendorId !== orig.vendorId || (x.title || "") !== (orig.title || "")
+                  || (x.route || "") !== (orig.route || "")
+                  || a.sub !== b.sub || a.gst !== b.gst || a.total !== b.total || a.outRate !== b.outRate;
+                if (pricedChange) {
+                  const snap = {
+                    id: orig.id, flow: orig.flow, title: orig.title, vendorId: orig.vendorId, route: orig.route,
+                    vehicles: orig.vehicles, rate: orig.rate, days: orig.days, dayWise: orig.dayWise,
+                    start: orig.start, end: orig.end, months: orig.months,
+                    fabrication: orig.fabrication, flex: orig.flex, outRate: orig.outRate, outKm: orig.outKm,
+                    advancePct: orig.advancePct, gst: orig.gst, igst: orig.igst, discount: orig.discount,
+                    qtNo: orig.qtNo, no: orig.no, qtDate: orig.qtDate || orig.created, created: orig.created,
+                  };
+                  const prior = orig.qtVersions || [];
+                  qtVersions = prior.concat([{
+                    rev: prior.length + 1, at: new Date().toISOString(), by: db.adminName || "office",
+                    no: docNoOf(orig, "quotation"), total: a.total, snapshot: snap,
+                  }]);
+                  qtRevAt = new Date().toISOString();
+                }
+              }
+            }
             let issued = null;
             if (!x.no) { issued = nextOrderNo(); }
             // Stamp the tax treatment from the customer's state now, so every
             // later screen prints the right pair without needing the customer.
             const rec = { ...x, no: x.no || issued.no, created: x.created || today(), sends: x.sends || [], vehicleIds: x.vehicleIds || [],
-              igst: isInterstate(vendorOf(x.vendorId), db.settings) };
+              igst: isInterstate(effVendor(vendorOf(x.vendorId), x), db.settings), qtVersions, qtRevAt };
             if (issued) setSetting(issued.key, issued.n);
-            put("orders", rec);
-            syncPricingApproval(rec);
+            const recH = withHistory("order", sheet.data, rec);
+            put("orders", recH);
+            syncPricingApproval(recH);
             setSheet(null);
             // The proper document, not a text message: this used to fire the
             // plain-text version automatically while the actual formatted PDF
             // sat one tap away on the order screen — so the one send that
             // happens without anyone asking for it was the weaker one.
             // Only for a brand-new campaign — a later edit shouldn't reopen it.
-            if (!sheet.data && db.settings.autoSendProforma) setTimeout(() => openDoc(rec, "quotation"), 250);
+            if (!sheet.data && db.settings.autoSendProforma) setTimeout(() => openDoc(recH, "quotation"), 250);
           }} />
       )}
       {sheet?.type === "confirm" && (() => {
