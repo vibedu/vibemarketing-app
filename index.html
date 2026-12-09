@@ -604,6 +604,30 @@ const isInterstate = (v, settings) => {
   return code !== home;
 };
 
+/* A customer can carry more than one contact person and more than one billing
+   address. The first of each is the primary, and it is mirrored into the plain
+   person/phone/email and area/gst/state fields, so everything that reads those
+   keeps working for a single-contact customer with no arrays at all. */
+const contactsOf = (v) => (v && v.contacts && v.contacts.length) ? v.contacts
+  : [{ id: "c_primary", name: (v && v.person) || "", role: "Primary", phone: (v && v.phone) || "", email: (v && v.email) || "" }];
+const addressesOf = (v) => (v && v.addresses && v.addresses.length) ? v.addresses
+  : [{ id: "a_primary", label: "Main office", text: (v && v.area) || "", gst: (v && v.gst) || "", state: (v && v.state) || HOME_STATE }];
+const contactFor = (v, o) => contactsOf(v).find(c => c.id === (o && o.contactId)) || contactsOf(v)[0];
+const addressFor = (v, o) => addressesOf(v).find(a => a.id === (o && o.addressId)) || addressesOf(v)[0];
+/* The customer seen through one campaign's chosen contact and billing address:
+   person/phone/email from the picked contact, address/GSTIN/state from the
+   picked branch (a branch with its own GSTIN and state bills in its own state —
+   its empty GSTIN is kept empty so the tax falls back to that state). Name, id,
+   credit terms and billing stay the customer's own, so code that reads the
+   primary is unaffected. */
+const effVendor = (v, o) => {
+  if (!v) return v;
+  const c = contactFor(v, o), a = addressFor(v, o);
+  return { ...v,
+    person: c.name || v.person, phone: c.phone || v.phone, email: c.email || v.email,
+    area: a.text || v.area, gst: a.gst, state: a.state || v.state };
+};
+
 /* ---- credit terms ----------------------------------------------------------
    How long a customer gets to pay, agreed per customer. 0 means the standing
    terms: due on or before the last day of the campaign. Everything that ages a
@@ -2534,9 +2558,35 @@ const MiniBarChart = ({ cols, barColor }) => {
 
 /* ---------------------------- forms ---------------------------- */
 function VendorForm({ init, canDel = true, onSave, onMerge, onDelete, onClose }) {
-  const [f, set] = useState(init || { name:"", cat:"Jewellery", person:"", phone:"", email:"", gst:"", area:"", note:"", state: HOME_STATE, creditDays: 0 });
+  const [f, set] = useState(() => {
+    const base = init || { name:"", cat:"Jewellery", person:"", phone:"", email:"", gst:"", area:"", note:"", state: HOME_STATE, creditDays: 0 };
+    return { ...base,
+      // The primary contact/address live in the plain fields; these hold only
+      // the extras (contacts[1:] / addresses[1:]) while the form is open.
+      extraContacts: (init && init.contacts && init.contacts.length > 1) ? init.contacts.slice(1) : [],
+      extraAddresses: (init && init.addresses && init.addresses.length > 1) ? init.addresses.slice(1) : [] };
+  });
   const u = (k) => (e) => set({ ...f, [k]: e.target.value });
   const inter = isInterstate(f, {});
+  const addContact = () => set({ ...f, extraContacts: [...(f.extraContacts || []), { id: uid(), name:"", role:"", phone:"", email:"" }] });
+  const setContact = (i, k, val) => set({ ...f, extraContacts: (f.extraContacts || []).map((c, j) => (j === i ? { ...c, [k]: val } : c)) });
+  const delContact = (i) => set({ ...f, extraContacts: (f.extraContacts || []).filter((_, j) => j !== i) });
+  const addAddress = () => set({ ...f, extraAddresses: [...(f.extraAddresses || []), { id: uid(), label:"", text:"", gst:"", state: f.state || HOME_STATE }] });
+  const setAddress = (i, k, val) => set({ ...f, extraAddresses: (f.extraAddresses || []).map((a, j) => (j === i ? { ...a, [k]: val } : a)) });
+  const delAddress = (i) => set({ ...f, extraAddresses: (f.extraAddresses || []).filter((_, j) => j !== i) });
+  const saveCustomer = () => {
+    const extraC = (f.extraContacts || []).filter(c => (c.name || c.phone || c.email || "").toString().trim());
+    const extraA = (f.extraAddresses || []).filter(a => (a.text || "").toString().trim());
+    const prC = { id: (init && init.contacts && init.contacts[0] && init.contacts[0].id) || "c_primary",
+      name: f.person || "", role: "Primary", phone: f.phone || "", email: f.email || "" };
+    const prA = { id: (init && init.addresses && init.addresses[0] && init.addresses[0].id) || "a_primary",
+      label: (init && init.addresses && init.addresses[0] && init.addresses[0].label) || "Main office",
+      text: f.area || "", gst: f.gst || "", state: f.state || HOME_STATE };
+    const contacts = extraC.length ? [prC, ...extraC.map(c => ({ ...c, id: c.id || uid() }))] : undefined;
+    const addresses = extraA.length ? [prA, ...extraA.map(a => ({ ...a, id: a.id || uid(), state: a.state || HOME_STATE }))] : undefined;
+    const { extraContacts, extraAddresses, ...rest } = f;
+    onSave({ ...rest, contacts, addresses, id: f.id || uid(), creditDays: +f.creditDays || 0, state: f.state || HOME_STATE });
+  };
   return (
     <Sheet title={init ? "Edit customer" : "New customer"} onClose={onClose}>
       {(init && (init.mergedFrom || []).length > 0) && (
@@ -2588,7 +2638,48 @@ function VendorForm({ init, canDel = true, onSave, onMerge, onDelete, onClose })
           : ""}
       </div>
       <F label="Notes"><textarea rows={2} value={f.note} onChange={u("note")} /></F>
-      <button className="vz-btn" disabled={!f.name.trim()} onClick={() => onSave({ ...f, id: f.id || uid(), creditDays: +f.creditDays || 0, state: f.state || HOME_STATE })}>Save customer</button>
+
+      <div className="vz-meta" style={{ marginTop:8, fontWeight:700, color:"#12192A" }}>More people at this customer</div>
+      <div className="vz-meta" style={{ marginTop:-2 }}>
+        The contact above is the main one. Add others — accounts, a branch manager — and a campaign can be addressed to whichever one you pick.
+      </div>
+      {(f.extraContacts || []).map((c, i) => (
+        <div className="vz-card" key={c.id || i} style={{ marginBottom:6 }}>
+          <div className="vz-2">
+            <F label="Name"><input value={c.name || ""} onChange={e => setContact(i, "name", e.target.value)} /></F>
+            <F label="Role"><input value={c.role || ""} onChange={e => setContact(i, "role", e.target.value)} placeholder="Accounts" /></F>
+          </div>
+          <div className="vz-2">
+            <F label="WhatsApp"><input value={c.phone || ""} onChange={e => setContact(i, "phone", e.target.value)} inputMode="tel" /></F>
+            <F label="Email"><input value={c.email || ""} onChange={e => setContact(i, "email", e.target.value)} inputMode="email" /></F>
+          </div>
+          <button className="vz-btn warn" style={{ padding:"6px 10px", fontSize:13 }} onClick={() => delContact(i)}>Remove this contact</button>
+        </div>
+      ))}
+      <button className="vz-btn alt" onClick={addContact}>+ Add another contact</button>
+
+      <div className="vz-meta" style={{ marginTop:10, fontWeight:700, color:"#12192A" }}>More billing addresses</div>
+      <div className="vz-meta" style={{ marginTop:-2 }}>
+        The address above is the main one. Add a branch address — each can carry its own GSTIN and state — to bill a campaign to that branch. A branch in another state is taxed for that state.
+      </div>
+      {(f.extraAddresses || []).map((a, i) => (
+        <div className="vz-card" key={a.id || i} style={{ marginBottom:6 }}>
+          <div className="vz-2">
+            <F label="Label"><input value={a.label || ""} onChange={e => setAddress(i, "label", e.target.value)} placeholder="RS Puram branch" /></F>
+            <F label="GSTIN (if different)"><input value={a.gst || ""} onChange={e => setAddress(i, "gst", e.target.value)} /></F>
+          </div>
+          <F label="Address (as it should print on the invoice)"><textarea rows={2} value={a.text || ""} onChange={e => setAddress(i, "text", e.target.value)} /></F>
+          <F label="State (place of supply)">
+            <select value={a.state || HOME_STATE} onChange={e => setAddress(i, "state", e.target.value)}>
+              {STATES.map(s => <option key={s} value={s}>{s.split("-")[1]} ({s.slice(0, 2)})</option>)}
+            </select>
+          </F>
+          <button className="vz-btn warn" style={{ padding:"6px 10px", fontSize:13 }} onClick={() => delAddress(i)}>Remove this address</button>
+        </div>
+      ))}
+      <button className="vz-btn alt" onClick={addAddress}>+ Add another address</button>
+
+      <button className="vz-btn" style={{ marginTop:10 }} disabled={!f.name.trim()} onClick={saveCustomer}>Save customer</button>
       {init && onMerge && <button className="vz-btn alt" style={{ marginBottom: canDel ? 8 : 0 }} onClick={() => onMerge(init)}>Merge into another customer…</button>}
       {init && canDel && <button className="vz-btn warn" onClick={() => onDelete(init.id)}>Delete customer</button>}
     </Sheet>
@@ -2704,7 +2795,31 @@ function OrderForm({ init, vendors, settings = {}, onSave, onClose }) {
   return (
     <Sheet title={init ? "Edit campaign" : "New campaign"} onClose={onClose}>
       <F label="Campaign name"><input value={f.title} onChange={u("title")} placeholder="Aadi offer 25%" /></F>
-      <F label="Customer"><select value={f.vendorId} onChange={u("vendorId")}>{vendors.map(v => <option key={v.id} value={v.id}>{v.name}</option>)}</select></F>
+      <F label="Customer"><select value={f.vendorId} onChange={e => set({ ...f, vendorId: e.target.value, contactId: undefined, addressId: undefined })}>{vendors.map(v => <option key={v.id} value={v.id}>{v.name}</option>)}</select></F>
+      {(() => {
+        const cv = vendors.find(v => v.id === f.vendorId);
+        if (!cv) return null;
+        const cs = contactsOf(cv), as = addressesOf(cv);
+        if (cs.length <= 1 && as.length <= 1) return null;
+        return (
+          <div className="vz-2">
+            {cs.length > 1 ? (
+              <F label="Contact for this campaign">
+                <select value={f.contactId || cs[0].id} onChange={u("contactId")}>
+                  {cs.map(c => <option key={c.id} value={c.id}>{(c.name || "—") + (c.role ? " · " + c.role : "")}</option>)}
+                </select>
+              </F>
+            ) : <div />}
+            {as.length > 1 ? (
+              <F label="Bill to address">
+                <select value={f.addressId || as[0].id} onChange={u("addressId")}>
+                  {as.map(a => <option key={a.id} value={a.id}>{(a.label || "Main") + (a.gst ? " · " + a.gst : "")}</option>)}
+                </select>
+              </F>
+            ) : <div />}
+          </div>
+        );
+      })()}
       <div className="vz-2">
         <F label="Vehicles"><input type="number" value={f.vehicles} onChange={num("vehicles")} inputMode="numeric" min="0" /></F>
         <F label="Rate / vehicle / day"><input type="number" value={f.rate} onChange={num("rate")} inputMode="numeric" min="0" /></F>
@@ -8181,7 +8296,7 @@ function VibeCRM() {
     if (kind === "proforma" && !isConfirmed(o0)) { setToast("Record the customer's confirmation before sending a proforma invoice"); return; }
     const { rec: o, fresh } = withDocNo(o0, kind);
     if (fresh) put("orders", o);
-    const v = vendorOf(o.vendorId), m = orderMath(o), no = docNoOf(o, kind);
+    const v = effVendor(vendorOf(o.vendorId), o), m = orderMath(o), no = docNoOf(o, kind);
     setSend({
       title: (auto ? "Auto-send " : "Send ") + KIND_TITLE[kind].toLowerCase(), auto, to: v ? v.name : "—",
       phone: v?.phone, email: v?.email, subject: KIND_TITLE[kind] + " " + no + " — Vibe Marketing",
@@ -8190,7 +8305,7 @@ function VibeCRM() {
     });
   };
   const sendReminder = (o) => {
-    const v = vendorOf(o.vendorId), m = orderMath(o);
+    const v = effVendor(vendorOf(o.vendorId), o), m = orderMath(o);
     setSend({
       title: "Send reminder", to: v ? v.name : "—", phone: v?.phone, email: v?.email,
       subject: "Reminder — quotation " + docNoOf(o, "quotation"), text: reminderText(o, v, m, Math.abs(daysTo(o.created) || 0)),
@@ -8213,7 +8328,7 @@ function VibeCRM() {
     if (kind === "proforma" && !isConfirmed(o0)) { setToast("Record the customer's confirmation before issuing a proforma invoice"); return; }
     const { rec: o, fresh } = withDocNo(o0, kind);
     if (fresh) put("orders", o);
-    const v = vendorOf(o.vendorId), m = orderMath(o), s = db.settings;
+    const v = effVendor(vendorOf(o.vendorId), o), m = orderMath(o), s = db.settings;
     setDocBusy(true);
     try {
       const pages = await docPages({ kind, s, v, o, m });
@@ -8254,7 +8369,7 @@ function VibeCRM() {
     });
   };
   const sendReceipt = (o, p) => {
-    const v = vendorOf(o.vendorId), m = orderMath(o);
+    const v = effVendor(vendorOf(o.vendorId), o), m = orderMath(o);
     setSend({
       title: "Auto-send receipt", auto: true, to: v ? v.name : "—", phone: v?.phone, email: v?.email,
       subject: "Payment received — " + o.no, text: receiptText(o, v, p, paidOn(o.id) + p.amount, m),
@@ -9151,7 +9266,7 @@ function VibeCRM() {
   const raiseInvoice = (o, km) => {
     const locked = filingCovering(db, "gstr1", today());
     if (locked) { setToast(filedLockMsg(locked)); setInvAsk(null); return; }
-    const v = vendorOf(o.vendorId);
+    const v = effVendor(vendorOf(o.vendorId), o);
     // Enforced here too, not only by the button: a tax invoice is the one
     // document that reaches GSTR-1, so nothing may raise it early.
     const gate = hasInvoice(o) && billingOf(o, v) !== "monthly" ? { ok:true } : invoiceGate(orderOf(o.id) || o, v);
@@ -10952,7 +11067,7 @@ function VibeCRM() {
             // Stamp the tax treatment from the customer's state now, so every
             // later screen prints the right pair without needing the customer.
             const rec = { ...x, no: x.no || issued.no, created: x.created || today(), sends: x.sends || [], vehicleIds: x.vehicleIds || [],
-              igst: isInterstate(vendorOf(x.vendorId), db.settings), qtVersions, qtRevAt };
+              igst: isInterstate(effVendor(vendorOf(x.vendorId), x), db.settings), qtVersions, qtRevAt };
             if (issued) setSetting(issued.key, issued.n);
             put("orders", rec);
             setSheet(null);
