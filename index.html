@@ -7410,6 +7410,121 @@ function ReportsSheet({ db, paidOn, vendorOf, vehOf, drvOf, put, drop, who, onCl
     downloadCsv("campaign-profit-" + stamp + ".csv", rows);
   };
 
+  /* ---- double-entry statements ----
+     Built from the same day book the Day book report uses, so every figure
+     traces to a voucher. The app keeps no opening balances, so these cover the
+     movement in the period: the trial balance balances because every voucher
+     does, and the balance sheet ties to the P&L (Assets = Liabilities + Profit). */
+  const journalLines = () => {
+    const ms = {};
+    for (let d = new Date(range.from + "T12:00:00Z"); localDay(d) <= range.to; d.setUTCMonth(d.getUTCMonth() + 1))
+      ms[d.getUTCFullYear() + "-" + pad2(d.getUTCMonth() + 1)] = true;
+    const lines = [];
+    Object.keys(ms).forEach(m => dayBook(db, m)
+      .filter(v => v.date >= range.from && v.date <= range.to)
+      .forEach(v => v.lines.forEach(l => lines.push({
+        date: v.date, type: v.type, ref: v.ref, party: v.party,
+        ledger: l.dr || l.cr, dr: l.dr ? l.amount : 0, cr: l.cr ? l.amount : 0,
+      }))));
+    return lines.sort((a, b) => (a.date === b.date ? 0 : (a.date < b.date ? -1 : 1)));
+  };
+  const expenseCats = new Set((db.expenses || []).map(e => e.cat || "Other expenses").concat(["Other expenses", LEDGERS.wages]));
+  const classifyLedger = (led) =>
+      (led === LEDGERS.cash || led === LEDGERS.bank) ? { grp: "Cash & bank", side: "asset" }
+    : led === LEDGERS.tds ? { grp: "TDS receivable", side: "asset" }
+    : /^Input/.test(led) ? { grp: "Input GST credit", side: "asset" }
+    : /^Output/.test(led) ? { grp: "GST payable", side: "liability" }
+    : led === LEDGERS.sales ? { grp: "Income", side: "income" }
+    : led === LEDGERS.roundoff ? { grp: "Round off", side: "pl" }
+    : (led === LEDGERS.wages || expenseCats.has(led)) ? { grp: "Expenses", side: "expense" }
+    : { grp: "Sundry debtors", side: "asset" };   // a customer party ledger
+
+  const repGeneralLedger = () => {
+    const byLedger = {};
+    journalLines().forEach(l => (byLedger[l.ledger] = byLedger[l.ledger] || []).push(l));
+    const rows = head("General ledger");
+    rows.push(["Ledger", "Date", "Voucher", "Reference", "Party / narration", "Debit", "Credit", "Running balance"]);
+    Object.keys(byLedger).sort().forEach(led => {
+      rows.push([led]);
+      let bal = 0;
+      byLedger[led].forEach(l => { bal += l.dr - l.cr; rows.push(["", dmy(l.date), l.type, l.ref, l.party, l.dr || "", l.cr || "", r2(bal)]); });
+      rows.push(["", "", "", "", "Closing movement", "", "", r2(bal)]);
+      rows.push([]);
+    });
+    rows.push(["Note", "Every posting that moved through each account this period, from the day book. No opening balances are carried."]);
+    downloadCsv("general-ledger-" + stamp + ".csv", rows);
+  };
+
+  const repTrialBalance = () => {
+    const bal = {};
+    journalLines().forEach(l => { bal[l.ledger] = (bal[l.ledger] || 0) + l.dr - l.cr; });
+    const rows = head("Trial balance — movement for the period");
+    rows.push(["Ledger account", "Debit", "Credit"]);
+    let td = 0, tc = 0;
+    Object.keys(bal).sort().forEach(k => {
+      const n = r2(bal[k]);
+      if (Math.abs(n) < 0.005) return;
+      if (n > 0) { rows.push([k, n, ""]); td += n; } else { rows.push([k, "", -n]); tc += -n; }
+    });
+    rows.push([]);
+    rows.push(["TOTAL", r2(td), r2(tc)]);
+    rows.push([]);
+    rows.push(["Note", "Net movement for the period — the app keeps no opening balances. Debits equal credits because every voucher balances."]);
+    downloadCsv("trial-balance-" + stamp + ".csv", rows);
+  };
+
+  const repBalanceSheet = () => {
+    const bal = {};
+    journalLines().forEach(l => { bal[l.ledger] = (bal[l.ledger] || 0) + l.dr - l.cr; });
+    const asset = {}, liability = {};
+    let income = 0, expense = 0;
+    Object.keys(bal).forEach(k => {
+      const c = classifyLedger(k), n = bal[k];
+      if (c.side === "asset") asset[c.grp] = (asset[c.grp] || 0) + n;
+      else if (c.side === "liability") liability[c.grp] = (liability[c.grp] || 0) - n;
+      else if (c.side === "income") income += -n;
+      else if (c.side === "expense") expense += n;
+      else income += -n;   // round off, folded into the P&L result
+    });
+    const profit = r2(income - expense);
+    const rows = head("Balance sheet — as at " + dmy(range.to));
+    let aTot = 0, lTot = 0;
+    rows.push(["ASSETS"]);
+    Object.entries(asset).forEach(([g, v]) => { if (Math.abs(v) >= 0.005) { rows.push([g, r2(v)]); aTot += v; } });
+    rows.push(["Total assets", r2(aTot)]);
+    rows.push([]);
+    rows.push(["LIABILITIES"]);
+    Object.entries(liability).forEach(([g, v]) => { if (Math.abs(v) >= 0.005) { rows.push([g, r2(v)]); lTot += v; } });
+    rows.push(["Total liabilities", r2(lTot)]);
+    rows.push([]);
+    rows.push(["EQUITY"]);
+    rows.push(["Retained profit for the period", profit]);
+    rows.push(["Total liabilities + equity", r2(lTot + profit)]);
+    rows.push([]);
+    rows.push(["Balance check (assets − liabilities − equity)", r2(aTot - lTot - profit)]);
+    rows.push(["Note", "No opening balances are kept, so this is the position built from this period's vouchers: Assets = Liabilities + Retained profit. Input GST on purchases is carried as a recoverable asset, not a cost (as in the GST return), so retained profit is after GST-recoverable costs only."]);
+    downloadCsv("balance-sheet-" + range.to + ".csv", rows);
+  };
+
+  const repCashFlow = () => {
+    const J = journalLines().filter(l => l.ledger === LEDGERS.cash || l.ledger === LEDGERS.bank);
+    const rows = head("Cash flow — " + range.label);
+    let inTot = 0, outTot = 0;
+    rows.push(["Cash & bank — money in"]);
+    rows.push(["Date", "Voucher", "Party / reference", "Amount"]);
+    J.filter(l => l.dr > 0).forEach(l => { rows.push([dmy(l.date), l.type, l.party || l.ref, l.dr]); inTot += l.dr; });
+    rows.push(["", "", "Total in", r2(inTot)]);
+    rows.push([]);
+    rows.push(["Cash & bank — money out"]);
+    rows.push(["Date", "Voucher", "Party / reference", "Amount"]);
+    J.filter(l => l.cr > 0).forEach(l => { rows.push([dmy(l.date), l.type, l.party || l.ref, l.cr]); outTot += l.cr; });
+    rows.push(["", "", "Total out", r2(outTot)]);
+    rows.push([]);
+    rows.push(["Net cash movement", r2(inTot - outTot)]);
+    rows.push(["Note", "Direct method from the Cash and Bank ledgers. No opening balance is kept, so net movement equals the closing cash + bank position for the period."]);
+    downloadCsv("cash-flow-" + stamp + ".csv", rows);
+  };
+
   const REPORTS = [
     ["Profit & loss", "Income against every cost, down to the net.", repPnl],
     ["GSTR-1", "Outward invoices — B2B, B2C and credit notes.", repGstr1],
@@ -7423,6 +7538,10 @@ function ReportsSheet({ db, paidOn, vendorOf, vehOf, drvOf, put, drop, who, onCl
     ["Fleet & driver activity", "Which vehicles ran, who drove, km and location — day by day.", repFleet],
     ["Campaign profitability", "What each campaign made after its own costs.", repCampaigns],
     ["Day book", "Every voucher, both sides, ticked or not.", repDayBook],
+    ["General ledger", "Every account, every posting, with a running balance.", repGeneralLedger],
+    ["Trial balance", "Each ledger's net movement — debits against credits.", repTrialBalance],
+    ["Balance sheet", "Assets, liabilities and retained profit for the period.", repBalanceSheet],
+    ["Cash flow", "Money in and out of cash and bank, with the net movement.", repCashFlow],
     ["Petrol cards", "Balances and every recharge in the period.", repFuel],
     ["TDS deducted", "By customer, for the return and for 26AS.", repTds],
   ];
