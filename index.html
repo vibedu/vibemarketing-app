@@ -10173,6 +10173,43 @@ function VibeCRM() {
     } catch (e) {}
   }, [loaded, mode, db.adminToken, locked, perm.money, stats.paymentAlerts, db.settings.paymentAlertSound, db.settings.browserAlerts]);
 
+  /* A payment landing is an event worth hearing in its own right — a Razorpay
+     link paid while nobody was watching, or a payment recorded on another
+     device — so money-permitted staff with the app open get one notification
+     the moment a receipt (or a refund) appears, not just the standing "not
+     collected" nag. Deduped by a per-payment signature so a 15-second sync
+     never repeats one, and the existing history is baselined on the first run
+     so opening the app is quiet. Honours the same browserAlerts / chime
+     settings as the other money alerts. (Failed payments are not notified here:
+     the Razorpay webhook only records captured payments, so there is no failure
+     event to fire on yet — that needs the webhook extended first.) */
+  useEffect(() => {
+    if (!loaded || mode !== "manager" || !db.adminToken || locked || !perm.money) return;
+    const events = (db.payments || []).map(p =>
+      (String(p.status || "").toLowerCase() === "refunded")
+        ? { key: p.id + ":refunded", p, type: "refund" }
+        : { key: p.id + ":in", p, type: "in" });
+    const seen = window.__vibePayEvents;
+    if (!seen) { window.__vibePayEvents = new Set(events.map(e => e.key)); return; }   // baseline — stay quiet on history
+    const fresh = events.filter(e => !seen.has(e.key));
+    fresh.forEach(e => seen.add(e.key));
+    if (!fresh.length) return;
+    if (db.settings.paymentAlertSound !== false) playAlertChime();
+    try {
+      if (db.settings.browserAlerts && typeof Notification !== "undefined" && Notification.permission === "granted") {
+        const line = (e) => { const o = orderOf(e.p.orderId), v = o ? vendorOf(o.vendorId) : null;
+          return (e.type === "refund" ? "Refund " : "") + inr(e.p.amount) + " · " + (v ? v.name : "—")
+            + (o ? " · " + (o.title || o.no) : "") + (/razorpay/i.test(e.p.mode || "") ? " · Razorpay" : ""); };
+        const refunds = fresh.filter(e => e.type === "refund").length;
+        const title = refunds === fresh.length ? "Vibe Marketing — refund processed"
+          : refunds ? "Vibe Marketing — " + fresh.length + " payment updates"
+          : fresh.length > 1 ? "Vibe Marketing — " + fresh.length + " payments received"
+          : "Vibe Marketing — payment received";
+        new Notification(title, { body: fresh.slice(0, 4).map(line).join("\n") });
+      }
+    } catch (e) {}
+  }, [loaded, mode, db.adminToken, locked, perm.money, db.payments, db.settings.browserAlerts, db.settings.paymentAlertSound]);
+
   /* ---------- send helpers ---------- */
   const logSend = (order, kind, channel) => {
     const now = new Date().toISOString();
@@ -13614,6 +13651,10 @@ function VibeCRM() {
           onClose={() => setSheet(null)}
           onSave={(x) => {
             put("payments", x); setSheet(null);
+            // Whoever just recorded it has already seen the toast — mark it seen
+            // so the receipt alert doesn't fire a second time on this device (it
+            // still fires on everyone else's app when the payment syncs in).
+            if (window.__vibePayEvents) window.__vibePayEvents.add(x.id + ":in");
             const o = orderOf(x.orderId);
             if (o && db.settings.autoReceipt) setTimeout(() => sendReceipt(o, x), 250);
           }} />
