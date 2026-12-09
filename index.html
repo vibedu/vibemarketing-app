@@ -575,19 +575,19 @@ const LEVEL_CHIP = { overdue:"c-red", final:"c-yellow", early:"c-blue" };
    rules (api/db.php, api/sync.php, api/admin_users.php): hiding a button here
    is a convenience, not the protection. */
 const ROLES = {
-  "Super Admin": { tabs:["home","vendors","orders","field","fleet","money"], money:true,  settings:true,  users:true,  danger:true,  fleetEdit:true,  del:true,  invoice:true,  campaign:true, renewals:true },
-  "Admin":       { tabs:["home","vendors","orders","field","fleet","money"], money:true,  settings:true,  users:true,  danger:false, fleetEdit:true,  del:true,  invoice:true,  campaign:true, renewals:true },
+  "Super Admin": { tabs:["home","leads","vendors","orders","field","fleet","money"], leadsAll:true, money:true,  settings:true,  users:true,  danger:true,  fleetEdit:true,  del:true,  invoice:true,  campaign:true, renewals:true },
+  "Admin":       { tabs:["home","leads","vendors","orders","field","fleet","money"], leadsAll:true, money:true,  settings:true,  users:true,  danger:false, fleetEdit:true,  del:true,  invoice:true,  campaign:true, renewals:true },
   /* The manager runs sales as well as the field: he raises proforma and tax
      invoices, records collections and watches client balances. Settings and
      logins stay with the admins. */
-  "Manager":     { tabs:["home","vendors","orders","field","fleet","money"], money:true,  settings:false, users:false, danger:false, fleetEdit:true,  del:true,  invoice:true,  campaign:true, renewals:true },
+  "Manager":     { tabs:["home","leads","vendors","orders","field","fleet","money"], leadsAll:true, money:true,  settings:false, users:false, danger:false, fleetEdit:true,  del:true,  invoice:true,  campaign:true, renewals:true },
   /* Finance opens on Money. Customers and Campaigns stay because a tax invoice
      cannot be raised without them. Fleet, Home and Field are view-only. */
   "Finance":     { tabs:["money","vendors","orders","fleet","home","field"], money:true,  settings:true,  users:false, danger:false, fleetEdit:false, del:true,  invoice:true,  campaign:true, renewals:false },
   /* Sales: customers, campaigns, quotations and proformas. No money pages, no
      tax invoices, no deleting, no fleet changes. Fleet is view-only, to see
      what is free. */
-  "Salesperson": { tabs:["orders","vendors","home","fleet"],                 money:false, settings:false, users:false, danger:false, fleetEdit:false, del:false, invoice:false, campaign:true, renewals:false },
+  "Salesperson": { tabs:["leads","orders","vendors","home","fleet"], leadsAll:false,                money:false, settings:false, users:false, danger:false, fleetEdit:false, del:false, invoice:false, campaign:true, renewals:false },
 };
 /* Names used before these levels existed. Accounts keep working unchanged. */
 const ROLE_ALIAS = { "Director":"Super Admin", "":"Super Admin", "Field manager":"Manager" };
@@ -748,7 +748,10 @@ const orderMath = (o) => {
   // otherwise bill the running at zero.
   const outRate = +o.outRate || (outKm > 0 ? OUT_RATE_DEFAULT : 0);
   const outstation = Math.round(outRate * outKm);
-  const sub = base + extras + outstation;
+  // An agreed discount comes off the taxable amount (so GST is charged on the
+  // net), never below zero. Existing campaigns have no discount → unchanged.
+  const discount = Math.max(0, Math.min(base + extras + outstation, +o.discount || 0));
+  const sub = base + extras + outstation - discount;
   /* Out-of-state customers are charged the same 18%, but as one IGST line
      instead of the CGST/SGST pair. `igst` is stamped on the campaign from the
      customer's state when it is saved, so every screen that only has the
@@ -769,7 +772,7 @@ const orderMath = (o) => {
   const total = Math.round(gross);
   const roundOff = r2(total - gross);
   const pct = advanceRate(o);
-  return { base, extras, sub, gst, cgst, sgst, igst, inter, total, roundOff, days, outRate, outKm, outstation,
+  return { base, extras, discount, sub, gst, cgst, sgst, igst, inter, total, roundOff, days, outRate, outKm, outstation,
            advance: Math.round((total * pct) / 100) };
 };
 
@@ -791,6 +794,331 @@ const effectiveWindow = (o) => {
   const days = Math.max(1, (o && o.dayWise ? +o.days : 0) || 0) || 1;
   return { start, end: addDays(start, days - 1) };
 };
+
+/* =====================================================================
+   ERP 2.0 Phase 5 — Fleet: availability, compliance & maintenance
+   ---------------------------------------------------------------------
+   Three capabilities the blueprint asks for that the app did not have:
+
+   1. Date-aware AVAILABILITY. A vehicle on a confirmed campaign cannot be
+      double-booked onto another whose dates overlap. Bookings come from
+      synced orders (vehicleIds + effectiveWindow); nothing device-local.
+
+   2. COMPLIANCE that BLOCKS allocation. A vehicle whose mandatory papers
+      (FC / insurance / PUC / permit — admin pick which, via
+      settings.blockDocs) are expired or missing cannot be put on a
+      campaign until renewed. Hiding the chip is not the point; the
+      toggle itself refuses.
+
+   3. MAINTENANCE downtime. A workshop job can take the vehicle off road
+      for a date range, written to the synced vehicle record
+      (offRoadFrom / offRoadUntil) so every device's availability check
+      sees it — workshop jobs themselves are device-local and would not
+      sync.
+
+   All three read only synced records, so the gate holds across devices.
+   ===================================================================== */
+
+/* Which compliance docs block allocation when expired or missing.
+   Admin-configurable (settings.blockDocs = array of doc keys). Empty or
+   unset means every mandatory doc blocks — the safe default. */
+const blockDocKeys = (settings) => {
+  const cfg = settings && Array.isArray(settings.blockDocs) ? settings.blockDocs : null;
+  return cfg && cfg.length ? cfg : DOCS.map(d => d.k);
+};
+
+/* Compliance state of one vehicle, limited to the blocking docs:
+   { expired:[{doc,due,days}], missing:[doc], ok }. */
+const complianceState = (v, settings) => {
+  const keys = blockDocKeys(settings);
+  const expired = [], missing = [];
+  DOCS.forEach(doc => {
+    if (!keys.includes(doc.k)) return;
+    const due = v && v[doc.k];
+    if (!due) { missing.push(doc); return; }
+    const days = daysTo(due);
+    if (days !== null && days < 0) expired.push({ doc, due, days });
+  });
+  return { expired, missing, ok: expired.length === 0 && missing.length === 0 };
+};
+const complianceText = (comp) =>
+  comp.expired.map(e => e.doc.label + " expired")
+    .concat(comp.missing.map(d => d.label + " missing")).join(", ");
+
+/* Off-road (maintenance) window on a synced vehicle record. Either bound
+   may be open: no `until` means still in the workshop. */
+const offRoadWindow = (v) => {
+  if (!v || (!v.offRoadFrom && !v.offRoadUntil)) return null;
+  return { from: v.offRoadFrom || null, until: v.offRoadUntil || null };
+};
+const isOffRoadOn = (v, dayIso) => {
+  const w = offRoadWindow(v); if (!w) return false;
+  const d = String(dayIso).slice(0, 10);
+  if (w.from && d < String(w.from).slice(0, 10)) return false;
+  if (w.until && d > String(w.until).slice(0, 10)) return false;
+  return true;
+};
+
+/* Two inclusive [start,end] day windows overlap? */
+const windowsOverlap = (aStart, aEnd, bStart, bEnd) => {
+  const as = String(aStart).slice(0, 10), ae = String(aEnd).slice(0, 10);
+  const bs = String(bStart).slice(0, 10), be = String(bEnd).slice(0, 10);
+  return as <= be && bs <= ae;
+};
+const offRoadOverlaps = (v, start, end) => {
+  const w = offRoadWindow(v); if (!w) return false;
+  return windowsOverlap(w.from || "0000-01-01", w.until || "9999-12-31", start, end);
+};
+
+/* A vehicle is only truly "held" by a campaign that is confirmed and not
+   yet finished — a proforma does not reserve, a completed job releases. */
+const BOOKED_STAGES = ["Confirmed", "Advance paid", "Running"];
+
+/* Confirmed campaigns (other than the one being edited) that already hold
+   this vehicle on dates overlapping [start,end]. */
+const vehicleConflicts = (orders, vehicleId, start, end, excludeOrderId) =>
+  (orders || []).filter(o => {
+    if (o.id === excludeOrderId) return false;
+    if (!BOOKED_STAGES.includes(o.stage)) return false;
+    if (!(o.vehicleIds || []).includes(vehicleId)) return false;
+    const w = effectiveWindow(o);
+    return windowsOverlap(w.start, w.end, start, end);
+  });
+
+/* The headline check: can this vehicle go on a campaign running
+   [start,end]? Compliance first (hard, date-independent), then workshop
+   downtime, then double-booking.
+   Returns { free, reason:"compliance"|"offroad"|"booked"|null, detail, comp, conflict }. */
+const vehicleAvailability = (v, orders, start, end, settings, excludeOrderId) => {
+  const comp = complianceState(v, settings);
+  if (!comp.ok)
+    return { free: false, reason: "compliance", detail: complianceText(comp), comp };
+  if (offRoadOverlaps(v, start, end))
+    return { free: false, reason: "offroad", detail: "In the workshop for these dates", comp };
+  const conflict = vehicleConflicts(orders, v.id, start, end, excludeOrderId);
+  if (conflict.length)
+    return { free: false, reason: "booked", detail: "On " + conflict.map(c => c.no).join(", "), conflict, comp };
+  return { free: true, reason: null, comp };
+};
+
+/* Lifetime + this-month maintenance spend for one vehicle, from the
+   device-local jobs list. Display only. */
+const maintCost = (jobs, vehicleId) => {
+  const mine = (jobs || []).filter(j => j.vehicleId === vehicleId);
+  const mth = today().slice(0, 7);
+  return {
+    count: mine.length,
+    lifetime: mine.reduce((s, j) => s + (+j.cost || 0), 0),
+    month: mine.filter(j => String(j.date || "").slice(0, 7) === mth).reduce((s, j) => s + (+j.cost || 0), 0),
+    last: mine.map(j => j.date).filter(Boolean).sort().slice(-1)[0] || null,
+  };
+};
+
+/* Next service due for a vehicle: the latest job that recorded a
+   nextServiceDate, if any. Returns { date, days } or null. */
+const nextService = (jobs, vehicleId) => {
+  const dated = (jobs || []).filter(j => j.vehicleId === vehicleId && j.nextServiceDate);
+  if (!dated.length) return null;
+  const date = dated.map(j => j.nextServiceDate).sort().slice(-1)[0];
+  return { date, days: daysTo(date) };
+};
+
+/* =====================================================================
+   ERP 2.0 Phase 6 — Operations: fabrication, inventory & campaign evidence
+   ---------------------------------------------------------------------
+   Three new synced records (server rules mirror these in api/sync.php and
+   the dev server):
+
+   stockItems  — consumable materials (flex, vinyl, ink, lamination…).
+   stockMoves  — an append-only ledger of every purchase / issue / return /
+                 wastage / adjustment. Current stock is the signed sum, so
+                 nothing is "overwritten" and the trail is auditable.
+   fabJobs     — one fabrication job per campaign (and vehicle), carrying
+                 the spec, the material drawn, labour and vendor charges.
+                 The ACTUAL fabrication cost lives here, separate from the
+                 fabrication amount CHARGED on the campaign, so margin is
+                 visible.
+
+   Issuing a fab job's material posts Issue (and Wastage) moves that reduce
+   the linked item's stock — "material stock reduced correctly and
+   auditable", which is the phase's acceptance test.
+   ===================================================================== */
+
+/* Admin-configurable lists (settings.stockCategories / stockUnits); these
+   are the fallbacks when the admin has set nothing. */
+const STOCK_CATEGORIES = ["Flex", "Vinyl", "Ink", "Lamination", "Printing", "Fasteners", "Other"];
+const STOCK_UNITS = ["sq ft", "metre", "litre", "piece", "roll", "kg"];
+const stockCatsOf = (settings) =>
+  (settings && Array.isArray(settings.stockCategories) && settings.stockCategories.length) ? settings.stockCategories : STOCK_CATEGORIES;
+const stockUnitsOf = (settings) =>
+  (settings && Array.isArray(settings.stockUnits) && settings.stockUnits.length) ? settings.stockUnits : STOCK_UNITS;
+
+/* A move's effect on stock. Purchase/receipt/return add; issue/wastage take
+   away; an adjustment carries its own sign (the qty may be negative). */
+const MOVE_TYPES = ["Purchase", "Issue", "Return", "Wastage", "Adjustment"];
+const MOVE_SIGN = { Purchase: 1, Return: 1, Adjustment: 1, Issue: -1, Wastage: -1 };
+const moveSigned = (m) => (MOVE_SIGN[m.type] != null ? MOVE_SIGN[m.type] : 1) * (+m.qty || 0);
+
+/* Current stock of one item: the signed sum of its moves. */
+const stockLevel = (moves, itemId) =>
+  (moves || []).filter(m => m.itemId === itemId).reduce((s, m) => s + moveSigned(m), 0);
+
+/* Stock valuation for one item at its recorded unit cost. */
+const stockValue = (moves, item) => stockLevel(moves, item.id) * (+item.unitCost || 0);
+
+/* Below (or at) the reorder level — time to buy more. A zero/blank reorder
+   level never alerts. */
+const isLowStock = (moves, item) => {
+  const lvl = stockLevel(moves, item.id);
+  const re = +item.reorderLevel || 0;
+  return re > 0 && lvl <= re;
+};
+
+/* Items under their reorder level, for the purchasing alert. */
+const lowStockItems = (db) =>
+  (db.stockItems || []).filter(it => isLowStock(db.stockMoves, it));
+
+/* Fabrication jobs of a campaign, and their rolled-up actual cost. */
+const fabJobsOf = (db, orderId) => (db.fabJobs || []).filter(j => j.orderId === orderId);
+const fabActual = (j) => (+j.matCost || 0) + (+j.labour || 0) + (+j.vendorCharge || 0);
+const fabActualTotal = (jobs) => (jobs || []).reduce((s, j) => s + fabActual(j), 0);
+
+/* Charged (on the campaign) vs actual (sum of fab jobs) and the margin. */
+const fabSummary = (db, order) => {
+  const jobs = fabJobsOf(db, order.id);
+  const charged = +order.fabrication || 0;
+  const actual = fabActualTotal(jobs);
+  return { jobs, charged, actual, margin: charged - actual };
+};
+
+const FAB_STAGES = ["Pending", "Design approved", "In progress", "Completed"];
+const FAB_STAGE_CHIP = { Pending: "c-grey", "Design approved": "c-blue", "In progress": "c-yellow", Completed: "c-green" };
+
+/* A fab job needs approval before its material is issued when its actual
+   cost is at/above the admin threshold (settings.fabApproveAbove, 0 = off). */
+const fabNeedsApproval = (settings, job) => {
+  const lim = +(settings && settings.fabApproveAbove) || 0;
+  return lim > 0 && fabActual(job) >= lim;
+};
+
+/* Default campaign checklists (admin-editable via settings). */
+const DEPLOY_CHECK = ["Vehicles fabricated & QC passed", "Board/flex fitted", "Driver briefed & route shared", "Start photos captured", "Customer informed of go-live"];
+const RETURN_CHECK = ["Vehicles returned", "Board/flex removed or retained per contract", "Vehicle condition checked", "Completion photos captured", "Customer sign-off obtained"];
+const deployCheckOf = (settings) =>
+  (settings && Array.isArray(settings.deployCheck) && settings.deployCheck.length) ? settings.deployCheck : DEPLOY_CHECK;
+const returnCheckOf = (settings) =>
+  (settings && Array.isArray(settings.returnCheck) && settings.returnCheck.length) ? settings.returnCheck : RETURN_CHECK;
+/* Checklist state lives on the order: order.deployDone / order.returnDone are
+   arrays of the ticked labels. */
+const checkDone = (order, field, label) => (order[field] || []).includes(label);
+const toggleCheck = (order, field, label) => {
+  const cur = order[field] || [];
+  return { ...order, [field]: cur.includes(label) ? cur.filter(x => x !== label) : [...cur, label] };
+};
+
+/* ---------- presentational forms (props-driven, wired in App) ---------- */
+
+function StockItemForm({ init, settings, onSave, onDelete, onClose }) {
+  const [f, set] = useState(init || { name: "", category: stockCatsOf(settings)[0], unit: stockUnitsOf(settings)[0], reorderLevel: "", unitCost: "", supplier: "", note: "" });
+  const u = (k) => (e) => set({ ...f, [k]: e.target.value });
+  return (
+    <Sheet title={init ? "Edit material" : "Add material"} onClose={onClose}>
+      <F label="Material name"><input value={f.name} onChange={u("name")} placeholder="Star flex 440 gsm" /></F>
+      <div className="vz-2">
+        <F label="Category"><select value={f.category} onChange={u("category")}>{stockCatsOf(settings).map(c => <option key={c}>{c}</option>)}</select></F>
+        <F label="Unit"><select value={f.unit} onChange={u("unit")}>{stockUnitsOf(settings).map(c => <option key={c}>{c}</option>)}</select></F>
+      </div>
+      <div className="vz-2">
+        <F label="Reorder level"><input type="number" value={f.reorderLevel} onChange={u("reorderLevel")} inputMode="numeric" placeholder="alert at/below" /></F>
+        <F label="Unit cost ₹"><input type="number" value={f.unitCost} onChange={u("unitCost")} inputMode="numeric" placeholder="for valuation" /></F>
+      </div>
+      <F label="Supplier"><input value={f.supplier} onChange={u("supplier")} placeholder="optional" /></F>
+      <button className="vz-btn" disabled={!f.name.trim()}
+        onClick={() => onSave({ ...f, id: f.id || uid(), name: f.name.trim(), reorderLevel: +f.reorderLevel || 0, unitCost: +f.unitCost || 0 })}>Save material</button>
+      {init && onDelete && <button className="vz-btn warn" onClick={() => onDelete(init.id)}>Delete material</button>}
+    </Sheet>
+  );
+}
+
+function StockMoveForm({ items, initItemId, onSave, onClose }) {
+  const [f, set] = useState({ itemId: initItemId || items[0]?.id || "", type: "Purchase", qty: "", date: today(), ref: "", note: "" });
+  const u = (k) => (e) => set({ ...f, [k]: e.target.value });
+  const item = items.find(x => x.id === f.itemId);
+  const adj = f.type === "Adjustment";
+  return (
+    <Sheet title="Stock movement" onClose={onClose}>
+      <F label="Material"><select value={f.itemId} onChange={u("itemId")}>{items.map(x => <option key={x.id} value={x.id}>{x.name}</option>)}</select></F>
+      <div className="vz-2">
+        <F label="Type"><select value={f.type} onChange={u("type")}>{MOVE_TYPES.map(k => <option key={k}>{k}</option>)}</select></F>
+        <F label={"Quantity" + (item ? " (" + item.unit + ")" : "")}><input type="number" value={f.qty} onChange={u("qty")} inputMode="numeric" placeholder={adj ? "+ in / - out" : ""} /></F>
+      </div>
+      <div className="vz-2">
+        <F label="Date"><input type="date" value={f.date} onChange={u("date")} /></F>
+        <F label="Reference"><input value={f.ref} onChange={u("ref")} placeholder="bill / campaign" /></F>
+      </div>
+      <F label="Note"><input value={f.note} onChange={u("note")} /></F>
+      {adj && <div className="vz-meta" style={{ marginTop:-4, marginBottom:6 }}>Adjustment: enter a negative quantity to write stock down, positive to write it up.</div>}
+      <button className="vz-btn" disabled={!f.itemId || !(+f.qty)}
+        onClick={() => onSave({ ...f, id: uid(), qty: +f.qty || 0 })}>Record movement</button>
+    </Sheet>
+  );
+}
+
+function FabJobForm({ init, order, vehicles, items, settings, onSave, onDelete, onClose }) {
+  const [f, set] = useState(init || {
+    orderId: order.id, vehicleId: (order.vehicleIds || [])[0] || "", spec: "", dimensions: order.boardSize || "",
+    itemId: items[0]?.id || "", matQty: "", wastageQty: "", matCost: "", labour: "", vendorCharge: "", vendor: "",
+    stage: "Pending", customerApproved: false, qcPassed: false, startDate: "", dueDate: "", doneDate: "", note: "", materialIssued: false,
+  });
+  const u = (k) => (e) => set({ ...f, [k]: e.target.value });
+  const item = items.find(x => x.id === f.itemId);
+  const actual = fabActual(f);
+  return (
+    <Sheet title={init ? "Fabrication job" : "New fabrication job"} onClose={onClose}>
+      <div className="vz-2">
+        <F label="Vehicle"><select value={f.vehicleId} onChange={u("vehicleId")}>
+          <option value="">— unassigned —</option>
+          {(order.vehicleIds || []).map(id => { const v = vehicles.find(x => x.id === id); return <option key={id} value={id}>{v ? v.plate : id}</option>; })}
+        </select></F>
+        <F label="Stage"><select value={f.stage} onChange={u("stage")}>{FAB_STAGES.map(s => <option key={s}>{s}</option>)}</select></F>
+      </div>
+      <F label="Design / specification"><textarea rows={2} value={f.spec} onChange={u("spec")} placeholder="Artwork, colours, finish…" /></F>
+      <F label="Dimensions"><input value={f.dimensions} onChange={u("dimensions")} /></F>
+      <label className="vz-check" style={{ marginBottom:6 }}><input type="checkbox" checked={!!f.customerApproved} onChange={e => set({ ...f, customerApproved: e.target.checked })} />Customer approved the design</label>
+      <div className="vz-eyebrow" style={{ marginTop:4 }}>Material & cost</div>
+      <div className="vz-2">
+        <F label="Material"><select value={f.itemId} onChange={u("itemId")}>
+          <option value="">— none —</option>
+          {items.map(x => <option key={x.id} value={x.id}>{x.name}</option>)}
+        </select></F>
+        <F label={"Qty used" + (item ? " (" + item.unit + ")" : "")}><input type="number" value={f.matQty} onChange={u("matQty")} inputMode="numeric" /></F>
+      </div>
+      <div className="vz-2">
+        <F label={"Wastage" + (item ? " (" + item.unit + ")" : "")}><input type="number" value={f.wastageQty} onChange={u("wastageQty")} inputMode="numeric" placeholder="optional" /></F>
+        <F label="Material cost ₹"><input type="number" value={f.matCost} onChange={u("matCost")} inputMode="numeric" /></F>
+      </div>
+      {item && (+f.matQty || +f.wastageQty) ? (
+        <div className="vz-meta" style={{ marginTop:-4, marginBottom:6 }}>Suggested cost {inr(Math.round(((+f.matQty || 0) + (+f.wastageQty || 0)) * (+item.unitCost || 0)))} at {inr(+item.unitCost || 0)}/{item.unit}.</div>
+      ) : null}
+      <div className="vz-2">
+        <F label="Labour ₹"><input type="number" value={f.labour} onChange={u("labour")} inputMode="numeric" /></F>
+        <F label="Vendor charge ₹"><input type="number" value={f.vendorCharge} onChange={u("vendorCharge")} inputMode="numeric" /></F>
+      </div>
+      <F label="Vendor / workshop"><input value={f.vendor} onChange={u("vendor")} placeholder="optional" /></F>
+      <div className="vz-2">
+        <F label="Start date"><input type="date" value={f.startDate} onChange={u("startDate")} /></F>
+        <F label="Due date"><input type="date" value={f.dueDate} onChange={u("dueDate")} /></F>
+      </div>
+      <label className="vz-check" style={{ marginBottom:6 }}><input type="checkbox" checked={!!f.qcPassed} onChange={e => set({ ...f, qcPassed: e.target.checked })} />Quality check passed</label>
+      <F label="Note"><input value={f.note} onChange={u("note")} /></F>
+      <div className="vz-kv" style={{ borderBottom:"none" }}><span>Actual cost (material + labour + vendor)</span><b className="vz-money">{inr(actual)}</b></div>
+      {fabNeedsApproval(settings, f) && !f.approvedBy && <div className="vz-meta" style={{ color:"#8A6100", marginBottom:4 }}>At/above ₹{(+settings.fabApproveAbove).toLocaleString("en-IN")} — needs a manager/admin to issue material.</div>}
+      <button className="vz-btn"
+        onClick={() => onSave({ ...f, id: f.id || uid(), matQty: +f.matQty || 0, wastageQty: +f.wastageQty || 0, matCost: +f.matCost || 0, labour: +f.labour || 0, vendorCharge: +f.vendorCharge || 0 })}>Save fabrication job</button>
+      {init && onDelete && <button className="vz-btn warn" onClick={() => onDelete(init.id)}>Delete job</button>}
+    </Sheet>
+  );
+}
 
 /* photo capture: shrink + burn a GPS/time stamp into the image */
 const processShot = (file, lines) =>
@@ -2113,8 +2441,9 @@ const blankData = () => ({
   users: [], vendors: [], suppliers: [], vehicles: [], drivers: [], managers: [], staff: [], orders: [], payments: [], jobs: [],
   advances: [], creditNotes: [], expenses: [], payruns: [], pettyTopups: [], bankClears: [], kmLogs: [], staffOuts: [], wageRates: [], weekNotes: [], dutyAdj: [],
   fuelCards: [], fuelTxns: [], followups: [], tallyMarks: [], vouchers: [], filings: [],
+  leads: [], leadActs: [], crmCfg: [], audit: [], approvals: [], stockItems: [], stockMoves: [], fabJobs: [],
   proofs: [], renewals: [], attendance: [], occasions: [], reminderLog: {}, snoozes: {}, session: "", role: "", userId: "", mgr: null,
-  adminToken: "", adminName: "", adminRole: "", payLinks: [],
+  adminToken: "", adminName: "", adminRole: "", adminEmail: "", payLinks: [],
   tombstones: [], lastSync: "", lastPush: "",
 });
 
@@ -2124,11 +2453,15 @@ const blankData = () => ({
 const SYNC_KEYS = { vendors:"vendor", suppliers:"supplier", orders:"order", payments:"payment", vehicles:"vehicle", staff:"staff",
                     advances:"advance", creditNotes:"creditnote", expenses:"expense", payruns:"payrun", pettyTopups:"pettytopup",
                     fuelCards:"fuelcard", fuelTxns:"fueltxn", followups:"followup", tallyMarks:"tallymark", vouchers:"voucher", filings:"filing",
-                    bankClears:"bankclear", kmLogs:"kmlog", staffOuts:"staffout", wageRates:"wagerate", weekNotes:"weeknote", dutyAdj:"dutyadj" };
+                    bankClears:"bankclear", kmLogs:"kmlog", staffOuts:"staffout", wageRates:"wagerate", weekNotes:"weeknote", dutyAdj:"dutyadj",
+                    leads:"lead", leadActs:"leadact", crmCfg:"crmcfg", audit:"audit", approvals:"approval",
+                    stockItems:"stockitem", stockMoves:"stockmove", fabJobs:"fabjob" };
 const SYNC_KEY_OF = { vendor:"vendors", supplier:"suppliers", order:"orders", payment:"payments", vehicle:"vehicles", staff:"staff",
                       advance:"advances", creditnote:"creditNotes", expense:"expenses", payrun:"payruns", pettytopup:"pettyTopups",
                       fuelcard:"fuelCards", fueltxn:"fuelTxns", followup:"followups", tallymark:"tallyMarks", voucher:"vouchers", filing:"filings",
-                      bankclear:"bankClears", kmlog:"kmLogs", staffout:"staffOuts", wagerate:"wageRates", weeknote:"weekNotes", dutyadj:"dutyAdj" };
+                      bankclear:"bankClears", kmlog:"kmLogs", staffout:"staffOuts", wagerate:"wageRates", weeknote:"weekNotes", dutyadj:"dutyAdj",
+                      lead:"leads", leadact:"leadActs", crmcfg:"crmCfg", audit:"audit", approval:"approvals",
+                      stockitem:"stockItems", stockmove:"stockMoves", fabjob:"fabJobs" };
 
 /* Festival / occasion campaigns to remind customers about ahead of time.
    Dates are approximate — the admin can edit or add more. Reminders fire at each offset. */
@@ -2376,6 +2709,345 @@ const PlatePicker = ({ value, vehicles, placeholder, title, onChange }) => {
   );
 };
 const Chip = ({ c, children }) => <span className={"vz-chip " + c}>{children}</span>;
+/* =====================================================================
+   SALES — rate cards, minimum rental, discount approval, quotation
+   versioning (ERP 2.0 phase 3). Built on top of the existing campaign
+   (order) and document system; nothing in the invoice engine changes
+   except that an itemised, approved discount is now subtracted from the
+   taxable subtotal (orderMath), exactly as the blueprint defines it.
+
+   Approvals are a synced record of their own ("approval"): a salesperson
+   may raise a pending request but never decide it; a manager decides
+   within their configured limit, an admin beyond it (enforced in
+   api/sync.php, not only here).
+   ===================================================================== */
+/* =====================================================================
+   PAYMENTS — explicit payment schedules & milestones, per-milestone
+   collection tracking, and a reconciliation view (ERP 2.0 phase 4).
+
+   Built on the existing payment/Razorpay plumbing (db.payments,
+   razorpay_link.php / razorpay_webhook.php, which already verify the
+   webhook signature and are idempotent). This adds the blueprint's
+   payment schedule: 100% advance, 50/50, or custom milestones (e.g.
+   30/40/30), each with its own due date and paid/pending state. A
+   campaign with no schedule of its own falls back to its advance % — so
+   every existing campaign keeps behaving exactly as before.
+   ===================================================================== */
+const PAY_PLANS = {
+  full:   { label: "100% advance", make: () => [ { id: "m_adv", label: "Full payment before start", pct: 100, dueDays: 0 } ] },
+  split:  { label: "50% advance, 50% balance", make: () => [
+    { id: "m_adv", label: "Advance at confirmation", pct: 50, dueDays: 0 },
+    { id: "m_bal", label: "Balance by the midpoint", pct: 50, dueDays: null } ] },  // null → midpoint
+  custom: { label: "Custom milestones", make: (o) => defaultCustom(o) },
+};
+function defaultCustom(o) {
+  return [
+    { id: "m1", label: "Advance", pct: 30, dueDays: 0 },
+    { id: "m2", label: "Before deployment", pct: 40, dueDays: null },
+    { id: "m3", label: "On completion", pct: 30, dueDays: -1 },  // -1 → campaign end
+  ];
+}
+/* The schedule a campaign has, or the one its advance % implies. */
+function rawSchedule(o) {
+  if (Array.isArray(o.milestones) && o.milestones.length) return o.milestones;
+  const pct = advanceRate(o);
+  if (pct >= 100) return [ { id: "m_adv", label: "Full payment before start", pct: 100, dueDays: 0 } ];
+  if (pct <= 0)   return [ { id: "m_end", label: "Payment on completion", pct: 100, dueDays: -1 } ];
+  return [
+    { id: "m_adv", label: "Advance before the vans go out", pct, dueDays: 0 },
+    { id: "m_bal", label: "Balance by the campaign's midpoint", pct: 100 - pct, dueDays: null },
+  ];
+}
+/* Resolve a schedule against the campaign total and dates: real rupee
+   amounts (the last milestone absorbs any rounding so the parts sum to
+   the grand total exactly) and a concrete due date for each. */
+function scheduleOf(o) {
+  if (!o) return [];
+  const total = orderMath(o).total;
+  const { start, end } = effectiveWindow(o);
+  const days = orderMath(o).days || spanDays(start, end) || 0;
+  const mid = addDays(start, Math.floor(days / 2));
+  const ms = rawSchedule(o);
+  let cum = 0;
+  return ms.map((x, i) => {
+    let amt = x.amount != null ? Math.round(+x.amount) : Math.round(total * (+x.pct || 0) / 100);
+    if (i === ms.length - 1) amt = total - cum;              // last absorbs rounding
+    cum += amt;
+    const dueOn = x.dueDate ? x.dueDate
+      : x.dueDays === null ? mid
+      : x.dueDays < 0 ? end
+      : addDays(start, +x.dueDays || 0);
+    return { id: x.id || ("m" + i), label: x.label || ("Instalment " + (i + 1)),
+      pct: +x.pct || 0, amount: amt, cum, dueOn };
+  });
+}
+/* Spread what has been collected across the milestones, earliest first,
+   so each one shows paid / still-due and the campaign shows the next
+   instalment owed. `paid` is the total received on the campaign. */
+function milestoneState(o, paid) {
+  const sch = scheduleOf(o);
+  let left = Math.max(0, +paid || 0);
+  const rows = sch.map(m => {
+    const applied = Math.min(left, m.amount);
+    left -= applied;
+    return { ...m, paid: applied, due: Math.max(0, m.amount - applied), met: applied >= m.amount - 0.5 };
+  });
+  const next = rows.find(r => !r.met) || null;
+  return { rows, next, overpaid: left };
+}
+const sumPct = (ms) => ms.reduce((s, m) => s + (+m.pct || 0), 0);
+
+/* Editor: pick a plan, or build custom milestones. Percentages must add
+   up to 100 before it can be saved. */
+function PaymentScheduleSheet({ order, onSave, onClose }) {
+  const total = orderMath(order).total;
+  const startPlan = Array.isArray(order.milestones) && order.milestones.length ? "custom"
+    : advanceRate(order) >= 100 ? "full" : advanceRate(order) <= 0 ? "custom" : "split";
+  const [plan, setPlan] = useState(startPlan);
+  const [ms, setMs] = useState(() => (Array.isArray(order.milestones) && order.milestones.length
+    ? order.milestones.map((m, i) => ({ ...m, id: m.id || "m" + i }))
+    : rawSchedule(order)));
+  const applyPlan = (p) => { setPlan(p); if (p !== "custom") setMs(PAY_PLANS[p].make(order)); else if (sumPct(ms) !== 100) setMs(defaultCustom(order)); };
+  const setRow = (id, patch) => setMs(ms.map(m => m.id === id ? { ...m, ...patch } : m));
+  const addRow = () => setMs([...ms, { id: "m" + Date.now().toString(36), label: "Instalment", pct: 0, dueDays: 0 }]);
+  const delRow = (id) => setMs(ms.filter(m => m.id !== id));
+  const total100 = Math.abs(sumPct(ms) - 100) < 0.01;
+  const dueWord = (m) => m.dueDays === null ? "midpoint" : (+m.dueDays < 0 ? "end" : (+m.dueDays === 0 ? "start" : "day " + m.dueDays));
+  return (
+    <Sheet title="Payment schedule" onClose={onClose}>
+      <div className="vz-meta" style={{ marginTop:0 }}>How the {inr(total)} is collected. The customer can be sent a payment link for any instalment, and each one tracks its own due date and what has come in.</div>
+      <div className="vz-inline" style={{ flexWrap:"wrap", gap:6, marginBottom:10 }}>
+        {Object.entries(PAY_PLANS).map(([k, p]) => (
+          <button key={k} type="button" className={"vz-chip " + (plan === k ? "c-blue" : "")} onClick={() => applyPlan(k)}>{p.label}</button>
+        ))}
+      </div>
+      {ms.map((m, i) => (
+        <div className="vz-card" key={m.id} style={{ background:"#FAFBFC" }}>
+          <div className="vz-2">
+            <F label="Instalment"><input value={m.label} onChange={e => setRow(m.id, { label: e.target.value })} disabled={plan !== "custom"} /></F>
+            <F label="% of total"><input type="number" inputMode="numeric" value={m.pct} onChange={e => setRow(m.id, { pct: +e.target.value || 0 })} disabled={plan !== "custom"} /></F>
+          </div>
+          <div className="vz-kv"><span>Due at the campaign's <b>{dueWord(m)}</b></span><b className="vz-money">{inr(Math.round(total * (+m.pct || 0) / 100))}</b></div>
+          {plan === "custom" && (
+            <div className="vz-inline" style={{ gap:6, flexWrap:"wrap", marginTop:6 }}>
+              {[["start",0],["midpoint",null],["end",-1]].map(([lbl, v]) => (
+                <button key={lbl} type="button" className={"vz-chip " + ((m.dueDays === v) ? "c-blue" : "")} onClick={() => setRow(m.id, { dueDays: v })}>{lbl}</button>
+              ))}
+              {ms.length > 1 && <button type="button" className="vz-chip c-red" onClick={() => delRow(m.id)}>Remove</button>}
+            </div>
+          )}
+        </div>
+      ))}
+      {plan === "custom" && <button type="button" className="vz-btn alt" onClick={addRow}>+ Add an instalment</button>}
+      <div className="vz-kv" style={{ borderBottom:"none" }}>
+        <span>Total</span><b className="vz-money" style={{ color: total100 ? "#128A4B" : "#B4262A" }}>{sumPct(ms)}%</b>
+      </div>
+      {!total100 && <div className="vz-meta" style={{ color:"#B4262A", marginTop:-4 }}>The instalments must add up to 100%.</div>}
+      <button className="vz-btn" disabled={!total100}
+        onClick={() => onSave(plan === "split" || plan === "full" || plan === "custom"
+          ? ms.map(m => ({ id: m.id, label: m.label, pct: +m.pct || 0, dueDays: m.dueDays === undefined ? 0 : m.dueDays }))
+          : null)}>Save schedule</button>
+    </Sheet>
+  );
+}
+
+/* Finance reconciliation: gateway vs manual receipts, fees, and the
+   capture-vs-settlement gap the blueprint insists on. Reads the existing
+   db.payments (online entries carry mode "Razorpay · <method>"). */
+function ReconciliationSheet({ orders, vendors, payments, onClose }) {
+  const vById = Object.fromEntries((vendors || []).map(v => [v.id, v]));
+  const oById = Object.fromEntries((orders || []).map(o => [o.id, o]));
+  const rows = (payments || []).slice().sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
+  const gateway = rows.filter(p => /razorpay/i.test(p.mode || ""));
+  const manual = rows.filter(p => !/razorpay/i.test(p.mode || ""));
+  const sum = (list) => list.reduce((s, p) => s + (+p.amount || 0), 0);
+  const fees = gateway.reduce((s, p) => s + (+p.gatewayFee || 0) + (+p.feeGst || 0), 0);
+  const unmatched = rows.filter(p => !oById[p.orderId]);
+  const line = (p) => { const o = oById[p.orderId], v = o && vById[o.vendorId];
+    return (
+      <div className="vz-card" key={p.id} style={{ background:"#FAFBFC" }}>
+        <div className="vz-row"><div><div className="vz-title" style={{ fontSize:13 }}>{inr(p.amount)} · {p.kind || "Payment"}</div>
+          <div className="vz-meta" style={{ marginTop:0 }}>{dmy(p.date)} · {p.mode || "—"}{p.ref ? " · " + p.ref : ""}</div></div>
+          <Chip c={p.status === "refunded" ? "c-red" : /razorpay/i.test(p.mode || "") ? "c-green" : "c-grey"}>{p.status || (/razorpay/i.test(p.mode || "") ? "captured" : "manual")}</Chip></div>
+        <div className="vz-meta" style={{ marginTop:4 }}>{o ? (o.no + " · " + (v ? v.name : "—")) : <span style={{ color:"#B4262A" }}>⚠ not matched to any campaign</span>}
+          {(+p.gatewayFee || 0) > 0 && <> · fee {inr(p.gatewayFee)}{(+p.feeGst || 0) > 0 ? " + GST " + inr(p.feeGst) : ""}</>}
+          {p.settlementId ? " · settled " + p.settlementId : (/razorpay/i.test(p.mode || "") ? " · awaiting settlement" : "")}</div>
+      </div>
+    ); };
+  return (
+    <Sheet title="Payment reconciliation" onClose={onClose}>
+      <div className="vz-card">
+        <div className="vz-kv"><span>Gateway (Razorpay) receipts</span><b className="vz-money">{inr(sum(gateway))}</b></div>
+        <div className="vz-kv"><span>Manual receipts (cash / bank / UPI)</span><b className="vz-money">{inr(sum(manual))}</b></div>
+        <div className="vz-kv"><span>Gateway fees + GST on fees</span><b className="vz-money">{inr(fees)}</b></div>
+        <div className="vz-kv" style={{ borderBottom:"none" }}><span style={{ fontWeight:700 }}>Total collected</span><b className="vz-money" style={{ fontSize:16 }}>{inr(sum(rows))}</b></div>
+      </div>
+      <div className="vz-meta" style={{ marginTop:-2 }}>A gateway capture is not the same event as the bank settlement — a captured payment shows here before the money, net of fees, reaches the bank.</div>
+      {unmatched.length > 0 && <div className="vz-meta" style={{ color:"#B4262A" }}>⚠ {unmatched.length} receipt(s) are not matched to a campaign — reconcile these first.</div>}
+      <div className="vz-eyebrow">Gateway · {gateway.length}</div>
+      {gateway.length === 0 && <div className="vz-meta">No online payments yet.</div>}
+      {gateway.map(line)}
+      <div className="vz-eyebrow">Manual · {manual.length}</div>
+      {manual.length === 0 && <div className="vz-meta">No manual receipts yet.</div>}
+      {manual.map(line)}
+    </Sheet>
+  );
+}
+
+const PRICING_DEFAULTS = {
+  minRental: 2000,                 // ₹ per vehicle per day; below this needs an approved exception
+  rateLocal: 2000,                 // standing daily rate, local campaigns
+  rateOutstation: 2000,            // standing daily rate, outstation campaigns
+  fabOptions: "2000, 2200, 2300, 2400",   // fabrication-per-vehicle quick picks (blueprint rate card)
+  discountLimitMgr: 10,            // a Manager may grant/approve a discount up to this % of the pre-tax subtotal
+};
+const pricingCfg = (settings) => {
+  const s = settings || {};
+  const n = (k) => (s[k] === undefined || s[k] === "" || s[k] === null ? PRICING_DEFAULTS[k] : +s[k] || 0);
+  return { minRental: n("minRental"), rateLocal: n("rateLocal"), rateOutstation: n("rateOutstation"),
+    discountLimitMgr: n("discountLimitMgr"),
+    fabOptions: String(s.fabOptions ?? PRICING_DEFAULTS.fabOptions).split(/[,\s]+/).map(x => +x).filter(x => x > 0) };
+};
+/* The pre-tax subtotal a discount is measured against (rental + fabrication +
+   flex + outstation, before the discount itself). Mirrors orderMath. */
+const preDiscountSub = (o) => { const m = orderMath({ ...o, discount: 0 }); return m.base + m.extras + m.outstation; };
+const discountPct = (o) => { const s = preDiscountSub(o); return s > 0 ? ((+o.discount || 0) / s) * 100 : 0; };
+
+/* What, if anything, about a campaign's pricing needs sign-off:
+   - belowmin: any vehicle-day rate under the configured minimum
+   - discount: a discount over the Manager's percentage limit
+   Returns the list of exceptions with the reason captured on the campaign. */
+const pricingExceptions = (o, cfg) => {
+  const out = [];
+  if ((+o.rate || 0) > 0 && (+o.rate || 0) < cfg.minRental)
+    out.push({ type: "belowmin", detail: inr(+o.rate) + "/van/day — under the " + inr(cfg.minRental) + " minimum", reason: o.belowMinReason || "" });
+  const dp = discountPct(o);
+  if ((+o.discount || 0) > 0 && dp > cfg.discountLimitMgr + 0.001)
+    out.push({ type: "discount", detail: inr(+o.discount) + " (" + dp.toFixed(1) + "% — over the " + cfg.discountLimitMgr + "% manager limit)", reason: o.discountReason || "" });
+  return out;
+};
+/* The role that must sign a given exception off. A discount within the manager
+   limit, or a below-minimum price, is a manager call; a discount beyond the
+   manager limit must go to an admin. */
+const approverNeeded = (ex, cfg, o) => (ex.type === "discount" && discountPct(o) > cfg.discountLimitMgr ? "admin" : "manager");
+
+const APPR_STATUS_CHIP = { pending: "c-yellow", approved: "c-green", rejected: "c-red" };
+/* The current decision on a campaign's pricing, from the approval records.
+   Pending until someone decides; a later edit that changes the figures makes
+   the old decision stale (its snapshot no longer matches), so it is re-checked. */
+const pricingState = (o, approvals, cfg) => {
+  const ex = pricingExceptions(o, cfg);
+  if (!ex.length) return { needed: false, status: "ok", ex };
+  const sig = ex.map(e => e.type + ":" + (e.type === "discount" ? (+o.discount || 0) : (+o.rate || 0))).join("|");
+  const mine = (approvals || []).filter(a => a.orderId === o.id && a.sig === sig).sort((a, b) => String(b.decidedAt || b.requestedAt).localeCompare(String(a.decidedAt || a.requestedAt)));
+  const decided = mine.find(a => a.status === "approved" || a.status === "rejected");
+  if (decided) return { needed: true, status: decided.status, ex, by: decided.decidedBy, at: decided.decidedAt, note: decided.decisionNote, sig };
+  if (mine.some(a => a.status === "pending")) return { needed: true, status: "pending", ex, sig };
+  return { needed: true, status: "unrequested", ex, sig };
+};
+
+function RateCardSheet({ settings, onSet, onClose }) {
+  const c = pricingCfg(settings);
+  const [f, setF] = useState({
+    minRental: c.minRental, rateLocal: c.rateLocal, rateOutstation: c.rateOutstation,
+    outRateDefault: settings.outRateDefault ?? 15, discountLimitMgr: c.discountLimitMgr,
+    fabOptions: settings.fabOptions ?? PRICING_DEFAULTS.fabOptions,
+  });
+  const u = (k) => (e) => setF({ ...f, [k]: e.target.value });
+  return (
+    <Sheet title="Pricing & rate cards" onClose={onClose}>
+      <div className="vz-meta" style={{ marginTop:0 }}>These set the standing rates a new campaign starts from and the limits that decide when a price needs sign-off. They never change a campaign already saved.</div>
+      <div className="vz-eyebrow">Daily rental rate — ₹ per vehicle per day</div>
+      <div className="vz-2">
+        <F label="Local campaigns"><input type="number" inputMode="numeric" value={f.rateLocal} onChange={u("rateLocal")} /></F>
+        <F label="Outstation campaigns"><input type="number" inputMode="numeric" value={f.rateOutstation} onChange={u("rateOutstation")} /></F>
+      </div>
+      <F label="Minimum rate without approval — ₹ / van / day"><input type="number" inputMode="numeric" value={f.minRental} onChange={u("minRental")} /></F>
+      <div className="vz-meta" style={{ marginTop:-6 }}>A campaign priced below this can still be created, but it waits for a manager's approval, with a reason, before it is treated as agreed.</div>
+
+      <div className="vz-eyebrow">Outstation running</div>
+      <F label="Extra-kilometre charge — ₹ per km"><input type="number" inputMode="numeric" value={f.outRateDefault} onChange={u("outRateDefault")} /></F>
+
+      <div className="vz-eyebrow">Fabrication — per-vehicle rate card</div>
+      <F label="Quick-pick amounts (₹), comma separated"><input value={f.fabOptions} onChange={u("fabOptions")} placeholder="2000, 2200, 2300, 2400" /></F>
+      <div className="vz-meta" style={{ marginTop:-6 }}>Offered as one-tap buttons when pricing fabrication. Each vehicle can still be given its own amount.</div>
+
+      <div className="vz-eyebrow">Discount approval</div>
+      <F label="A manager may grant a discount up to (% of the pre-tax amount)"><input type="number" inputMode="numeric" value={f.discountLimitMgr} onChange={u("discountLimitMgr")} /></F>
+      <div className="vz-meta" style={{ marginTop:-6 }}>Up to this share, a manager can approve. Beyond it, only an admin can.</div>
+
+      <button className="vz-btn" onClick={() => {
+        onSet({ minRental: +f.minRental || 0, rateLocal: +f.rateLocal || 0, rateOutstation: +f.rateOutstation || 0,
+          outRateDefault: +f.outRateDefault || 0, discountLimitMgr: +f.discountLimitMgr || 0,
+          fabOptions: String(f.fabOptions).split(/[,\s]+/).map(x => +x).filter(x => x > 0).join(", ") });
+        onClose();
+      }}>Save rate card</button>
+    </Sheet>
+  );
+}
+
+function ApprovalsSheet({ orders, approvals, cfg, vendorOf, myRole, onDecide, onClose }) {
+  const canDecide = (ex, o) => { const need = approverNeeded(ex, cfg, o);
+    return myRole === "Super Admin" || myRole === "Admin" || (myRole === "Manager" && need === "manager"); };
+  const pending = (orders || []).map(o => ({ o, st: pricingState(o, approvals, cfg) }))
+    .filter(x => x.st.needed && (x.st.status === "pending" || x.st.status === "unrequested"));
+  const decided = (approvals || []).filter(a => a.status === "approved" || a.status === "rejected")
+    .sort((a, b) => String(b.decidedAt).localeCompare(String(a.decidedAt))).slice(0, 20);
+  return (
+    <Sheet title="Pricing approvals" onClose={onClose}>
+      <div className="vz-eyebrow" style={{ marginTop:0 }}>Waiting for a decision · {pending.length}</div>
+      {pending.length === 0 && <div className="vz-card"><div className="vz-meta" style={{ marginTop:0 }}>Nothing is waiting. Below-minimum prices and large discounts show up here.</div></div>}
+      {pending.map(({ o, st }) => { const v = vendorOf(o.vendorId); return (
+        <div className="vz-card" key={o.id}>
+          <div className="vz-row">
+            <div><div className="vz-title">{o.title}</div><div className="vz-meta" style={{ marginTop:0 }}>{v ? v.name : "—"} · {o.vehicles} van(s) · {inr(orderMath(o).total)}</div></div>
+            <Chip c="c-yellow">pending</Chip>
+          </div>
+          {st.ex.map((e, i) => (
+            <div key={i} style={{ marginTop:8 }}>
+              <div className="vz-meta" style={{ marginTop:0 }}><b>{e.type === "belowmin" ? "Below minimum" : "Discount"}:</b> {e.detail}<br />Reason: {e.reason || <i>none given</i>}{approverNeeded(e, cfg, o) === "admin" ? " · needs an admin" : ""}</div>
+              {canDecide(e, o)
+                ? <div className="vz-inline" style={{ marginTop:8, gap:8 }}>
+                    <button className="vz-chip c-green" onClick={() => onDecide(o, st, "approved")}>Approve</button>
+                    <button className="vz-chip c-red" onClick={() => onDecide(o, st, "rejected")}>Reject</button>
+                  </div>
+                : <div className="vz-meta">Only an admin can decide this one.</div>}
+            </div>
+          ))}
+        </div>
+      ); })}
+      {decided.length > 0 && <>
+        <div className="vz-eyebrow">Recent decisions</div>
+        {decided.map(a => { const o = (orders || []).find(x => x.id === a.orderId); return (
+          <div className="vz-card" key={a.id}>
+            <div className="vz-row"><div className="vz-title" style={{ fontSize:13 }}>{o ? o.title : a.orderId}</div><Chip c={APPR_STATUS_CHIP[a.status]}>{a.status}</Chip></div>
+            <div className="vz-meta">{a.detail}<br />{a.decidedBy} · {whenText(a.decidedAt)}{a.decisionNote ? " — " + a.decisionNote : ""}</div>
+          </div>
+        ); })}
+      </>}
+    </Sheet>
+  );
+}
+
+function DocVersionsSheet({ order, onClose }) {
+  const vs = (order.docVersions || []).slice().sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  return (
+    <Sheet title={"Issued documents · " + order.title} onClose={onClose}>
+      <div className="vz-meta" style={{ marginTop:0 }}>Every quotation and proforma sent is kept as it went out, so a later price change never rewrites a document the customer already has.</div>
+      {vs.length === 0 && <div className="vz-card"><div className="vz-meta" style={{ marginTop:0 }}>Nothing sent yet.</div></div>}
+      {vs.map(x => (
+        <div className="vz-card" key={x.id}>
+          <div className="vz-row"><div className="vz-title" style={{ fontSize:13 }}>{x.kind} {x.no}</div><div className="vz-meta" style={{ marginTop:0 }}>{whenText(x.at)}{x.channel ? " · " + x.channel : ""}</div></div>
+          <div className="vz-kv"><span>{x.vehicles} van(s) × {x.days} day(s) × {inr(x.rate)}</span><b>{inr(x.base)}</b></div>
+          {x.extras > 0 && <div className="vz-kv"><span>Fabrication + flex</span><b>{inr(x.extras)}</b></div>}
+          {x.discount > 0 && <div className="vz-kv"><span>Discount</span><b style={{ color:"#B4262A" }}>−{inr(x.discount)}</b></div>}
+          <div className="vz-kv"><span>Total {x.gst ? "(incl. GST)" : "(no GST)"}</span><b className="vz-money">{inr(x.total)}</b></div>
+        </div>
+      ))}
+    </Sheet>
+  );
+}
+
 const Empty = ({ head, sub }) => (<div className="vz-empty"><b>{head}</b>{sub}</div>);
 const Toggle = ({ on, onChange }) => (
   <button className="vz-switch" data-on={on ? "1" : "0"} onClick={() => onChange(!on)} aria-pressed={!!on}><i /></button>
@@ -2575,10 +3247,10 @@ function SuppliersSheet({ suppliers, onAdd, onEdit, onClose }) {
   );
 }
 
-function OrderForm({ init, vendors, settings = {}, onSave, onClose }) {
+function OrderForm({ init, vendors, settings = {}, onSave, onClose, presetVendorId }) {
   const [f, set] = useState(init || {
-    title:"", vendorId: vendors[0]?.id || "", vehicles:1, rate:1900, months:0,
-    fabrication:0, flex:0, gst:true, advancePct:50, start:today(), end:"", route:"", stage:"Proforma", vehicleIds:[], sends:[],
+    title:"", vendorId: presetVendorId || vendors[0]?.id || "", vehicles:1, rate:(+settings.rateLocal || 2000), months:0,
+    fabrication:0, flex:0, discount:0, gst:true, advancePct:50, start:today(), end:"", route:"", stage:"Proforma", vehicleIds:[], sends:[],
     flow:2,   // raised under the quotation → confirmation → proforma → tax invoice pipeline
     // Left blank on purpose: every quotation states the standing rate anyway,
     // so this is only filled in to quote one customer something different.
@@ -2594,6 +3266,10 @@ function OrderForm({ init, vendors, settings = {}, onSave, onClose }) {
     set({ ...f, [k]: n });
   };
   const m = orderMath(f);
+  const cfg = pricingCfg(settings);
+  const pex = pricingExceptions(f, cfg);
+  const belowMin = pex.some(e => e.type === "belowmin");
+  const bigDisc = pex.some(e => e.type === "discount");
   const stdOutRate = +settings.outRateDefault || OUT_RATE_DEFAULT;
   return (
     <Sheet title={init ? "Edit campaign" : "New campaign"} onClose={onClose}>
@@ -2603,6 +3279,17 @@ function OrderForm({ init, vendors, settings = {}, onSave, onClose }) {
         <F label="Vehicles"><input type="number" value={f.vehicles} onChange={num("vehicles")} inputMode="numeric" min="0" /></F>
         <F label="Rate / vehicle / day"><input type="number" value={f.rate} onChange={num("rate")} inputMode="numeric" min="0" /></F>
       </div>
+      <div className="vz-inline" style={{ marginTop:-4, marginBottom:8, flexWrap:"wrap", gap:6, alignItems:"center" }}>
+        <span className="vz-meta" style={{ marginTop:0 }}>Rate card:</span>
+        <button type="button" className="vz-chip c-blue" onClick={() => set({ ...f, rate: cfg.rateLocal, campType:"local" })}>Local {inr(cfg.rateLocal)}</button>
+        <button type="button" className="vz-chip c-blue" onClick={() => set({ ...f, rate: cfg.rateOutstation, campType:"out" })}>Outstation {inr(cfg.rateOutstation)}</button>
+      </div>
+      {belowMin && (
+        <div style={{ marginBottom:4 }}>
+          <div className="vz-meta" style={{ color:"#B4262A", marginTop:0 }}>Below the {inr(cfg.minRental)} minimum — this campaign waits for a manager's approval.</div>
+          <F label="Reason for the below-minimum rate"><input value={f.belowMinReason || ""} onChange={u("belowMinReason")} placeholder="Why this is priced under the floor" /></F>
+        </div>
+      )}
       <label className="vz-check">
         <input type="checkbox" checked={!!f.dayWise} onChange={(e) => set({ ...f, dayWise: e.target.checked })} />
         Day wise — quote for a number of days, no fixed dates
@@ -2628,6 +3315,27 @@ function OrderForm({ init, vendors, settings = {}, onSave, onClose }) {
         <F label="Fabrication ₹"><input type="number" value={f.fabrication} onChange={num("fabrication")} inputMode="numeric" min="0" /></F>
         <F label="Flex printing ₹"><input type="number" value={f.flex} onChange={num("flex")} inputMode="numeric" min="0" /></F>
       </div>
+      <F label="Expected direct cost ₹ (for the profitability estimate — optional)">
+        <input type="number" value={f.costBudget || ""} onChange={num("costBudget")} inputMode="numeric" min="0" placeholder="blank = estimate from %" />
+      </F>
+      {cfg.fabOptions.length > 0 && (
+        <div className="vz-inline" style={{ marginTop:-4, marginBottom:8, flexWrap:"wrap", gap:6, alignItems:"center" }}>
+          <span className="vz-meta" style={{ marginTop:0 }}>Fabrication / van:</span>
+          {cfg.fabOptions.map(a => (
+            <button type="button" key={a} className="vz-chip" onClick={() => set({ ...f, fabrication: a * (+f.vehicles || 1) })}>{inr(a)}</button>
+          ))}
+        </div>
+      )}
+      <div className="vz-2">
+        <F label="Discount ₹"><input type="number" value={f.discount || 0} onChange={num("discount")} inputMode="numeric" min="0" /></F>
+        <F label="&nbsp;"><div className="vz-meta" style={{ marginTop:8 }}>{(+f.discount || 0) > 0 ? discountPct(f).toFixed(1) + "% of the pre-tax amount" : "No discount"}</div></F>
+      </div>
+      {(+f.discount || 0) > 0 && (
+        <div style={{ marginBottom:4 }}>
+          {bigDisc && <div className="vz-meta" style={{ color:"#B4262A", marginTop:0 }}>Over the {cfg.discountLimitMgr}% manager limit — this needs an admin's approval.</div>}
+          <F label="Reason for the discount"><input value={f.discountReason || ""} onChange={u("discountReason")} placeholder="Agreed concession, repeat customer, etc." /></F>
+        </div>
+      )}
       <F label="Billing">
         <select value={f.billing || (vendors.find(v => v.id === f.vendorId) || {}).billing || "end"} onChange={u("billing")}>
           <option value="end">Invoice once, when it finishes</option>
@@ -2658,6 +3366,7 @@ function OrderForm({ init, vendors, settings = {}, onSave, onClose }) {
         <div className="vz-kv"><span>Duration</span><b>{m.days ? m.days + " days" : "—"}</b></div>
         <div className="vz-kv"><span>Display charges</span><b className="vz-money">{inr(m.base)}</b></div>
         <div className="vz-kv"><span>Fabrication + flex</span><b className="vz-money">{inr(m.extras)}</b></div>
+        {m.discount > 0 && <div className="vz-kv"><span>Discount</span><b className="vz-money" style={{ color:"#B4262A" }}>−{inr(m.discount)}</b></div>}
         {m.outRate > 0 && (
           <div className="vz-kv">
             <span>Outstation {m.outKm ? m.outKm + " km × " + inr(m.outRate) : "(₹" + m.outRate + "/km — not billed yet)"}</span>
@@ -2714,6 +3423,10 @@ function VehicleForm({ init, drivers, plates, canEdit = true, canDel = true, onS
       <div className="vz-2">
         <F label="Pollution from"><input type="date" value={f.pucFrom || ""} onChange={u("pucFrom")} /></F>
         <F label="Tax valid"><input value={f.taxValid || ""} onChange={u("taxValid")} placeholder="Upto September" /></F>
+      </div>
+      <div className="vz-2">
+        <F label="Off road from"><input type="date" value={f.offRoadFrom || ""} onChange={u("offRoadFrom")} /></F>
+        <F label="Back on road by"><input type="date" value={f.offRoadUntil || ""} onChange={u("offRoadUntil")} /></F>
       </div>
       <F label="Board size"><input value={f.boardSize} onChange={u("boardSize")} /></F>
       {f.plate.trim() && plates.some(p => p.id !== f.id && p.plate.replace(/\s/g, "").toLowerCase() === f.plate.replace(/\s/g, "").toLowerCase()) && (
@@ -3335,21 +4048,455 @@ function PayLinkSheet({ order, vendor, math, paid, busy, status, onCreate, onClo
 }
 
 function JobForm({ vehicles, onSave, onClose }) {
-  const [f, set] = useState({ vehicleId: vehicles[0]?.id || "", type:"Painting", date: today(), cost:"", vendor:"", note:"", done:false });
+  const [f, set] = useState({ vehicleId: vehicles[0]?.id || "", type:"Painting", date: today(), cost:"", estimate:"", odo:"", vendor:"", note:"", downFrom:"", downUntil:"", nextServiceDate:"", nextServiceKm:"", done:false });
   const u = (k) => (e) => set({ ...f, [k]: e.target.value });
+  const est = +f.estimate || 0, act = +f.cost || 0;
+  const downBad = f.downFrom && f.downUntil && String(f.downUntil) < String(f.downFrom);
   return (
     <Sheet title="Log workshop job" onClose={onClose}>
       <F label="Vehicle"><select value={f.vehicleId} onChange={u("vehicleId")}>{vehicles.map(v => <option key={v.id} value={v.id}>{v.plate}</option>)}</select></F>
       <div className="vz-2">
-        <F label="Work type"><select value={f.type} onChange={u("type")}>{["Painting","Tinkering","FC renewal","Insurance renewal","Board / frame work","Service","Other"].map(k => <option key={k}>{k}</option>)}</select></F>
-        <F label="Cost ₹"><input type="number" value={f.cost} onChange={u("cost")} inputMode="numeric" /></F>
+        <F label="Work type"><select value={f.type} onChange={u("type")}>{["Painting","Tinkering","FC renewal","Insurance renewal","Board / frame work","Service","Accident repair","Other"].map(k => <option key={k}>{k}</option>)}</select></F>
+        <F label="Odometer (km)"><input type="number" value={f.odo} onChange={u("odo")} inputMode="numeric" placeholder="optional" /></F>
       </div>
+      <div className="vz-2">
+        <F label="Estimate ₹"><input type="number" value={f.estimate} onChange={u("estimate")} inputMode="numeric" placeholder="quoted" /></F>
+        <F label="Actual cost ₹"><input type="number" value={f.cost} onChange={u("cost")} inputMode="numeric" /></F>
+      </div>
+      {est > 0 && act > 0 && act !== est && (
+        <div className="vz-meta" style={{ marginTop:-4, marginBottom:6, color: act > est ? "#B4262A" : "#178951" }}>
+          {act > est ? "Over estimate by " + inr(act - est) : "Under estimate by " + inr(est - act)}
+        </div>
+      )}
       <div className="vz-2">
         <F label="Date"><input type="date" value={f.date} onChange={u("date")} /></F>
         <F label="Workshop"><input value={f.vendor} onChange={u("vendor")} /></F>
       </div>
+      <div className="vz-eyebrow" style={{ marginTop:4 }}>Off the road</div>
+      <div className="vz-meta" style={{ marginTop:-4, marginBottom:6 }}>Set these and the vehicle can&rsquo;t be booked onto a campaign for those dates. Leave blank if it stays available.</div>
+      <div className="vz-2">
+        <F label="Down from"><input type="date" value={f.downFrom} onChange={u("downFrom")} /></F>
+        <F label="Back by"><input type="date" value={f.downUntil} onChange={u("downUntil")} /></F>
+      </div>
+      <div className="vz-eyebrow" style={{ marginTop:4 }}>Next service</div>
+      <div className="vz-2">
+        <F label="Due date"><input type="date" value={f.nextServiceDate} onChange={u("nextServiceDate")} /></F>
+        <F label="Due at (km)"><input type="number" value={f.nextServiceKm} onChange={u("nextServiceKm")} inputMode="numeric" placeholder="optional" /></F>
+      </div>
       <F label="Note"><textarea rows={2} value={f.note} onChange={u("note")} /></F>
-      <button className="vz-btn" onClick={() => onSave({ ...f, id: uid(), cost: +f.cost || 0 })}>Save job</button>
+      {downBad && <div className="vz-meta" style={{ color:"#B4262A", marginBottom:6 }}>&ldquo;Back by&rdquo; is before &ldquo;Down from&rdquo;.</div>}
+      <button className="vz-btn" disabled={!f.vehicleId || downBad}
+        onClick={() => onSave({ ...f, id: uid(), cost: +f.cost || 0, estimate: +f.estimate || 0, odo: +f.odo || 0, nextServiceKm: +f.nextServiceKm || 0 })}>Save job</button>
+    </Sheet>
+  );
+}
+
+/* =====================================================================
+   CRM — leads, follow-ups and sales automation (ERP 2.0, modules 1 and 2)
+   ---------------------------------------------------------------------
+   A lead is an enquiry that has not become a customer yet. It moves along
+   LEAD_STAGES, belongs to one salesperson at a time, and carries its own
+   activity timeline. Nothing here replaces Customers or Campaigns: a lead
+   that books becomes a customer and a campaign, and stays linked to both.
+
+   Records: leads ("lead"), leadActs ("leadact", append-only), crmCfg
+   ("crmcfg", one shared record: team, sources, reasons, thresholds) and
+   audit ("audit", append-only). The server applies ownership rules
+   (api/sync.php): a salesperson is sent, and may change, only their own.
+   ===================================================================== */
+const LEAD_STAGES = ["New enquiry", "Assigned", "Contacted", "Interested", "Requirements collected", "Quotation sent",
+                     "Proforma sent", "Payment pending", "Converted / booked", "Campaign completed", "Lost / cancelled"];
+const LEAD_STAGE_HINT = {
+  "New enquiry":"Lead received", "Assigned":"Owner selected", "Contacted":"First contact recorded",
+  "Interested":"Customer has expressed interest", "Requirements collected":"Campaign requirements captured",
+  "Quotation sent":"Quotation issued", "Proforma sent":"Proforma invoice issued",
+  "Payment pending":"Payment due or awaiting confirmation", "Converted / booked":"Booking confirmed",
+  "Campaign completed":"Delivery completed and closed", "Lost / cancelled":"Closed with a reason",
+};
+const LEAD_OPEN = (l) => !["Converted / booked", "Campaign completed", "Lost / cancelled"].includes(l.stage);
+const LEAD_STAGE_CHIP = (s) => s === "Lost / cancelled" ? "c-red" : (s === "Converted / booked" || s === "Campaign completed") ? "c-green"
+  : (s === "New enquiry" || s === "Assigned") ? "c-yellow" : "c-blue";
+const ACT_TYPES = ["Call", "WhatsApp", "Email", "Meeting", "Note"];
+const CRM_DEFAULTS = {
+  id: "cfg",
+  team: [],                       // [{ email, name, active, accepts, onLeave }] — who takes leads, in round-robin order
+  rrLast: "",                     // email of whoever got the last round-robin lead
+  sources: ["Website", "Google Ads", "Facebook", "Instagram", "WhatsApp", "Phone call", "Referral", "Walk-in", "Other"],
+  lostReasons: ["Budget issue", "Timing", "Competitor selected", "No response", "Service unavailable", "Duplicate", "Not interested", "Cancelled", "Other"],
+  firstContactHours: 4,           // a new lead untouched for longer than this is escalated
+  overdueHours: 24,               // a follow-up this late is escalated to the manager
+  inactiveDays: 7,                // an open lead with no activity for this long is flagged
+  highValue: 200000,              // expected budget at or above this is flagged as high value
+};
+const crmCfgOf = (db) => ({ ...CRM_DEFAULTS, ...((db.crmCfg || []).find(c => c.id === "cfg") || {}) });
+const phoneKey = (p) => String(p || "").replace(/\D/g, "").slice(-10);
+const nameKey = (s) => String(s || "").toLowerCase().replace(/\b(pvt|private|ltd|limited|llp|and|co|company|the)\b/g, "").replace(/[^a-z0-9]/g, "");
+const nowLocalInput = (addHours = 0) => { const d = new Date(Date.now() + addHours * 3600000); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 16); };
+const whenText = (iso) => { if (!iso) return "—"; const d = new Date(iso); if (isNaN(d)) return "—";
+  return dmy(localDay(d)) + " " + String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0"); };
+const hoursSince = (iso) => iso ? (Date.now() - new Date(iso).getTime()) / 3600000 : Infinity;
+
+/* Likely duplicates of a lead being typed: same mobile, same email, or the same
+   company name once the "Pvt Ltd" noise is stripped. Weak matches are only ever
+   shown as a warning — nothing is merged automatically. */
+const leadDuplicates = (db, f) => {
+  const pk = phoneKey(f.phone), ek = String(f.email || "").trim().toLowerCase(), nk = nameKey(f.company);
+  const hit = (phone, email, name) => {
+    const why = [];
+    if (pk.length === 10 && phoneKey(phone) === pk) why.push("same mobile");
+    if (ek && String(email || "").trim().toLowerCase() === ek) why.push("same email");
+    if (nk.length >= 4 && nameKey(name) === nk) why.push("same company name");
+    return why;
+  };
+  const out = [];
+  (db.leads || []).forEach(l => { if (l.id === f.id) return; const why = hit(l.phone, l.email, l.company); if (why.length) out.push({ kind:"lead", rec:l, why, label:(l.company || l.person) + " — " + l.stage + (l.ownerName ? " · " + l.ownerName : "") }); });
+  (db.vendors || []).forEach(v => { const why = hit(v.phone, v.email, v.name); if (why.length) out.push({ kind:"customer", rec:v, why, label:v.name + " — existing customer" }); });
+  return out;
+};
+
+/* Next eligible salesperson after whoever took the last lead. Skips anyone
+   switched off, on leave, or not accepting leads. Returns null when nobody is
+   free — the lead then waits in the unassigned queue. */
+const nextInRoundRobin = (cfg) => {
+  const team = (cfg.team || []).filter(t => t.email);
+  const ok = team.filter(t => t.active !== false && t.accepts !== false && !t.onLeave);
+  if (!ok.length) return null;
+  const at = team.findIndex(t => t.email === cfg.rrLast);
+  for (let i = 1; i <= team.length; i++) { const t = team[(at + i + team.length) % team.length]; if (ok.includes(t)) return t; }
+  return ok[0];
+};
+
+const leadFlags = (l, cfg) => {
+  const f = [];
+  if (!LEAD_OPEN(l)) return f;
+  if (!l.ownerEmail) f.push("unassigned");
+  if (l.nextAt && new Date(l.nextAt).getTime() < Date.now()) f.push("overdue");
+  if (!l.lastContact && hoursSince(l.assignedAt || l.created) > (+cfg.firstContactHours || 4)) f.push("untouched");
+  if (hoursSince(l.lastTouch || l.created) > (+cfg.inactiveDays || 7) * 24) f.push("inactive");
+  if ((+l.budget || 0) >= (+cfg.highValue || 200000)) f.push("high value");
+  return f;
+};
+
+function LeadForm({ init, db, cfg, me, canAssign, onSave, onOpenExisting, onClose, checkServer }) {
+  const [f, set] = useState(init || {
+    company:"", person:"", phone:"", email:"", city:"", state: HOME_STATE, campaignLoc:"", billingLoc:"",
+    campType:"Local", vehicles:1, startDate:"", days:"", fabrication:"", budget:"", expRental:"",
+    source: cfg.sources[0] || "Other", sourceCampaign:"", note:"", assignTo: canAssign ? "__rr" : "__me",
+  });
+  const u = (k) => (e) => set({ ...f, [k]: e.target.value });
+  const dups = leadDuplicates(db, f);
+  const [remote, setRemote] = useState([]);       // matches held by other salespeople, which this device does not have
+  const [ackDup, setAckDup] = useState(false);
+  useEffect(() => {
+    let live = true;
+    const t = setTimeout(async () => {
+      if (!checkServer || (phoneKey(f.phone).length !== 10 && !String(f.email || "").includes("@"))) { setRemote([]); return; }
+      const r = await checkServer(f.phone, f.email, f.id || "");
+      if (live) setRemote(Array.isArray(r) ? r : []);
+    }, 600);
+    return () => { live = false; clearTimeout(t); };
+  }, [f.phone, f.email]);
+  const localIds = new Set(dups.filter(d => d.kind === "lead").map(d => d.rec.id));
+  const others = remote.filter(r => !localIds.has(r.id));
+  const anyDup = dups.length + others.length > 0;
+  const ready = (f.company.trim() || f.person.trim()) && (phoneKey(f.phone).length === 10 || String(f.email || "").includes("@")) && (!anyDup || ackDup || !!init);
+  const rr = nextInRoundRobin(cfg);
+  return (
+    <Sheet title={init ? "Edit lead" : "New lead"} onClose={onClose}>
+      <div className="vz-eyebrow" style={{ marginTop:0 }}>Who</div>
+      <F label="Company / shop"><input value={f.company} onChange={u("company")} placeholder="Sri Lakshmi Jewellers" /></F>
+      <div className="vz-2">
+        <F label="Contact person"><input value={f.person} onChange={u("person")} /></F>
+        <F label="Mobile"><input value={f.phone} onChange={u("phone")} inputMode="tel" placeholder="98420 11223" /></F>
+      </div>
+      <F label="Email"><input value={f.email} onChange={u("email")} type="email" inputMode="email" /></F>
+
+      {anyDup && !init && (
+        <div className="vz-card" style={{ background:"#FFF9E6", borderColor:"#F5DFA0" }}>
+          <div className="vz-title" style={{ fontSize:13 }}>This may already exist</div>
+          {dups.map((d, i) => (
+            <div className="vz-row" key={i} style={{ marginTop:8 }}>
+              <div className="vz-meta" style={{ marginTop:0 }}>{d.label}<br /><i>{d.why.join(", ")}</i></div>
+              {d.kind === "lead" && <button className="vz-chip c-blue" onClick={() => onOpenExisting(d.rec)}>Open</button>}
+            </div>
+          ))}
+          {others.map((r, i) => (
+            <div className="vz-meta" key={"r" + i} style={{ marginTop:8 }}>{r.company || "A lead"} — {r.stage}, with {r.ownerName || "the unassigned queue"}<br /><i>{r.why}</i></div>
+          ))}
+          <label className="vz-inline" style={{ marginTop:10, gap:8, fontSize:12.5, fontWeight:700 }}>
+            <input type="checkbox" checked={ackDup} onChange={e => setAckDup(e.target.checked)} style={{ width:"auto" }} />
+            This is a different enquiry — create it anyway
+          </label>
+        </div>
+      )}
+
+      <div className="vz-eyebrow">Where</div>
+      <div className="vz-2">
+        <F label="City"><input value={f.city} onChange={u("city")} /></F>
+        <F label="State"><select value={f.state} onChange={u("state")}>{STATES.map(s => <option key={s}>{s}</option>)}</select></F>
+      </div>
+      <div className="vz-2">
+        <F label="Campaign location"><input value={f.campaignLoc} onChange={u("campaignLoc")} placeholder="where the vans will run" /></F>
+        <F label="Billing location"><input value={f.billingLoc} onChange={u("billingLoc")} placeholder="if different" /></F>
+      </div>
+
+      <div className="vz-eyebrow">What they want</div>
+      <div className="vz-2">
+        <F label="Campaign type"><select value={f.campType} onChange={u("campType")}><option>Local</option><option>Outstation</option></select></F>
+        <F label="Vehicles"><input value={f.vehicles} onChange={u("vehicles")} inputMode="numeric" /></F>
+      </div>
+      <div className="vz-2">
+        <F label="Start date"><input type="date" value={f.startDate} onChange={u("startDate")} /></F>
+        <F label="Days"><input value={f.days} onChange={u("days")} inputMode="numeric" /></F>
+      </div>
+      <F label="Fabrication needed"><input value={f.fabrication} onChange={u("fabrication")} placeholder="e.g. 3D cut-out on all vans" /></F>
+      <div className="vz-2">
+        <F label="Expected budget ₹"><input value={f.budget} onChange={u("budget")} inputMode="numeric" /></F>
+        <F label="Expected rental ₹ / van / day"><input value={f.expRental} onChange={u("expRental")} inputMode="numeric" /></F>
+      </div>
+
+      <div className="vz-eyebrow">Where it came from</div>
+      <div className="vz-2">
+        <F label="Source"><select value={f.source} onChange={u("source")}>{cfg.sources.map(s => <option key={s}>{s}</option>)}</select></F>
+        <F label="Source campaign / referrer"><input value={f.sourceCampaign} onChange={u("sourceCampaign")} /></F>
+      </div>
+      <F label="Note"><textarea rows={2} value={f.note} onChange={u("note")} /></F>
+
+      {!init && canAssign && (
+        <F label="Give this lead to">
+          <select value={f.assignTo} onChange={u("assignTo")}>
+            <option value="__rr">Next in turn{rr ? " — " + rr.name : " — nobody is free, goes to the unassigned queue"}</option>
+            {(cfg.team || []).filter(t => t.email && t.active !== false).map(t => <option key={t.email} value={t.email}>{t.name}{t.onLeave ? " (on leave)" : ""}</option>)}
+            <option value="__none">Leave unassigned</option>
+          </select>
+        </F>
+      )}
+      {!init && !canAssign && <div className="vz-meta">This lead will be yours ({me.name}).</div>}
+      <button className="vz-btn" disabled={!ready} onClick={() => onSave(f)}>{init ? "Save lead" : "Create lead"}</button>
+      {!ready && <div className="vz-meta">Needs a company or contact name, and a 10-digit mobile or an email.</div>}
+    </Sheet>
+  );
+}
+
+function LeadDetail({ lead, db, cfg, me, canAssign, canMerge, onClose, onEdit, onLog, onStage, onAssign, onMerge, onConvert, onOpenCustomer }) {
+  const acts = (db.leadActs || []).filter(a => a.leadId === lead.id).sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  const [a, setA] = useState({ type:"Call", note:"", interest:"", objection:"", nextAction:"", nextAt:"" });
+  const [stage, setStage] = useState(lead.stage);
+  const [lost, setLost] = useState({ reason: cfg.lostReasons[0] || "Other", remark:"" });
+  const [re, setRe] = useState({ to:"", reason:"" });
+  const [mergeTo, setMergeTo] = useState("");
+  const flags = leadFlags(lead, cfg);
+  const others = (db.leads || []).filter(l => l.id !== lead.id && LEAD_OPEN(l));
+  const customer = lead.vendorId ? (db.vendors || []).find(v => v.id === lead.vendorId) : null;
+  const wa = phoneKey(lead.phone);
+  return (
+    <Sheet title={lead.no + " · " + (lead.company || lead.person)} onClose={onClose}>
+      <div className="vz-card">
+        <div className="vz-row">
+          <div>
+            <div className="vz-title">{lead.company || lead.person}</div>
+            <div className="vz-meta">{lead.person ? lead.person + " · " : ""}{lead.phone}{lead.email ? <><br />{lead.email}</> : null}
+              <br />{[lead.city, String(lead.state || "").replace(/^\d+-/, "")].filter(Boolean).join(", ")}</div>
+          </div>
+          <div style={{ textAlign:"right" }}>
+            <Chip c={LEAD_STAGE_CHIP(lead.stage)}>{lead.stage}</Chip>
+            <div className="vz-meta" style={{ marginTop:6 }}>{lead.ownerName || "Unassigned"}</div>
+          </div>
+        </div>
+        {flags.length > 0 && <div className="vz-inline" style={{ marginTop:8, flexWrap:"wrap", gap:6 }}>
+          {flags.map(x => <Chip key={x} c={x === "high value" ? "c-green" : "c-red"}>{x}</Chip>)}</div>}
+        <div className="vz-inline" style={{ marginTop:10, flexWrap:"wrap", gap:6 }}>
+          {wa.length === 10 && <a className="vz-chip c-green" href={"tel:+91" + wa}>Call</a>}
+          {wa.length === 10 && <a className="vz-chip c-green" target="_blank" rel="noopener" href={"https://wa.me/91" + wa}>WhatsApp</a>}
+          {lead.email && <a className="vz-chip c-blue" href={"mailto:" + lead.email}>Email</a>}
+          <button className="vz-chip c-blue" onClick={onEdit}>Edit details</button>
+        </div>
+      </div>
+
+      <div className="vz-card">
+        <div className="vz-kv"><span>Wants</span><b>{lead.vehicles || "?"} van(s) · {lead.days || "?"} day(s) · {lead.campType}</b></div>
+        <div className="vz-kv"><span>Start</span><b>{dmy(lead.startDate)}</b></div>
+        <div className="vz-kv"><span>Campaign location</span><b>{lead.campaignLoc || "—"}</b></div>
+        {lead.fabrication && <div className="vz-kv"><span>Fabrication</span><b>{lead.fabrication}</b></div>}
+        <div className="vz-kv"><span>Budget</span><b>{lead.budget ? inr(lead.budget) : "—"}{lead.expRental ? " · " + inr(lead.expRental) + "/van/day" : ""}</b></div>
+        <div className="vz-kv"><span>Source</span><b>{lead.source}{lead.sourceCampaign ? " · " + lead.sourceCampaign : ""}</b></div>
+        <div className="vz-kv"><span>Next follow-up</span><b style={{ color: flags.includes("overdue") ? "#B4262A" : undefined }}>{lead.nextAt ? whenText(lead.nextAt) : "none set"}{lead.nextNote ? " — " + lead.nextNote : ""}</b></div>
+        {lead.stage === "Lost / cancelled" && <div className="vz-kv"><span>Lost because</span><b>{lead.lostReason}{lead.lostRemark ? " — " + lead.lostRemark : ""}</b></div>}
+      </div>
+
+      <div className="vz-eyebrow">Record a follow-up</div>
+      <div className="vz-card">
+        <div className="vz-2">
+          <F label="What happened"><select value={a.type} onChange={e => setA({ ...a, type: e.target.value })}>{ACT_TYPES.map(t => <option key={t}>{t}</option>)}</select></F>
+          <F label="Interest"><select value={a.interest} onChange={e => setA({ ...a, interest: e.target.value })}><option value="">—</option><option>Hot</option><option>Warm</option><option>Cold</option></select></F>
+        </div>
+        <F label="What was discussed"><textarea rows={2} value={a.note} onChange={e => setA({ ...a, note: e.target.value })} /></F>
+        <div className="vz-2">
+          <F label="Objection, if any"><input value={a.objection} onChange={e => setA({ ...a, objection: e.target.value })} /></F>
+          <F label="Next action"><input value={a.nextAction} onChange={e => setA({ ...a, nextAction: e.target.value })} placeholder="send quotation" /></F>
+        </div>
+        <F label="Next follow-up — date and time"><input type="datetime-local" value={a.nextAt} onChange={e => setA({ ...a, nextAt: e.target.value })} /></F>
+        <div className="vz-inline" style={{ gap:6, flexWrap:"wrap" }}>
+          {[["Tomorrow", 24], ["In 3 days", 72], ["Next week", 168]].map(([l, h]) =>
+            <button key={l} className="vz-chip c-blue" onClick={() => setA({ ...a, nextAt: nowLocalInput(h) })}>{l}</button>)}
+        </div>
+        <button className="vz-btn" style={{ marginTop:10, marginBottom:0 }} disabled={!a.note.trim()}
+          onClick={() => { onLog(a); setA({ type:"Call", note:"", interest:"", objection:"", nextAction:"", nextAt:"" }); }}>Save follow-up</button>
+      </div>
+
+      <div className="vz-eyebrow">Move along the pipeline</div>
+      <div className="vz-card">
+        <F label="Stage"><select value={stage} onChange={e => setStage(e.target.value)}>{LEAD_STAGES.map(s => <option key={s} value={s}>{s} — {LEAD_STAGE_HINT[s]}</option>)}</select></F>
+        {stage === "Lost / cancelled" && <>
+          <F label="Reason — required"><select value={lost.reason} onChange={e => setLost({ ...lost, reason: e.target.value })}>{cfg.lostReasons.map(r => <option key={r}>{r}</option>)}</select></F>
+          <F label="Remarks"><input value={lost.remark} onChange={e => setLost({ ...lost, remark: e.target.value })} /></F>
+        </>}
+        <button className="vz-btn alt" style={{ marginBottom:0 }} disabled={stage === lead.stage} onClick={() => onStage(stage, lost)}>Update stage</button>
+      </div>
+
+      <div className="vz-eyebrow">Customer and campaign</div>
+      <div className="vz-card">
+        {customer
+          ? <><div className="vz-meta" style={{ marginTop:0 }}>Linked to customer <b>{customer.name}</b>.</div>
+              <button className="vz-btn alt" style={{ marginTop:10, marginBottom:0 }} onClick={() => onOpenCustomer(customer, true)}>Create quotation / campaign</button></>
+          : <><div className="vz-meta" style={{ marginTop:0 }}>When the enquiry is real, turn it into a customer. The lead and its history stay linked.</div>
+              <button className="vz-btn alt" style={{ marginTop:10, marginBottom:0 }} onClick={onConvert}>Make this a customer</button></>}
+      </div>
+
+      {canAssign && <>
+        <div className="vz-eyebrow">Reassign</div>
+        <div className="vz-card">
+          <div className="vz-2">
+            <F label="Give to"><select value={re.to} onChange={e => setRe({ ...re, to: e.target.value })}>
+              <option value="">— choose —</option>
+              {(cfg.team || []).filter(t => t.email && t.active !== false && t.email !== lead.ownerEmail).map(t => <option key={t.email} value={t.email}>{t.name}{t.onLeave ? " (on leave)" : ""}</option>)}
+              {lead.ownerEmail && <option value="__none">Unassigned queue</option>}
+            </select></F>
+            <F label="Reason — required"><input value={re.reason} onChange={e => setRe({ ...re, reason: e.target.value })} /></F>
+          </div>
+          <button className="vz-btn alt" style={{ marginBottom:0 }} disabled={!re.to || !re.reason.trim()} onClick={() => { onAssign(re.to, re.reason); setRe({ to:"", reason:"" }); }}>Reassign lead</button>
+        </div>
+      </>}
+
+      {canMerge && others.length > 0 && <>
+        <div className="vz-eyebrow">Duplicate of another lead?</div>
+        <div className="vz-card">
+          <F label="Merge this lead into"><select value={mergeTo} onChange={e => setMergeTo(e.target.value)}>
+            <option value="">— choose —</option>
+            {others.map(l => <option key={l.id} value={l.id}>{l.no} · {l.company || l.person} · {l.stage}</option>)}
+          </select></F>
+          <div className="vz-meta">Its follow-up history moves to the lead you choose; this one is closed as a duplicate. Nothing is deleted.</div>
+          <button className="vz-btn warn" style={{ marginTop:10, marginBottom:0 }} disabled={!mergeTo} onClick={() => onMerge(mergeTo)}>Merge</button>
+        </div>
+      </>}
+
+      <div className="vz-eyebrow">Timeline</div>
+      {acts.length === 0 && <div className="vz-card"><div className="vz-meta" style={{ marginTop:0 }}>Nothing recorded yet.</div></div>}
+      {acts.map(x => (
+        <div className="vz-card" key={x.id}>
+          <div className="vz-row">
+            <div className="vz-title" style={{ fontSize:13 }}>{x.type}{x.interest ? " · " + x.interest : ""}</div>
+            <div className="vz-meta" style={{ marginTop:0 }}>{whenText(x.at)} · {x.by}</div>
+          </div>
+          <div className="vz-meta">{x.note}{x.objection ? <><br />Objection: {x.objection}</> : null}{x.nextAction ? <><br />Next: {x.nextAction}{x.nextAt ? " by " + whenText(x.nextAt) : ""}</> : null}</div>
+        </div>
+      ))}
+      {(lead.assignHist || []).length > 0 && <>
+        <div className="vz-eyebrow">Assignment history</div>
+        <div className="vz-card">{(lead.assignHist || []).slice().reverse().map((h, i) =>
+          <div className="vz-meta" key={i} style={{ marginTop: i ? 6 : 0 }}>{whenText(h.at)} — {h.toName || "Unassigned"} ({h.mode}{h.reason ? ": " + h.reason : ""}) by {h.by}</div>)}</div>
+      </>}
+    </Sheet>
+  );
+}
+
+function CrmSettingsSheet({ cfg, canLoadLogins, loadLogins, onSave, onClose, setToast }) {
+  const [c, setC] = useState(cfg);
+  const [nw, setNw] = useState({ name:"", email:"" });
+  const setTeam = (i, patch) => setC({ ...c, team: c.team.map((t, j) => (j === i ? { ...t, ...patch } : t)) });
+  const move = (i, d) => { const t = c.team.slice(); const j = i + d; if (j < 0 || j >= t.length) return; [t[i], t[j]] = [t[j], t[i]]; setC({ ...c, team: t }); };
+  const listEdit = (key, label) => (
+    <F label={label + " — one per line"}><textarea rows={5} value={(c[key] || []).join("\n")}
+      onChange={e => setC({ ...c, [key]: e.target.value.split("\n") })} /></F>
+  );
+  return (
+    <Sheet title="CRM settings" onClose={onClose}>
+      <div className="vz-eyebrow" style={{ marginTop:0 }}>Sales team — round-robin order</div>
+      <div className="vz-card">
+        <div className="vz-meta" style={{ marginTop:0 }}>New leads go to each person in turn, top to bottom. Anyone switched off, on leave or not taking leads is skipped.</div>
+        {c.team.length === 0 && <div className="vz-meta">No one yet — add the salespeople below, using the email each one signs in with.</div>}
+        {c.team.map((t, i) => (
+          <div key={t.email} style={{ borderTop:"1px solid #E6EAF0", marginTop:10, paddingTop:10 }}>
+            <div className="vz-row">
+              <div><div className="vz-title" style={{ fontSize:13 }}>{i + 1}. {t.name}</div><div className="vz-meta" style={{ marginTop:0, wordBreak:"break-all" }}>{t.email}</div></div>
+              <div className="vz-inline" style={{ gap:4 }}>
+                <button className="vz-chip c-blue" onClick={() => move(i, -1)}>↑</button>
+                <button className="vz-chip c-blue" onClick={() => move(i, 1)}>↓</button>
+                <button className="vz-chip c-red" onClick={() => setC({ ...c, team: c.team.filter((_, j) => j !== i) })}>Remove</button>
+              </div>
+            </div>
+            <div className="vz-inline" style={{ gap:14, marginTop:6, flexWrap:"wrap", fontSize:12.5 }}>
+              <label className="vz-inline" style={{ gap:6 }}><input type="checkbox" style={{ width:"auto" }} checked={t.active !== false} onChange={e => setTeam(i, { active: e.target.checked })} />Active</label>
+              <label className="vz-inline" style={{ gap:6 }}><input type="checkbox" style={{ width:"auto" }} checked={t.accepts !== false} onChange={e => setTeam(i, { accepts: e.target.checked })} />Taking new leads</label>
+              <label className="vz-inline" style={{ gap:6 }}><input type="checkbox" style={{ width:"auto" }} checked={!!t.onLeave} onChange={e => setTeam(i, { onLeave: e.target.checked })} />On leave</label>
+            </div>
+          </div>
+        ))}
+        <div className="vz-2" style={{ marginTop:12 }}>
+          <F label="Name"><input value={nw.name} onChange={e => setNw({ ...nw, name: e.target.value })} /></F>
+          <F label="Sign-in email"><input value={nw.email} onChange={e => setNw({ ...nw, email: e.target.value })} type="email" /></F>
+        </div>
+        <div className="vz-inline" style={{ gap:8, flexWrap:"wrap" }}>
+          <button className="vz-chip c-green" disabled={!nw.name.trim() || !nw.email.includes("@")} onClick={() => {
+            const email = nw.email.trim().toLowerCase();
+            if (c.team.some(t => t.email === email)) { setToast("Already in the team"); return; }
+            setC({ ...c, team: [...c.team, { name: nw.name.trim(), email, active:true, accepts:true, onLeave:false }] }); setNw({ name:"", email:"" });
+          }}>+ Add to team</button>
+          {canLoadLogins && <button className="vz-chip c-blue" onClick={async () => {
+            const rows = await loadLogins(); if (!rows) { setToast("Could not load the logins"); return; }
+            const have = new Set(c.team.map(t => t.email));
+            const add = rows.filter(r => ["Salesperson", "Manager"].includes(roleKey(r.role)) && !have.has(String(r.email).toLowerCase()))
+              .map(r => ({ name: r.name || r.email, email: String(r.email).toLowerCase(), active:true, accepts: roleKey(r.role) === "Salesperson", onLeave:false }));
+            setC({ ...c, team: [...c.team, ...add] }); setToast(add.length ? add.length + " added from the logins" : "Everyone is already listed");
+          }}>Add everyone with a sales login</button>}
+        </div>
+      </div>
+
+      <div className="vz-eyebrow">When to raise the alarm</div>
+      <div className="vz-2">
+        <F label="New lead untouched for (hours)"><input inputMode="numeric" value={c.firstContactHours} onChange={e => setC({ ...c, firstContactHours: e.target.value })} /></F>
+        <F label="Follow-up late by (hours)"><input inputMode="numeric" value={c.overdueHours} onChange={e => setC({ ...c, overdueHours: e.target.value })} /></F>
+      </div>
+      <div className="vz-2">
+        <F label="No activity for (days)"><input inputMode="numeric" value={c.inactiveDays} onChange={e => setC({ ...c, inactiveDays: e.target.value })} /></F>
+        <F label="High-value lead from ₹"><input inputMode="numeric" value={c.highValue} onChange={e => setC({ ...c, highValue: e.target.value })} /></F>
+      </div>
+
+      <div className="vz-eyebrow">Lists</div>
+      {listEdit("sources", "Lead sources")}
+      {listEdit("lostReasons", "Lost / cancelled reasons")}
+      <button className="vz-btn" onClick={() => onSave({ ...c,
+        sources: (c.sources || []).map(s => s.trim()).filter(Boolean), lostReasons: (c.lostReasons || []).map(s => s.trim()).filter(Boolean),
+        firstContactHours: +c.firstContactHours || 4, overdueHours: +c.overdueHours || 24, inactiveDays: +c.inactiveDays || 7, highValue: +c.highValue || 200000 })}>Save CRM settings</button>
+    </Sheet>
+  );
+}
+
+function AuditSheet({ rows, onClose }) {
+  const [q, setQ] = useState("");
+  const list = (rows || []).slice().sort((a, b) => String(b.at).localeCompare(String(a.at)))
+    .filter(r => (r.by + r.action + r.entity + r.summary).toLowerCase().includes(q.toLowerCase())).slice(0, 300);
+  return (
+    <Sheet title="Audit log" onClose={onClose}>
+      <div className="vz-meta" style={{ marginTop:0 }}>Who did what, newest first. Entries cannot be edited or removed.</div>
+      <input className="vz-search" placeholder="Search the log" value={q} onChange={e => setQ(e.target.value)} />
+      {list.length === 0 && <Empty head="Nothing recorded" sub="Actions on leads and logins appear here." />}
+      {list.map(r => (
+        <div className="vz-card" key={r.id}>
+          <div className="vz-row"><div className="vz-title" style={{ fontSize:13 }}>{r.action}</div><div className="vz-meta" style={{ marginTop:0 }}>{whenText(r.at)}</div></div>
+          <div className="vz-meta">{r.summary}<br />{r.by} · {r.role}</div>
+        </div>
+      ))}
     </Sheet>
   );
 }
@@ -3357,7 +4504,7 @@ function JobForm({ vehicles, onSave, onClose }) {
 /* Office logins, managed by a Super Admin (any level) or an Admin (staff only). The password is set here and never
    comes back from the server, so it has to be handed over at the time — the
    sheet keeps it on screen until it is dismissed for exactly that reason. */
-function OfficeUsersSheet({ setToast, onClose, myRole }) {
+function OfficeUsersSheet({ setToast, onClose, myRole, onAudit }) {
   const canSet = rolesManagedBy(myRole);           // the levels this person may create or remove
   const [users, setUsers] = useState(null);        // null = still loading
   const [err, setErr] = useState("");
@@ -3378,6 +4525,7 @@ function OfficeUsersSheet({ setToast, onClose, myRole }) {
     setBusy(false);
     if (!res || res.error) { setToast(res && res.error ? res.error : "Could not create that login"); return; }
     setMade({ ...f });
+    if (onAudit) onAudit("Login created", "login", f.email, f.name + " (" + f.email + ") as " + f.role);
     set({ name:"", email:"", password:"", role:"Salesperson" });
     load();
   };
@@ -3387,6 +4535,7 @@ function OfficeUsersSheet({ setToast, onClose, myRole }) {
     const res = await apiPost("admin_users.php", { delete_id: u.id });
     if (!res || res.error) { setToast(res && res.error ? res.error : "Could not remove that login"); return; }
     setToast("Login removed");
+    if (onAudit) onAudit("Login removed", "login", u.email, (u.name || u.email) + " (" + roleKey(u.role) + ")");
     load();
   };
 
@@ -4064,7 +5213,11 @@ const campaignPnl = (db, order) => {
   const workshop = (db.jobs || []).filter(j => ids.includes(j.vehicleId)
     && String(j.date || "") >= winStart && String(j.date || "") <= winEnd)
     .reduce((s, j) => s + (+j.cost || 0), 0);
-  const production = (+order.fabrication || 0) + (+order.flex || 0);
+  // Fabrication cost: the real cost from phase-6 fab jobs when any exist, else
+  // the amount charged as a rough stand-in. Flex has no job record of its own,
+  // so its charged amount still stands in for its cost.
+  const fabReal = fabActualTotal(fabJobsOf(db, order.id));
+  const production = (fabReal > 0 ? fabReal : (+order.fabrication || 0)) + (+order.flex || 0);
   /* Money out that belongs to this campaign: anything booked directly against
      it, plus running costs on its vans while it was on the road — shared the
      same way the wages are when a van carried two brands at once. */
@@ -4082,9 +5235,601 @@ const campaignPnl = (db, order) => {
   const cost = wages + battas + workshop + production + running;
   // Margin is worked on the money we keep — GST collected belongs to the
   // government, and counting it as revenue flattered every campaign by 18%.
-  return { m, revenue: m.sub, wages, battas, workshop, production, running, cost,
+  const flexCost = +order.flex || 0;
+  return { m, revenue: m.sub, wages, battas, workshop, production, fabReal, flexCost, running, cost,
            margin: m.sub - cost, dutyDays: Math.round(dutyDays * 10) / 10 };
 };
+
+/* =====================================================================
+   ERP 2.0 Phase 7 — Finance: campaign profitability (estimated vs actual)
+   ---------------------------------------------------------------------
+   The app already has a finance module (expenses tagged to campaign /
+   vehicle / vendor, a P&L, a campaign-profit CSV built on campaignPnl).
+   Phase 7 does NOT replace it. It:
+
+     - teaches campaignPnl to use the REAL fabrication cost from phase-6
+       fab jobs, instead of the amount charged as a stand-in, so margin is
+       honest;
+     - adds the ESTIMATED side the blueprint asks for (a per-campaign cost
+       budget, or an admin percentage of revenue) next to the ACTUAL;
+     - renders a viewable profitability screen with drill-down to the
+       underlying expenses and fabrication jobs, and flags thin cost
+       capture.
+
+   Revenue excludes GST throughout (GST collected is not revenue).
+   ===================================================================== */
+
+/* Expected direct cost as a percentage of revenue, when a campaign has no
+   cost budget of its own. Admin-configurable (settings.estCostPct). */
+const ESTCOST_PCT_DEFAULT = 55;
+const estCostPct = (settings) => {
+  const v = +(settings && settings.estCostPct);
+  return v > 0 ? v : ESTCOST_PCT_DEFAULT;
+};
+
+/* Full profitability of one campaign: the actual figures from campaignPnl
+   plus the estimated side and the source lines for drill-down. */
+const campaignProfit = (db, order, settings) => {
+  const p = campaignPnl(db, order);
+  const revenue = p.revenue;
+  const budgeted = (+order.costBudget || 0) > 0;
+  const estCost = budgeted ? +order.costBudget : Math.round(revenue * estCostPct(settings) / 100);
+  const estMargin = revenue - estCost;
+  const directExpenses = (db.expenses || []).filter(e => e.orderId === order.id);
+  const fabs = fabJobsOf(db, order.id);
+  // Cost capture looks thin when nothing concrete has been booked against the
+  // campaign — no tagged expenses, no fab jobs, no duty recorded.
+  const thin = directExpenses.length === 0 && fabs.length === 0 && p.dutyDays === 0;
+  return {
+    ...p, revenue, estCost, estMargin, budgeted,
+    actualMargin: p.margin,
+    marginPct: revenue > 0 ? Math.round(p.margin / revenue * 100) : 0,
+    estMarginPct: revenue > 0 ? Math.round(estMargin / revenue * 100) : 0,
+    variance: p.margin - estMargin,
+    directExpenses, fabs, thin,
+  };
+};
+
+/* Portfolio totals across every campaign, for the screen header. */
+const profitTotals = (db, settings) => {
+  let revenue = 0, cost = 0, estCost = 0;
+  (db.orders || []).forEach(o => { const cp = campaignProfit(db, o, settings); revenue += cp.revenue; cost += cp.cost; estCost += cp.estCost; });
+  return { revenue, cost, estCost, margin: revenue - cost, estMargin: revenue - estCost,
+           marginPct: revenue > 0 ? Math.round((revenue - cost) / revenue * 100) : 0 };
+};
+
+/* ---------- Campaign profitability screen (drill-down) ---------- */
+
+function ProfitabilitySheet({ db, settings, onClose }) {
+  const [openId, setOpenId] = useState("");
+  const orders = [...(db.orders || [])].sort((a, b) => campaignProfit(db, b, settings).revenue - campaignProfit(db, a, settings).revenue);
+  const T = profitTotals(db, settings);
+  const custOf = (o) => (db.vendors || []).find(v => v.id === o.vendorId);
+  const supOf = (id) => (db.suppliers || []).find(s => s.id === id);
+  const Line = ({ label, value, red }) => (
+    <div className="vz-kv"><span>{label}</span><b className="vz-money" style={red ? { color:"#B4262A" } : undefined}>{inr(value)}</b></div>
+  );
+  return (
+    <Sheet title="Campaign profitability" onClose={onClose}>
+      <div className="vz-meta" style={{ marginTop:-6, marginBottom:10 }}>
+        Revenue excludes GST. Actual cost is driver wages &amp; batta, workshop, real fabrication cost and every expense tagged to the campaign. Tap a campaign to see where the cost came from.
+      </div>
+      <div className="vz-grid" style={{ marginBottom:12 }}>
+        <IconStat icon="money" label="Revenue (ex-GST)" value={inr(T.revenue)} sub="all campaigns" />
+        <IconStat icon="money" c="orange" label="Actual cost" value={inr(T.cost)} sub="captured so far" />
+        <IconStat icon="money" c={T.margin >= 0 ? "green" : "red"} label="Margin" value={inr(T.margin)} sub={T.marginPct + "% of revenue"} />
+      </div>
+      {orders.length === 0 && <Empty head="No campaigns yet" sub="Raise a campaign and its profitability appears here." />}
+      {orders.map(o => {
+        const cp = campaignProfit(db, o, settings), cust = custOf(o);
+        const open = openId === o.id;
+        return (
+          <div className="vz-card" key={o.id}>
+            <div className="vz-row" style={{ cursor:"pointer" }} onClick={() => setOpenId(open ? "" : o.id)}>
+              <div>
+                <div className="vz-title" style={{ fontSize:13.5 }}>{o.title || o.no}</div>
+                <div className="vz-meta">{cust ? cust.name : "—"} · {o.no}{cp.thin ? " · cost capture incomplete" : ""}</div>
+              </div>
+              <div style={{ textAlign:"right" }}>
+                <Chip c={cp.actualMargin >= 0 ? "c-green" : "c-red"}>{inr(cp.actualMargin)}</Chip>
+                <div className="vz-meta" style={{ marginTop:4 }}>{cp.marginPct}% margin</div>
+              </div>
+            </div>
+            <div className="vz-inline" style={{ marginTop:8, gap:6, flexWrap:"wrap", alignItems:"center" }}>
+              <span className="vz-meta">Revenue {inr(cp.revenue)}</span>
+              <span className="vz-meta">· Est. margin {inr(cp.estMargin)} ({cp.estMarginPct}%)</span>
+              <Chip c={cp.variance >= 0 ? "c-green" : "c-yellow"}>{cp.variance >= 0 ? "+" : ""}{inr(cp.variance)} vs estimate</Chip>
+              {cp.thin && <span className="vz-chip c-grey">thin data</span>}
+            </div>
+            {open && (
+              <div style={{ marginTop:10, borderTop:"1px solid #E7EBF1", paddingTop:8 }}>
+                <div className="vz-eyebrow" style={{ marginTop:0 }}>Revenue</div>
+                <Line label="Rental & charges (ex-GST)" value={cp.revenue} />
+                <div className="vz-eyebrow">Actual cost</div>
+                <Line label="Driver wages" value={cp.wages} red />
+                <Line label="Batta / allowances" value={cp.battas} red />
+                <Line label="Workshop on these vans" value={cp.workshop} red />
+                <Line label={"Fabrication" + (cp.fabReal > 0 ? " (actual, " + cp.fabs.length + " job" + (cp.fabs.length === 1 ? "" : "s") + ")" : " (charged — no job costed)")} value={cp.fabReal > 0 ? cp.fabReal : (+o.fabrication || 0)} red />
+                <Line label="Flex printing" value={cp.flexCost} red />
+                <Line label="Other tagged running costs" value={cp.running} red />
+                <div className="vz-kv" style={{ borderBottom:"none" }}><span style={{ fontWeight:700 }}>Total actual cost</span><b className="vz-money" style={{ color:"#B4262A" }}>{inr(cp.cost)}</b></div>
+                <div className="vz-kv" style={{ borderBottom:"none" }}><span style={{ fontWeight:700 }}>Actual margin</span><b className="vz-money" style={{ color: cp.actualMargin >= 0 ? "#178951" : "#E5484D" }}>{inr(cp.actualMargin)} · {cp.marginPct}%</b></div>
+                <div className="vz-kv" style={{ borderBottom:"none" }}><span>Estimated {cp.budgeted ? "(budget)" : "(" + estCostPct(settings) + "% of revenue)"}</span><b className="vz-money">{inr(cp.estMargin)} · {cp.estMarginPct}%</b></div>
+                {cp.fabs.length > 0 && <>
+                  <div className="vz-eyebrow">Fabrication jobs</div>
+                  {cp.fabs.map(j => <div className="vz-kv" key={j.id}><span>{(db.vehicles.find(v => v.id === j.vehicleId) || {}).plate || "—"} · {j.stage}{j.materialIssued ? " · material issued" : ""}</span><b className="vz-money">{inr(fabActual(j))}</b></div>)}
+                </>}
+                <div className="vz-eyebrow">Tagged expenses <span style={{ textTransform:"none", letterSpacing:0 }}>{cp.directExpenses.length}</span></div>
+                {cp.directExpenses.length === 0 && <div className="vz-meta">No expenses tagged to this campaign.</div>}
+                {cp.directExpenses.sort((a, b) => (a.date < b.date ? 1 : -1)).map(e => {
+                  const s = supOf(e.supplierId);
+                  return <div className="vz-kv" key={e.id}><span>{dmy(e.date)} · {e.cat}{s ? " · " + s.name : ""}</span><b className="vz-money">{inr(+e.amount || 0)}</b></div>;
+                })}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </Sheet>
+  );
+}
+
+/* =====================================================================
+   ERP 2.0 Phase 8 — Intelligence
+   ---------------------------------------------------------------------
+   Three viewable, permission-aware screens built on the live records
+   (no new synced data, no writes):
+
+     1. Business overview  — the CEO snapshot across CRM, sales, fleet,
+        money, profit and what needs attention, for a chosen period.
+     2. Sales performance  — Module 15: per-salesperson and team numbers
+        against admin-set monthly/annual targets, with lost-reason mix.
+     3. Ask                — a read-only assistant that answers a fixed
+        set of questions from the data only; it never invents a figure,
+        and money answers are hidden from anyone without money access.
+
+   Reporting period, definitions and drill-down are shown on every
+   screen. Revenue excludes GST throughout (GST collected is not
+   revenue). Everything here reuses the existing helpers — orderMath,
+   campaignPnl, campaignProfit, profitTotals, periodFigures, receivables,
+   alertsFor, isConfirmed, crmCfgOf — so a number here is the same number
+   the rest of the app shows.
+   ===================================================================== */
+
+const INTEL_MONTHS = ["January", "February", "March", "April", "May", "June",
+                      "July", "August", "September", "October", "November", "December"];
+const intelPad = (n) => String(n).padStart(2, "0");
+
+/* A reporting period: this month, this financial year (Apr–Mar) or all
+   time. Returns the inclusive date bounds and a label to print. */
+const intelPeriod = (key) => {
+  const now = new Date(), y = now.getFullYear(), m = now.getMonth();
+  if (key === "month") {
+    const last = new Date(y, m + 1, 0).getDate();
+    return { key, from: y + "-" + intelPad(m + 1) + "-01", to: y + "-" + intelPad(m + 1) + "-" + intelPad(last),
+             label: INTEL_MONTHS[m] + " " + y, months: 1 };
+  }
+  if (key === "fy") {
+    const fy = m >= 3 ? y : y - 1;
+    return { key, from: fy + "-04-01", to: (fy + 1) + "-03-31", label: "FY " + fy + "-" + String(fy + 1).slice(2), months: 12 };
+  }
+  return { key: "all", from: "0000-01-01", to: "9999-12-31", label: "All time", months: 0 };
+};
+const intelIn = (d, p) => { const s = String(d || "").slice(0, 10); return !!s && s >= p.from && s <= p.to; };
+
+/* Admin targets are entered per month; a financial-year view scales them
+   by 12. All-time has no target. */
+const intelTargets = (settings, p) => {
+  const rev = +(settings && settings.monthRevenueTarget) || 0;
+  const camps = +(settings && settings.monthCampaignTarget) || 0;
+  const mult = p.months || 0;
+  return { revenue: rev * mult, campaigns: camps * mult, hasTarget: (rev > 0 || camps > 0) && mult > 0 };
+};
+
+/* ---- per-salesperson and team performance (Module 15) --------------
+   CRM metrics key on the lead owner (ownerEmail), which the server owns
+   cleanly. Campaign/revenue metrics key on who raised the campaign
+   (order.createdBy, a name) — the only link the data carries from a
+   booking back to a person; shown as "raised by". */
+const QUALIFIED_FROM = LEAD_STAGES.indexOf("Interested");
+const LEAD_WON = (l) => l.stage === "Converted / booked" || l.stage === "Campaign completed";
+
+const salesPerf = (db, settings, p) => {
+  const cfg = crmCfgOf(db);
+  const leadsAll = db.leads || [];
+  const ordersAll = db.orders || [];
+  const paidOn = (oid) => (db.payments || []).filter(x => x.orderId === oid).reduce((s, x) => s + (+x.amount || 0) + (+x.tds || 0), 0);
+
+  const row = (name, email) => {
+    const mine = leadsAll.filter(l => email ? l.ownerEmail === email : (l.ownerName === name && !l.ownerEmail));
+    const got = mine.filter(l => intelIn(l.created, p));
+    const contacted = got.filter(l => !!l.lastContact);
+    const qualified = got.filter(l => QUALIFIED_FROM >= 0 && LEAD_STAGES.indexOf(l.stage) >= QUALIFIED_FROM && l.stage !== "Lost / cancelled");
+    const won = mine.filter(l => LEAD_WON(l) && intelIn(l.closedAt || l.created, p));
+    const lost = mine.filter(l => l.stage === "Lost / cancelled" && intelIn(l.closedAt || l.created, p));
+    // first-response time: created -> first contact, in hours, over contacted leads in the period
+    let respH = 0, respN = 0;
+    got.forEach(l => { if (l.lastContact && l.created) { const h = (new Date(l.lastContact) - new Date(l.created)) / 3600000; if (h >= 0) { respH += h; respN++; } } });
+    const myOrders = ordersAll.filter(o => o.createdBy === name);
+    const quotes = myOrders.filter(o => o.qtNo && intelIn(o.qtDate || o.created, p));
+    const proformas = myOrders.filter(o => o.piNo && intelIn(o.piDate || o.created, p));
+    const confirmed = myOrders.filter(o => isConfirmed(o) && intelIn(o.confirmAt || o.created, p));
+    const revenue = confirmed.reduce((s, o) => s + campaignPnl(db, o).revenue, 0);
+    const collected = myOrders.reduce((s, o) => s + (db.payments || []).filter(x => x.orderId === o.id && intelIn(x.date, p)).reduce((t, x) => t + (+x.amount || 0), 0), 0);
+    return {
+      name, email,
+      leads: got.length, contacted: contacted.length, qualified: qualified.length,
+      won: won.length, lost: lost.length,
+      conv: got.length ? Math.round(won.length / got.length * 100) : 0,
+      respH: respN ? respH / respN : null,
+      quotes: quotes.length, proformas: proformas.length,
+      campaigns: confirmed.length, revenue, collected,
+    };
+  };
+
+  const team = (cfg.team || []).filter(t => t.email || t.name).map(t => row(t.name || t.email, t.email))
+    .sort((a, b) => b.revenue - a.revenue || b.won - a.won || b.leads - a.leads);
+
+  const totals = team.reduce((a, r) => {
+    a.leads += r.leads; a.contacted += r.contacted; a.qualified += r.qualified;
+    a.won += r.won; a.lost += r.lost; a.quotes += r.quotes; a.proformas += r.proformas;
+    a.campaigns += r.campaigns; a.revenue += r.revenue; a.collected += r.collected;
+    return a;
+  }, { leads: 0, contacted: 0, qualified: 0, won: 0, lost: 0, quotes: 0, proformas: 0, campaigns: 0, revenue: 0, collected: 0 });
+  totals.conv = totals.leads ? Math.round(totals.won / totals.leads * 100) : 0;
+
+  const lostMix = {};
+  leadsAll.filter(l => l.stage === "Lost / cancelled" && intelIn(l.closedAt || l.created, p))
+    .forEach(l => { const r = l.lostReason || "Other"; lostMix[r] = (lostMix[r] || 0) + 1; });
+
+  return { team, totals, lostMix };
+};
+
+const intelResp = (h) => h == null ? "—" : h < 1 ? Math.round(h * 60) + "m" : h < 24 ? h.toFixed(1) + "h" : (h / 24).toFixed(1) + "d";
+
+/* ---------- Sales performance screen ---------- */
+function SalesPerfSheet({ db, settings, onClose, onGo }) {
+  const [pk, setPk] = useState("month");
+  const p = intelPeriod(pk);
+  const S = salesPerf(db, settings, p);
+  const tgt = intelTargets(settings, p);
+  const attain = (actual, target) => target > 0 ? Math.round(actual / target * 100) : null;
+  const revAttain = attain(S.totals.revenue, tgt.revenue);
+  const campAttain = attain(S.totals.campaigns, tgt.campaigns);
+  const lostTotal = Object.values(S.lostMix).reduce((a, b) => a + b, 0);
+  return (
+    <Sheet title="Sales performance" onClose={onClose}>
+      <div className="vz-inline" style={{ gap:6, marginBottom:10, flexWrap:"wrap" }}>
+        {[["month","This month"],["fy","This FY"],["all","All time"]].map(([k, l]) => (
+          <button key={k} className={"vz-chip " + (pk === k ? "c-blue" : "c-grey")} onClick={() => setPk(k)}>{l}</button>
+        ))}
+        <span className="vz-meta" style={{ marginLeft:"auto" }}>{p.label}</span>
+      </div>
+
+      {tgt.hasTarget && (
+        <div className="vz-grid" style={{ marginBottom:12 }}>
+          {tgt.revenue > 0 && <IconStat icon="money" c={revAttain >= 100 ? "green" : "orange"} label="Revenue vs target"
+            value={inr(S.totals.revenue)} sub={"of " + inr(tgt.revenue) + " · " + (revAttain == null ? "—" : revAttain + "%")} />}
+          {tgt.campaigns > 0 && <IconStat icon="order" c={campAttain >= 100 ? "green" : "orange"} label="Campaigns vs target"
+            value={S.totals.campaigns} sub={"of " + tgt.campaigns + " · " + (campAttain == null ? "—" : campAttain + "%")} />}
+        </div>
+      )}
+      {!tgt.hasTarget && p.key !== "all" && (
+        <div className="vz-meta" style={{ marginBottom:10 }}>No monthly target set — add one in Settings to track attainment here.</div>
+      )}
+
+      <div className="vz-grid" style={{ marginBottom:12 }}>
+        <IconStat icon="user" c="blue" label="Leads" value={S.totals.leads} sub={S.totals.contacted + " contacted"} />
+        <IconStat icon="trendUp" c="green" label="Won" value={S.totals.won} sub={S.totals.conv + "% conversion"} />
+        <IconStat icon="money" c="green" label="Revenue raised" value={inr(S.totals.revenue)} sub={S.totals.campaigns + " campaigns"} />
+      </div>
+
+      <div className="vz-eyebrow" style={{ marginTop:0 }}>By salesperson</div>
+      {S.team.length === 0 && <Empty head="No sales team yet" sub="Add salespeople in CRM settings and their numbers appear here." />}
+      {S.team.map(r => (
+        <div className="vz-card" key={r.email || r.name} style={{ padding:"11px 13px" }}>
+          <div className="vz-row">
+            <div className="vz-title" style={{ fontSize:14 }}>{r.name}</div>
+            <b className="vz-money" style={{ fontSize:14 }}>{inr(r.revenue)}</b>
+          </div>
+          <div className="vz-inline" style={{ gap:6, flexWrap:"wrap", marginTop:6 }}>
+            <span className="vz-chip c-grey">{r.leads} leads</span>
+            <span className="vz-chip c-grey">{r.contacted} contacted</span>
+            <span className="vz-chip c-grey">{r.qualified} qualified</span>
+            <span className="vz-chip c-blue">{r.quotes} quotes</span>
+            <span className="vz-chip c-green">{r.won} won</span>
+            {r.lost > 0 && <span className="vz-chip c-red">{r.lost} lost</span>}
+            <span className="vz-chip c-grey">{r.conv}% conv</span>
+            <span className="vz-chip c-grey">resp {intelResp(r.respH)}</span>
+          </div>
+          <div className="vz-meta" style={{ marginTop:6 }}>
+            {r.campaigns} campaign{r.campaigns === 1 ? "" : "s"} raised · collected {inr(r.collected)} in period
+          </div>
+        </div>
+      ))}
+
+      {lostTotal > 0 && (
+        <>
+          <div className="vz-eyebrow">Why leads were lost · {lostTotal} in period</div>
+          <div className="vz-card">
+            {Object.entries(S.lostMix).sort((a, b) => b[1] - a[1]).map(([reason, n]) => (
+              <div className="vz-kv" key={reason}><span>{reason}</span><b>{n} · {Math.round(n / lostTotal * 100)}%</b></div>
+            ))}
+          </div>
+        </>
+      )}
+
+      <div className="vz-inline" style={{ marginTop:10 }}>
+        <button className="vz-chip c-blue" onClick={() => { onGo && onGo("leads"); onClose(); }}>Open the lead pipeline</button>
+      </div>
+      <div className="vz-meta" style={{ marginTop:10 }}>
+        Computed live from your records. CRM figures key on the lead owner; revenue and campaigns on who raised the campaign. Revenue excludes GST.
+      </div>
+    </Sheet>
+  );
+}
+
+/* ---------- Business overview (CEO dashboard) ---------- */
+function CeoSheet({ db, settings, perm, onClose, onGo, onOpenOrder, onSheet }) {
+  const [pk, setPk] = useState("month");
+  const p = intelPeriod(pk);
+  const paidOn = (oid) => (db.payments || []).filter(x => x.orderId === oid).reduce((s, x) => s + (+x.amount || 0) + (+x.tds || 0), 0);
+
+  const leads = (db.leads || []);
+  const gotLeads = leads.filter(l => intelIn(l.created, p));
+  const contacted = gotLeads.filter(l => !!l.lastContact).length;
+  const wonLeads = leads.filter(l => LEAD_WON(l) && intelIn(l.closedAt || l.created, p)).length;
+  const openPipe = leads.filter(LEAD_OPEN).length;
+  const conv = gotLeads.length ? Math.round(wonLeads / gotLeads.length * 100) : 0;
+
+  const orders = db.orders || [];
+  const quotes = orders.filter(o => o.qtNo && intelIn(o.qtDate || o.created, p)).length;
+  const proformas = orders.filter(o => o.piNo && intelIn(o.piDate || o.created, p)).length;
+  const confirmed = orders.filter(o => isConfirmed(o) && intelIn(o.confirmAt || o.created, p)).length;
+
+  const vehicles = db.vehicles || [];
+  const onRoad = vehicles.filter(v => v.status === "On road").length;
+  const workshop = vehicles.filter(v => v.status === "Workshop").length;
+  const bookedVeh = new Set(orders.filter(o => o.stage === "Running" || o.stage === "Advance paid").flatMap(o => o.vehicleIds || [])).size;
+  const available = Math.max(0, vehicles.length - onRoad - workshop);
+  const alerts = alertsFor(vehicles, settings, db.snoozes || {});
+
+  const fig = periodFigures(db, p.from, p.to);
+  const T = profitTotals(db, settings);
+  const rec = receivables(db, paidOn);
+
+  // campaigns that need attention: running past their end date
+  const todayS = today();
+  const delayed = orders.filter(o => o.stage === "Running" && o.end && String(o.end).slice(0, 10) < todayS);
+  const overduePay = (paymentAlertsFor(db, paidOn, settings.paymentLead ?? 2) || []).filter(a => a.level === "overdue");
+  const custOf = (o) => (db.vendors || []).find(v => v.id === o.vendorId);
+
+  const Stat = ({ icon, c, label, value, sub, go }) => (
+    <div onClick={go ? () => { go(); } : undefined} style={go ? { cursor:"pointer" } : undefined}>
+      <IconStat icon={icon} c={c} label={label} value={value} sub={sub} />
+    </div>
+  );
+
+  return (
+    <Sheet title="Business overview" onClose={onClose}>
+      <div className="vz-inline" style={{ gap:6, marginBottom:10, flexWrap:"wrap" }}>
+        {[["month","This month"],["fy","This FY"],["all","All time"]].map(([k, l]) => (
+          <button key={k} className={"vz-chip " + (pk === k ? "c-blue" : "c-grey")} onClick={() => setPk(k)}>{l}</button>
+        ))}
+        <span className="vz-meta" style={{ marginLeft:"auto" }}>{p.label}</span>
+      </div>
+
+      <div className="vz-eyebrow" style={{ marginTop:0 }}>Enquiries &amp; sales</div>
+      <div className="vz-grid">
+        <Stat icon="user" c="blue" label="Leads" value={gotLeads.length} sub={contacted + " contacted · " + conv + "% won"} go={() => { onGo && onGo("leads"); onClose(); }} />
+        <Stat icon="trendUp" c="green" label="Won" value={wonLeads} sub={openPipe + " still open"} />
+        <Stat icon="order" c="orange" label="Quotations" value={quotes} sub={proformas + " proformas"} go={() => { onGo && onGo("orders"); onClose(); }} />
+        <Stat icon="check" c="green" label="Campaigns confirmed" value={confirmed} sub="in period" go={() => { onGo && onGo("orders"); onClose(); }} />
+      </div>
+
+      <div className="vz-eyebrow">Fleet now</div>
+      <div className="vz-grid">
+        <Stat icon="fleet" c="green" label="Available" value={available} sub={"of " + vehicles.length + " vans"} go={() => { onGo && onGo("fleet"); onClose(); }} />
+        <Stat icon="fleet" c="orange" label="On road" value={onRoad} sub={bookedVeh + " booked"} />
+        <Stat icon="alert" c={workshop ? "red" : "green"} label="In workshop" value={workshop} sub="under maintenance" />
+        <Stat icon={alerts.length ? "alert" : "check"} c={alerts.length ? "red" : "green"} label="Paper alerts" value={alerts.length} sub="FC, insurance, PUC, permit" go={() => { onGo && onGo("fleet"); onClose(); }} />
+      </div>
+
+      {perm.money && (
+        <>
+          <div className="vz-eyebrow">Money · {p.label}</div>
+          <div className="vz-grid">
+            <IconStat icon="money" c="green" label="Revenue (ex-GST)" value={inr(fig.revenue)} sub="invoiced in period" />
+            <IconStat icon="wallet" c="green" label="Collected" value={inr(fig.collected)} sub={fig.tds > 0 ? inr(fig.tds) + " TDS" : "all modes"} />
+            <IconStat icon={rec.total > 0 ? "alert" : "check"} c={rec.total > 0 ? "red" : "green"} label="Receivables" value={inr(rec.total)} sub="owed now" />
+            <IconStat icon="money" c="orange" label="Expenses" value={inr(fig.spend.reduce((s, e) => s + (+e.amount || 0), 0) + fig.wages + fig.workshop)} sub="incl. wages & workshop" />
+          </div>
+          <div className="vz-eyebrow">Campaign profit · all campaigns</div>
+          <div className="vz-grid">
+            <IconStat icon="money" label="Revenue" value={inr(T.revenue)} sub="ex-GST" />
+            <IconStat icon="money" c="orange" label="Actual cost" value={inr(T.cost)} sub="captured" />
+            <IconStat icon="money" c={T.margin >= 0 ? "green" : "red"} label="Actual margin" value={inr(T.margin)} sub={T.marginPct + "%"} />
+            <div onClick={() => onSheet && onSheet({ type:"profitability" })} style={{ cursor:"pointer" }}>
+              <IconStat icon="trendUp" c="blue" label="Estimated margin" value={inr(T.estMargin)} sub="tap for detail" />
+            </div>
+          </div>
+        </>
+      )}
+
+      <div className="vz-eyebrow">Needs attention</div>
+      <div className="vz-card">
+        {perm.money && overduePay.length > 0 && (
+          <div className="vz-kv"><span>🔴 Payments overdue</span>
+            <button className="vz-chip c-red" onClick={() => onSheet && onSheet({ type:"paymentalerts" })}>{overduePay.length}</button></div>
+        )}
+        {delayed.length > 0 && (
+          <div className="vz-kv"><span>⏱ Campaigns past their end date</span><b>{delayed.length}</b></div>
+        )}
+        {alerts.length > 0 && (
+          <div className="vz-kv"><span>🚐 Vehicle papers due/overdue</span>
+            <button className="vz-chip c-yellow" onClick={() => { onGo && onGo("fleet"); onClose(); }}>{alerts.length}</button></div>
+        )}
+        {perm.money && rec.overdue > 0 && (
+          <div className="vz-kv"><span>💸 Receivables past due</span>
+            <button className="vz-chip c-red" onClick={() => onSheet && onSheet({ type:"receivables" })}>{inr(rec.overdue)}</button></div>
+        )}
+        {(delayed.length > 0) && delayed.slice(0, 4).map(o => {
+          const c = custOf(o);
+          return (
+            <button className="vz-tapcard" key={o.id} style={{ width:"100%", marginTop:6 }} onClick={() => { onOpenOrder && onOpenOrder(o.id); onClose(); }}>
+              <div className="vz-title" style={{ fontSize:13.5 }}>{c ? c.name : "—"} · {o.title || o.no}</div>
+              <div className="vz-meta">Ended {dmy(o.end)} · still marked Running</div>
+            </button>
+          );
+        })}
+        {overduePay.length === 0 && delayed.length === 0 && alerts.length === 0 && (!perm.money || rec.overdue === 0) && (
+          <div className="vz-meta">Nothing flagged — payments on schedule, no campaigns overrunning, papers in order.</div>
+        )}
+      </div>
+
+      <div className="vz-meta" style={{ marginTop:10 }}>
+        Computed live from your records for {p.label}. Fleet figures are as of now. {perm.money ? "" : "Money and profit figures are hidden for your role. "}Tap a tile or row to drill in.
+      </div>
+    </Sheet>
+  );
+}
+
+/* ---------- Ask (read-only, permission-aware assistant) ----------
+   Answers only from the data, for a fixed set of intents. It never
+   invents a value: an intent it cannot match gets an honest list of
+   what it can answer, and money intents are refused when the user has
+   no money access. No write path exists here. */
+function AssistantSheet({ db, settings, perm, onClose, onGo, onSheet }) {
+  const [pk, setPk] = useState("month");
+  const [q, setQ] = useState("");
+  const [asked, setAsked] = useState("");
+  const p = intelPeriod(pk);
+  const paidOn = (oid) => (db.payments || []).filter(x => x.orderId === oid).reduce((s, x) => s + (+x.amount || 0) + (+x.tds || 0), 0);
+
+  const SUGGEST = [
+    "Revenue this period", "What's outstanding?", "Diesel spend", "Top salesperson",
+    "Vans available now", "Leads and conversion", "Overdue payments", "Profit margin",
+  ];
+
+  const answer = (text) => {
+    const s = String(text || "").toLowerCase().trim();
+    if (!s) return null;
+    const money = (body) => perm.money ? body() : { head: "That's a money figure", body: "Your role doesn't have access to money and payment figures, so I can't show that.", tone: "grey" };
+    const fig = () => periodFigures(db, p.from, p.to);
+
+    // fleet (no money needed)
+    if (/\b(van|vans|vehicle|vehicles|fleet|available|free|on road|idle)\b/.test(s)) {
+      const v = db.vehicles || [];
+      const onRoad = v.filter(x => x.status === "On road").length;
+      const ws = v.filter(x => x.status === "Workshop").length;
+      const free = Math.max(0, v.length - onRoad - ws);
+      return { head: free + " of " + v.length + " vans are free right now",
+        body: onRoad + " on road, " + ws + " in the workshop. Fleet status is as of now, not the period.",
+        go: ["Open Fleet", () => { onGo("fleet"); onClose(); }], tone: "blue" };
+    }
+    if (/\b(overdue)\b/.test(s)) return money(() => {
+      const od = (paymentAlertsFor(db, paidOn, settings.paymentLead ?? 2) || []).filter(a => a.level === "overdue");
+      const short = od.reduce((t, a) => t + (+a.short || 0), 0);
+      return { head: od.length + " campaign" + (od.length === 1 ? "" : "s") + " overdue on payment",
+        body: od.length ? inr(short) + " short in total." : "Every advance and midpoint balance is on schedule.",
+        go: od.length ? ["See overdue", () => onSheet({ type:"paymentalerts" })] : null, tone: od.length ? "red" : "green" };
+    });
+    if (/\b(outstand\w*|owe\w*|receivabl\w*|pending|balance due|to collect)\b/.test(s)) return money(() => {
+      const r = receivables(db, paidOn);
+      return { head: inr(r.total) + " outstanding from customers",
+        body: (r.overdue > 0 ? inr(r.overdue) + " of it is past due. " : "None of it is past due yet. ") + "This is owed now, not period-bound.",
+        go: ["Open receivables", () => onSheet({ type:"receivables" })], tone: r.overdue > 0 ? "red" : "blue" };
+    });
+    if (/\b(diesel|fuel|petrol)\b/.test(s)) return money(() => {
+      const f = fig();
+      const amt = (f.byCat["Diesel"] || 0) + (f.byCat["Fuel"] || 0) + (f.byCat["Petrol"] || 0);
+      return { head: inr(amt) + " on diesel/fuel in " + p.label,
+        body: amt ? "From expenses tagged Diesel/Fuel in the period." : "No diesel or fuel expense recorded in this period.", tone: "blue" };
+    });
+    if (/\b(expense\w*|spend\w*|spent|cost\w*|outgoing\w*)\b/.test(s)) return money(() => {
+      const f = fig();
+      const total = f.spend.reduce((t, e) => t + (+e.amount || 0), 0);
+      const top = Object.entries(f.byCat).sort((a, b) => b[1] - a[1])[0];
+      return { head: inr(total) + " of expenses in " + p.label,
+        body: (top ? "Biggest category: " + top[0] + " at " + inr(top[1]) + ". " : "") + "Wages " + inr(f.wages) + ", workshop " + inr(f.workshop) + " are counted separately.",
+        tone: "orange" };
+    });
+    if (/\b(collect\w*|receiv\w*|receipt\w*)\b/.test(s)) return money(() => {
+      const f = fig();
+      return { head: inr(f.collected) + " collected in " + p.label,
+        body: f.tds > 0 ? inr(f.tds) + " TDS was also deducted by customers." : "Across all payment modes.", tone: "green" };
+    });
+    if (/\b(profit\w*|margin\w*)\b/.test(s)) return money(() => {
+      const T = profitTotals(db, settings);
+      return { head: inr(T.margin) + " actual margin (" + T.marginPct + "% of revenue)",
+        body: "On revenue of " + inr(T.revenue) + " ex-GST against " + inr(T.cost) + " of captured cost, all campaigns. Estimated margin " + inr(T.estMargin) + ".",
+        go: ["Campaign profitability", () => onSheet({ type:"profitability" })], tone: T.margin >= 0 ? "green" : "red" };
+    });
+    if (/\b(top|best)\b.*\b(sales|salesperson|rep|seller)\b|\b(salesperson|sales rep)\b.*\b(revenue|best|top)\b|who sold|who.*most/.test(s)) {
+      if (!perm.leadsAll && !perm.money) return { head: "That needs team access", body: "Your role only sees your own leads, so I can't compare salespeople.", tone: "grey" };
+      const S = salesPerf(db, settings, p);
+      const t = S.team[0];
+      return { head: t ? t.name + " leads on " + inr(t.revenue) : "No sales team set up yet",
+        body: t ? t.won + " won · " + t.leads + " leads · " + t.conv + "% conversion in " + p.label + "." : "Add salespeople in CRM settings.",
+        go: ["Sales performance", () => onSheet({ type:"salesperf" })], tone: "blue" };
+    }
+    if (/\b(lead\w*|enquir\w*|conversion|convert\w*)\b/.test(s)) {
+      const got = (db.leads || []).filter(l => intelIn(l.created, p));
+      const won = (db.leads || []).filter(l => LEAD_WON(l) && intelIn(l.closedAt || l.created, p)).length;
+      const conv = got.length ? Math.round(won / got.length * 100) : 0;
+      return { head: got.length + " leads in " + p.label + ", " + conv + "% converted",
+        body: won + " won so far. " + (db.leads || []).filter(LEAD_OPEN).length + " leads are still open overall.",
+        go: ["Open leads", () => { onGo("leads"); onClose(); }], tone: "blue" };
+    }
+    if (/\b(revenue\w*|sales|turnover|income)\b/.test(s)) return money(() => {
+      const f = fig();
+      return { head: inr(f.revenue) + " revenue in " + p.label,
+        body: "Invoiced excluding GST. " + inr(f.collected) + " collected in the same period.", tone: "green" };
+    });
+    return null;
+  };
+
+  const res = asked ? answer(asked) : null;
+  const ask = (text) => { setAsked(text); setQ(text); };
+  const toneColor = { green:"#178951", red:"#E5484D", orange:"#B06A00", blue:"var(--ink)", grey:"var(--muted)" };
+
+  return (
+    <Sheet title="Ask" onClose={onClose}>
+      <div className="vz-meta" style={{ marginTop:-6, marginBottom:8 }}>
+        A read-only assistant. It answers only from your live records for the chosen period and never invents a figure. It can't change anything.
+      </div>
+      <div className="vz-inline" style={{ gap:6, marginBottom:10, flexWrap:"wrap" }}>
+        {[["month","This month"],["fy","This FY"],["all","All time"]].map(([k, l]) => (
+          <button key={k} className={"vz-chip " + (pk === k ? "c-blue" : "c-grey")} onClick={() => setPk(k)}>{l}</button>
+        ))}
+        <span className="vz-meta" style={{ marginLeft:"auto" }}>{p.label}</span>
+      </div>
+      <form onSubmit={e => { e.preventDefault(); ask(q); }}>
+        <input className="vz-search" value={q} onChange={e => setQ(e.target.value)} placeholder="Ask about revenue, leads, vans, outstanding…" />
+      </form>
+
+      {res && (
+        <div className="vz-card" style={{ borderLeft:"3px solid " + (toneColor[res.tone] || "var(--ink)") }}>
+          <div className="vz-title" style={{ fontSize:15, color: toneColor[res.tone] || "var(--ink)" }}>{res.head}</div>
+          <div className="vz-meta" style={{ marginTop:4 }}>{res.body}</div>
+          {res.go && <button className="vz-chip c-blue" style={{ marginTop:8 }} onClick={res.go[1]}>{res.go[0]}</button>}
+          <div className="vz-meta" style={{ marginTop:8, fontSize:11 }}>Computed live from your records · {p.label}</div>
+        </div>
+      )}
+      {asked && !res && (
+        <div className="vz-card" style={{ background:"#FFFBEA", borderColor:"#F5DFA0" }}>
+          <div className="vz-title" style={{ fontSize:14 }}>I can't answer that from your records yet</div>
+          <div className="vz-meta" style={{ marginTop:4 }}>I won't guess. Try one of the questions below — those I can compute exactly.</div>
+        </div>
+      )}
+
+      <div className="vz-eyebrow">Try</div>
+      <div className="vz-inline" style={{ gap:6, flexWrap:"wrap" }}>
+        {SUGGEST.map(x => <button key={x} className="vz-chip c-grey" onClick={() => ask(x)}>{x}</button>)}
+      </div>
+    </Sheet>
+  );
+}
 
 /* A running bank/cash position, for the Finance Dashboard's period picker.
    There is no bank feed, so it starts from one figure the Director types in
@@ -4191,16 +5936,12 @@ const bankBookBalance = (db, uptoISO) => {
    written at a different split (rare, but the field exists) never disagrees
    with what this screen demands. */
 const paymentMilestones = (o, v) => {
-  if (!o) return null;
-  const m = orderMath(o);
-  const { start, end } = effectiveWindow(o);
-  const days = m.days || spanDays(start, end) || 0;
-  if (days <= 0) return null;
-  const mid = addDays(start, Math.floor(days / 2));
-  return [
-    { key:"advance", label:"Advance before the vans go out", dueOn: start, cum: m.advance || 0 },
-    { key:"mid", label:"Balance by the campaign's midpoint", dueOn: mid, cum: m.total },
-  ];
+  if (!o || orderMath(o).total <= 0) return null;
+  const sch = scheduleOf(o);
+  if (!sch.length) return null;
+  // Collapse to the alert engine's shape: one checkpoint per instalment,
+  // its cumulative amount so "collected so far" clears them in order.
+  return sch.map(m => ({ key: m.id, label: m.label, dueOn: m.dueOn, cum: m.cum }));
 };
 
 /* One alert per campaign — whichever milestone is first still unmet. A
@@ -7229,6 +8970,7 @@ function VibeCRM() {
   const setMode = (v) => setDb(d => ({ ...d, role: v }));
   const [gate, setGate] = useState({ step:"choose", userId:"", name:"", pin:"", pin2:"" });
   const [tab, setTab] = useState("home");
+  const [leadView, setLeadView] = useState("open");   // which slice of the pipeline the Leads page is showing
   const [sheet, setSheet] = useState(null);
   const [send, setSend] = useState(null);
   const [fleetView, setFleetView] = useState("vehicles");
@@ -7242,6 +8984,7 @@ function VibeCRM() {
   const [dashCampaignId, setDashCampaignId] = useState("");
   const [pickVeh, setPickVeh] = useState("");
   const [fieldVeh, setFieldVeh] = useState("");
+  const [fieldView, setFieldView] = useState("photos");
   const [q, setQ] = useState("");
   const [openOrder, setOpenOrder] = useState(null);
   const [openProof, setOpenProof] = useState(null);
@@ -7422,7 +9165,12 @@ function VibeCRM() {
   // Ask the server whether an admin exists yet (login) or needs first-time setup.
   useEffect(() => {
     if (!loaded) return;
-    apiGet("admin_status.php").then(r => { if (r) setAdminCfg(r); });
+    apiGet("admin_status.php").then(r => {
+      if (!r) return;
+      setAdminCfg(r);
+      if (r.me && r.me.email) setDb(d => (d.adminToken && (d.adminEmail !== r.me.email || d.adminRole !== r.me.role)
+        ? { ...d, adminEmail: r.me.email, adminRole: r.me.role || d.adminRole, adminName: r.me.name || d.adminName } : d));
+    });
   }, [loaded, gate.step, db.adminToken]);
 
   // Razorpay setup state, refreshed when Settings or the payment-link sheet opens.
@@ -7769,7 +9517,20 @@ function VibeCRM() {
   }, [loaded, mode, db.adminToken, locked, perm.money, stats.paymentAlerts, db.settings.paymentAlertSound, db.settings.browserAlerts]);
 
   /* ---------- send helpers ---------- */
-  const logSend = (order, kind, channel) => put("orders", { ...order, sends: [{ id: uid(), kind, channel, at: new Date().toISOString() }, ...(order.sends || [])] });
+  const logSend = (order, kind, channel) => {
+    const now = new Date().toISOString();
+    const rec = { ...order, sends: [{ id: uid(), kind, channel, at: now }, ...(order.sends || [])] };
+    // A quotation or proforma is kept as issued, so a later price change never
+    // silently rewrites a document the customer already has in hand.
+    if (/quotation|proforma/i.test(kind)) {
+      const mm = orderMath(order), dk = /proforma/i.test(kind) ? "proforma" : "quotation";
+      const ver = { id: uid(), kind, no: docNoOf(order, dk), at: now, channel,
+        rate:+order.rate||0, vehicles:+order.vehicles||0, days:mm.days, base:mm.base, extras:mm.extras,
+        discount:mm.discount||0, flex:+order.flex||0, gst:!!order.gst, total:mm.total };
+      rec.docVersions = [ver, ...(order.docVersions || [])].slice(0, 50);
+    }
+    put("orders", rec);
+  };
 
   const KIND_TITLE = { quotation: "Quotation", proforma: "Proforma invoice", invoice: "Tax invoice" };
   /* Send one document of the pipeline as text. The proforma only goes out
@@ -8299,6 +10060,17 @@ function VibeCRM() {
         {!perm.money && <IconStat icon="alert" c={stats.alerts.length ? "red" : "green"} label="Papers due" value={stats.alerts.length} sub="FC, insurance, PUC, permit" />}
       </div>
 
+      {(perm.leadsAll || perm.money) && (
+        <div className="vz-card">
+          <div className="vz-eyebrow" style={{ marginTop:0 }}>Intelligence</div>
+          <div className="vz-inline" style={{ gap:8, flexWrap:"wrap" }}>
+            <button className="vz-btn alt" style={{ margin:0 }} onClick={() => setSheet({ type:"ceo" })}>Business overview</button>
+            <button className="vz-btn alt" style={{ margin:0 }} onClick={() => setSheet({ type:"salesperf" })}>Sales performance</button>
+            <button className="vz-btn alt" style={{ margin:0 }} onClick={() => setSheet({ type:"askai" })}>Ask</button>
+          </div>
+        </div>
+      )}
+
       {db.vehicles.length > 0 && (() => {
         const idle = Math.max(0, db.vehicles.length - stats.onRoad - stats.workshop);
         return (
@@ -8621,6 +10393,186 @@ function VibeCRM() {
     );
   };
 
+  /* Phase 5 — saving a workshop job. Jobs are device-local, so if a job
+     takes the vehicle off the road we also stamp the window onto the
+     synced vehicle record (offRoadFrom / offRoadUntil). That is what the
+     allocation gate reads, so downtime blocks bookings on every device.
+     A window entirely in the past clears any stale off-road state. */
+  const saveFleetJob = (job) => {
+    put("jobs", job);
+    if (job.downFrom || job.downUntil) {
+      const veh = db.vehicles.find(v => v.id === job.vehicleId);
+      if (veh) {
+        const current = isOffRoadOn(veh, today()) ||
+          (job.downFrom && String(job.downFrom).slice(0, 10) <= today() &&
+           (!job.downUntil || String(job.downUntil).slice(0, 10) >= today())) ||
+          (!!job.downFrom && !job.downUntil);
+        put("vehicles", {
+          ...veh,
+          offRoadFrom: job.downFrom || "",
+          offRoadUntil: job.downUntil || "",
+          status: current ? "Workshop" : (veh.status === "Workshop" ? "Idle" : veh.status),
+        });
+      }
+    }
+    setSheet(null);
+  };
+
+  /* ---- Phase 6 Operations: handlers (fabrication, inventory, evidence) ---- */
+  const saveStockItem = (x) => { put("stockItems", x); logAudit("Material saved", "stockitem", x.id, x.name); setSheet(null); };
+  const deleteStockItem = (id) => { const it = (db.stockItems || []).find(i => i.id === id); drop("stockItems", id); logAudit("Material deleted", "stockitem", id, it ? it.name : id); setSheet(null); };
+  const saveStockMove = (m) => {
+    put("stockMoves", m);
+    const it = (db.stockItems || []).find(i => i.id === m.itemId);
+    logAudit("Stock " + m.type, "stockitem", m.itemId, (it ? it.name : m.itemId) + " " + (moveSigned(m) > 0 ? "+" : "") + moveSigned(m) + (it ? " " + it.unit : "") + (m.ref ? " (" + m.ref + ")" : ""));
+    setSheet(null);
+  };
+  const saveFabJob = (j) => {
+    put("fabJobs", j);
+    const o = (db.orders || []).find(x => x.id === j.orderId);
+    logAudit("Fabrication job saved", "order", j.orderId, (o ? o.no : "") + " · " + j.stage + " · actual " + inr(fabActual(j)));
+    setSheet(null);
+  };
+  const deleteFabJob = (id) => { drop("fabJobs", id); setSheet(null); };
+
+  /* Issue a fab job's material: posts Issue (+ Wastage) moves that reduce the
+     linked item's stock, once, and stamps the job. Over the admin threshold it
+     needs a manager/admin. This is the auditable stock reduction. */
+  const issueFabMaterial = (job) => {
+    if (job.materialIssued) { setToast("Material already issued for this job"); return; }
+    if (!job.itemId) { setToast("Pick a material on the job first"); return; }
+    if (fabNeedsApproval(db.settings, job) && !perm.fleetEdit) { setToast("A manager or admin must approve this material issue"); return; }
+    const item = (db.stockItems || []).find(i => i.id === job.itemId);
+    if (!item) { setToast("Material not found"); return; }
+    const o = (db.orders || []).find(x => x.id === job.orderId);
+    const veh = (db.vehicles || []).find(v => v.id === job.vehicleId);
+    const ref = (o ? o.no : "") + (veh ? " · " + veh.plate : "");
+    const base = { itemId: item.id, date: today(), fabJobId: job.id, by: meId.name };
+    if (+job.matQty > 0) put("stockMoves", { ...base, id: uid(), type: "Issue", qty: +job.matQty, ref: "Fab " + ref, note: "Fabrication material" });
+    if (+job.wastageQty > 0) put("stockMoves", { ...base, id: uid(), type: "Wastage", qty: +job.wastageQty, ref: "Fab " + ref, note: "Fabrication wastage" });
+    put("fabJobs", { ...job, materialIssued: true, approvedBy: fabNeedsApproval(db.settings, job) ? meId.name : (job.approvedBy || "") });
+    const tot = (+job.matQty || 0) + (+job.wastageQty || 0);
+    logAudit("Fab material issued", "order", job.orderId, item.name + " ×" + tot + " " + item.unit + (ref ? " (" + ref + ")" : ""));
+    setToast("Stock issued: " + item.name + " ×" + tot + " " + item.unit);
+  };
+
+  /* Tick/untick a campaign deployment or return checklist item. */
+  const toggleOrderCheck = (o, field, label) => put("orders", toggleCheck(o, field, label));
+
+  /* Inventory surface (a seg on the Field page). */
+  const InventoryView = () => {
+    const items = db.stockItems || [];
+    const low = lowStockItems(db);
+    const totalVal = items.reduce((s, it) => s + stockValue(db.stockMoves, it), 0);
+    const moves = [...(db.stockMoves || [])].sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, 12);
+    return (
+      <>
+        <div className="vz-grid" style={{ marginBottom:10 }}>
+          <IconStat icon="fleet" label="Materials" value={items.length} sub="in the store" />
+          <IconStat icon="alert" c={low.length ? "red" : "green"} label="Low on stock" value={low.length} sub="at/below reorder" />
+          <IconStat icon="money" c="blue" label="Stock value" value={inr(totalVal)} sub="at unit cost" />
+        </div>
+        <div className="vz-inline" style={{ marginBottom:10, gap:8 }}>
+          <button className="vz-btn" style={{ flex:1 }} onClick={() => setSheet({ type:"stockitem" })}>+ Material</button>
+          <button className="vz-btn" style={{ flex:1 }} disabled={!items.length} onClick={() => setSheet({ type:"stockmove" })}>+ Movement</button>
+        </div>
+        {low.length > 0 && (
+          <div className="vz-card" style={{ borderLeft:"3px solid #E5484D", marginBottom:10 }}>
+            <div className="vz-title" style={{ fontSize:13, marginBottom:4 }}>Reorder soon</div>
+            {low.map(it => <div className="vz-kv" key={it.id}><span>{it.name}</span><b style={{ color:"#E5484D" }}>{stockLevel(db.stockMoves, it.id)} {it.unit}</b></div>)}
+          </div>
+        )}
+        <div className="vz-eyebrow">Materials</div>
+        {items.length === 0 && <Empty head="No materials yet" sub="Add flex, vinyl, inks and other consumables." />}
+        {items.map(it => {
+          const lvl = stockLevel(db.stockMoves, it.id), lowIt = isLowStock(db.stockMoves, it);
+          return (
+            <div className="vz-card" key={it.id}>
+              <div className="vz-row">
+                <div><div className="vz-title">{it.name}</div><div className="vz-meta">{it.category}{it.supplier ? " · " + it.supplier : ""}</div></div>
+                <div style={{ textAlign:"right" }}>
+                  <Chip c={lowIt ? "c-red" : "c-green"}>{lvl} {it.unit}</Chip>
+                  <div className="vz-meta" style={{ marginTop:4 }}>{inr(stockValue(db.stockMoves, it))}</div>
+                </div>
+              </div>
+              <div className="vz-inline" style={{ marginTop:8, gap:6, flexWrap:"wrap", alignItems:"center" }}>
+                <button className="vz-chip c-blue" onClick={() => setSheet({ type:"stockmove", itemId:it.id })}>Movement</button>
+                <button className="vz-chip c-grey" onClick={() => setSheet({ type:"stockitem", data:it })}>Edit</button>
+                <span className="vz-meta">reorder at {it.reorderLevel || "—"}</span>
+              </div>
+            </div>
+          );
+        })}
+        <div className="vz-eyebrow">Recent movements</div>
+        {moves.length === 0 && <div className="vz-meta">No movements yet.</div>}
+        {moves.map(m => {
+          const it = items.find(x => x.id === m.itemId), sg = moveSigned(m);
+          return (
+            <div className="vz-kv" key={m.id}>
+              <span>{dmy(m.date)} · {m.type} · {it ? it.name : "—"}{m.ref ? " · " + m.ref : ""}</span>
+              <b style={{ color: sg < 0 ? "#E5484D" : "#178951" }}>{sg > 0 ? "+" : ""}{sg} {it ? it.unit : ""}</b>
+            </div>
+          );
+        })}
+      </>
+    );
+  };
+
+  /* Fabrication block inside a campaign's detail. */
+  const FabSection = (o) => {
+    const { jobs, charged, actual, margin } = fabSummary(db, o);
+    return (
+      <>
+        <div className="vz-eyebrow">Fabrication <button onClick={() => setSheet({ type:"fabjob", orderId:o.id })}>+ Job</button></div>
+        <div className="vz-card">
+          <div className="vz-kv"><span>Charged to customer</span><b className="vz-money">{inr(charged)}</b></div>
+          <div className="vz-kv"><span>Actual cost ({jobs.length} job{jobs.length === 1 ? "" : "s"})</span><b className="vz-money">{inr(actual)}</b></div>
+          <div className="vz-kv" style={{ borderBottom:"none" }}><span style={{ fontWeight:700 }}>Margin</span><b className="vz-money" style={{ color: margin >= 0 ? "#178951" : "#E5484D" }}>{inr(margin)}</b></div>
+        </div>
+        {jobs.length === 0 && <div className="vz-meta" style={{ marginBottom:6 }}>No fabrication jobs yet.</div>}
+        {jobs.map(j => {
+          const v = db.vehicles.find(x => x.id === j.vehicleId), it = db.stockItems.find(x => x.id === j.itemId);
+          return (
+            <div className="vz-card" key={j.id}>
+              <div className="vz-row">
+                <div><div className="vz-title" style={{ fontSize:13 }}>{v ? v.plate : "Unassigned"}</div>
+                  <div className="vz-meta">{j.spec ? j.spec.slice(0, 48) : "(no spec)"}{it ? " · " + it.name + " ×" + (j.matQty || 0) + " " + it.unit : ""}</div></div>
+                <Chip c={FAB_STAGE_CHIP[j.stage] || "c-grey"}>{j.stage}</Chip>
+              </div>
+              <div className="vz-inline" style={{ marginTop:8, gap:6, flexWrap:"wrap", alignItems:"center" }}>
+                {j.customerApproved && <span className="vz-chip c-green">Design ✓</span>}
+                {j.qcPassed && <span className="vz-chip c-green">QC ✓</span>}
+                <span className="vz-meta">actual {inr(fabActual(j))}</span>
+                {!j.materialIssued && j.itemId && (+j.matQty || +j.wastageQty) > 0 && <button className="vz-chip c-yellow" onClick={() => issueFabMaterial(j)}>Issue material</button>}
+                {j.materialIssued && <span className="vz-chip c-blue">Material issued</span>}
+                <button className="vz-chip c-grey" onClick={() => setSheet({ type:"fabjob", orderId:o.id, data:j })}>Edit</button>
+              </div>
+            </div>
+          );
+        })}
+      </>
+    );
+  };
+
+  /* Deployment & return checklist block inside a campaign's detail. */
+  const ChecklistSection = (o) => {
+    const rows = (field, labels) => labels.map(lbl => (
+      <label className="vz-check" key={lbl} style={{ marginBottom:4 }}>
+        <input type="checkbox" checked={checkDone(o, field, lbl)} onChange={() => toggleOrderCheck(o, field, lbl)} />{lbl}
+      </label>
+    ));
+    const dep = deployCheckOf(db.settings), ret = returnCheckOf(db.settings);
+    const depN = (o.deployDone || []).length, retN = (o.returnDone || []).length;
+    return (
+      <>
+        <div className="vz-eyebrow">Deployment checklist <span style={{ textTransform:"none", letterSpacing:0 }}>{depN}/{dep.length}</span></div>
+        {rows("deployDone", dep)}
+        <div className="vz-eyebrow">Return checklist <span style={{ textTransform:"none", letterSpacing:0 }}>{retN}/{ret.length}</span></div>
+        {rows("returnDone", ret)}
+      </>
+    );
+  };
+
   const OrderDetail = () => {
     const o = orderOf(openOrder);
     if (!o) return null;
@@ -8628,7 +10580,18 @@ function VibeCRM() {
     const idx = ORDER_STAGES.indexOf(o.stage);
     const assigned = o.vehicleIds || [];
     const proofs = db.proofs.filter(p => p.orderId === o.id);
-    const toggleVeh = (id) => put("orders", { ...o, vehicleIds: assigned.includes(id) ? assigned.filter(x => x !== id) : [...assigned, id] });
+    const vehWin = effectiveWindow(o);
+    const toggleVeh = (id) => {
+      if (assigned.includes(id)) { put("orders", { ...o, vehicleIds: assigned.filter(x => x !== id) }); return; }
+      const veh = db.vehicles.find(x => x.id === id);
+      const av = vehicleAvailability(veh, db.orders, vehWin.start, vehWin.end, db.settings, o.id);
+      if (!av.free) {
+        const plate = veh.plate.replace(/\s/g, "").slice(-4);
+        setToast(plate + " \u2014 " + (av.reason === "compliance" ? "papers expired/missing: " : av.reason === "booked" ? "already booked " : "") + av.detail);
+        return;
+      }
+      put("orders", { ...o, vehicleIds: [...assigned, id] });
+    };
     return (
       <Sheet title={o.title} onClose={() => setOpenOrder(null)}>
         <div className="vz-meta" style={{ marginTop:-8, marginBottom:12 }}>{o.no} · {v ? v.name : "—"} · raised {dmy(o.created || o.start)}</div>
@@ -8664,12 +10627,19 @@ function VibeCRM() {
 
         <div className="vz-eyebrow">Vehicles on this campaign <span style={{ textTransform:"none", letterSpacing:0 }}>{assigned.length}/{o.vehicles}</span></div>
         <div style={{ display:"flex", flexWrap:"wrap", gap:6, marginBottom:8 }}>
-          {db.vehicles.map(veh => (
-            <button key={veh.id} onClick={() => toggleVeh(veh.id)}
-              className={"vz-chip " + (assigned.includes(veh.id) ? "c-green" : "c-grey")}
-              style={{ fontFamily:"var(--mono)", fontSize:10.5 }}>{veh.plate.replace(/\s/g, "").slice(-4)}</button>
-          ))}
+          {db.vehicles.map(veh => {
+            const on = assigned.includes(veh.id);
+            const av = on ? { free:true } : vehicleAvailability(veh, db.orders, vehWin.start, vehWin.end, db.settings, o.id);
+            const cls = on ? "c-green" : av.free ? "c-grey" : av.reason === "compliance" ? "c-red" : "c-yellow";
+            const mark = on ? "" : av.free ? "" : av.reason === "compliance" ? " \u26a0" : av.reason === "offroad" ? " \ud83d\udd27" : " \u2022";
+            return (
+              <button key={veh.id} onClick={() => toggleVeh(veh.id)} title={av.free ? "" : av.detail}
+                className={"vz-chip " + cls}
+                style={{ fontFamily:"var(--mono)", fontSize:10.5 }}>{veh.plate.replace(/\s/g, "").slice(-4)}{mark}</button>
+            );
+          })}
         </div>
+        <div className="vz-meta" style={{ marginTop:-4, marginBottom:8 }}>Grey free · green on this campaign · red &amp; ⚠ papers expired (blocked) · yellow busy: • booked, 🔧 in the workshop, for {dmy(vehWin.start)}–{dmy(vehWin.end)}.</div>
 
         <div className="vz-eyebrow">Photo proof <span style={{ textTransform:"none", letterSpacing:0 }}>{proofs.length} shots</span></div>
         {proofs.length === 0 && <div className="vz-meta" style={{ marginBottom:6 }}>No photos submitted from the field yet.</div>}
@@ -8678,6 +10648,17 @@ function VibeCRM() {
             <img key={p.id} className="vz-thumb sm" src={pics[p.photoId] || p.photoUrl} alt="" onClick={() => { setOpenOrder(null); setOpenProof(p.id); }} />
           ) : null)}
         </div>
+
+        {FabSection(o)}
+        {ChecklistSection(o)}
+
+        <div className="vz-eyebrow">Payment schedule <button onClick={() => setSheet({ type:"payschedule", id:o.id })}>Edit</button></div>
+        {milestoneState(o, paidOn(o.id)).rows.map(mr => (
+          <div className="vz-kv" key={mr.id}>
+            <span>{mr.met ? "✓ " : ""}{mr.label} · due {dmy(mr.dueOn)}</span>
+            <b className="vz-money" style={{ color: mr.met ? "#128A4B" : undefined }}>{inr(mr.paid)} / {inr(mr.amount)}</b>
+          </div>
+        ))}
 
         {perm.money && <>
           <div className="vz-eyebrow">Payments</div>
@@ -8689,6 +10670,7 @@ function VibeCRM() {
 
         <div className="vz-inline" style={{ marginTop:14 }}>
           <button className="vz-btn alt" onClick={() => { setOpenOrder(null); setSheet({ type:"order", data:o }); }}>Edit</button>
+          {(o.docVersions || []).length > 0 && <button className="vz-btn alt" onClick={() => { setOpenOrder(null); setSheet({ type:"docversions", id:o.id }); }}>Documents sent · {(o.docVersions || []).length}</button>}
           {perm.del && <button className="vz-btn warn" onClick={() => {
             const got = db.payments.filter(p => p.orderId === o.id);
             if (got.length) { setToast("Delete the " + got.length + " payment(s) on this campaign first"); return; }
@@ -8769,6 +10751,11 @@ function VibeCRM() {
     const latest = db.proofs.length ? db.proofs.reduce((mx, p) => (p.at > mx ? p.at : mx), db.proofs[0].at) : null;
     return (
       <>
+        <div className="vz-seg" style={{ marginBottom:10 }}>
+          <button data-on={fieldView !== "inventory" ? "1" : "0"} onClick={() => setFieldView("photos")}>Photo evidence</button>
+          <button data-on={fieldView === "inventory" ? "1" : "0"} onClick={() => setFieldView("inventory")}>Materials &amp; stock</button>
+        </div>
+        {fieldView === "inventory" ? <InventoryView /> : <>
         {db.proofs.length > 0 && (
           <div className="vz-grid" style={{ marginBottom:10 }}>
             <IconStat icon="camera" label="Photos on file" value={db.proofs.length} sub="geo-stamped" />
@@ -8833,6 +10820,7 @@ function VibeCRM() {
             </div>
           ));
         })()}
+        </>}
       </>
     );
   };
@@ -9003,6 +10991,21 @@ function VibeCRM() {
                 </div>
               </div>
             </div>
+            {(() => {
+              const block = complianceState(v, db.settings);
+              const off = isOffRoadOn(v, today());
+              const mc = maintCost(db.jobs, v.id);
+              const ns = nextService(db.jobs, v.id);
+              if (block.ok && !off && !ns && mc.count === 0) return null;
+              return (
+                <div className="vz-inline" style={{ flexWrap:"wrap", gap:6, marginTop:8 }}>
+                  {!block.ok && <span className="vz-chip c-red">⚠ Can&rsquo;t allocate — {complianceText(block)}</span>}
+                  {off && <span className="vz-chip c-yellow">🔧 In workshop{v.offRoadUntil ? " to " + dmy(v.offRoadUntil) : ""}</span>}
+                  {ns && <span className="vz-chip" style={{ color: ns.days != null && ns.days <= 0 ? "#B4262A" : undefined }}>Service due {dmy(ns.date)}</span>}
+                  {mc.count > 0 && <span className="vz-meta">Upkeep {inr(mc.lifetime)} lifetime</span>}
+                </div>
+              );
+            })()}
           </button>
         );
       })}
@@ -9413,6 +11416,14 @@ function VibeCRM() {
         </div>
 
         <div className="vz-eyebrow">
+          Campaign profitability
+          <button onClick={() => setSheet({ type:"profitability" })}>Estimated vs actual</button>
+        </div>
+        <div className="vz-meta" style={{ marginTop:-4, marginBottom:10 }}>
+          What each campaign really made after its driver, workshop, fabrication and tagged running costs — with drill-down to the source lines.
+        </div>
+
+        <div className="vz-eyebrow">
           Petrol cards
           <button onClick={() => setSheet({ type:"fuel" })}>Balances &amp; recharge</button>
         </div>
@@ -9623,7 +11634,7 @@ function VibeCRM() {
   const signOut = () => {
     if (ADMIN_TOKEN) { try { apiPost("admin_logout.php", {}); } catch (e) {} }  // best-effort: kill the server session
     setAdminToken("");
-    setDb(d => ({ ...d, role: "", userId: "", adminToken: "", adminName: "", adminRole: "" }));
+    setDb(d => ({ ...d, role: "", userId: "", adminToken: "", adminName: "", adminRole: "", adminEmail: "" }));
     setGate({ step:"choose", userId:"", name:"", pin:"", pin2:"", email:"", pw:"", setupCode:"" });
     setLocked(false); setLockPin("");
     setTab("home");
@@ -9643,7 +11654,7 @@ function VibeCRM() {
     const rl = res.role || "Director";
     const u = { id: "admin", name: nm, role: rl, pin: pin };
     setDb(d => ({ ...d, users: [u], userId: "admin", role: "manager",
-      adminToken: res.token, adminName: nm, adminRole: rl }));
+      adminToken: res.token, adminName: nm, adminRole: rl, adminEmail: String(res.email || "").toLowerCase() }));
     setLocked(false); setLockPin("");
     setGate({ step:"choose", userId:"", name:"", pin:"", pin2:"", email:"", pw:"", setupCode:"" });
     setTab("home");
@@ -9761,6 +11772,225 @@ function VibeCRM() {
     </div>
   );
 
+  /* ---------------- CRM: leads and follow-ups ---------------- */
+  const crmCfg = crmCfgOf(db);
+  const meId = { email: String(db.adminEmail || "").toLowerCase(), name: db.adminName || "Admin" };
+  /* ---------------- Sales: pricing approvals and issued-document history ---------------- */
+  const priceCfg = pricingCfg(db.settings);
+  const myRoleKey = roleKey(db.adminRole);
+  const canDecideEx = (ex, o) => { const need = approverNeeded(ex, priceCfg, o);
+    return myRoleKey === "Super Admin" || myRoleKey === "Admin" || (myRoleKey === "Manager" && need === "manager"); };
+  // On save, raise a pending approval for any pricing exception not already
+  // decided for these exact figures. Someone whose level covers it self-approves.
+  const syncPricingApproval = (o) => {
+    const st = pricingState(o, db.approvals, priceCfg);
+    if (!st.needed || st.status === "pending" || st.status === "approved" || st.status === "rejected") return;
+    const canSelf = st.ex.every(e => canDecideEx(e, o));
+    const now = new Date().toISOString();
+    const rec = { id: "ap" + Date.now().toString(36) + uid(), orderId: o.id, sig: st.sig,
+      detail: st.ex.map(e => (e.type === "belowmin" ? "Below minimum: " : "Discount: ") + e.detail).join("; "),
+      reasons: st.ex.map(e => e.reason).filter(Boolean).join(" / "),
+      requestedBy: meId.name, requestedEmail: meId.email, requestedAt: now, status: "pending" };
+    if (canSelf) { rec.status = "approved"; rec.decidedBy = meId.name; rec.decidedEmail = meId.email; rec.decidedAt = now; rec.decisionNote = "self-approved (" + myRoleKey + ")"; }
+    put("approvals", rec);
+    logAudit(canSelf ? "Pricing self-approved" : "Pricing approval requested", "order", o.id, o.title + " — " + rec.detail);
+    if (!canSelf) setToast("Saved — the price needs a " + approverNeeded(st.ex[0], priceCfg, o) + "'s approval");
+  };
+  const decideApproval = (o, st, status) => {
+    const now = new Date().toISOString();
+    const rec = { id: "ap" + Date.now().toString(36) + uid(), orderId: o.id, sig: st.sig,
+      detail: st.ex.map(e => (e.type === "belowmin" ? "Below minimum: " : "Discount: ") + e.detail).join("; "),
+      status, decidedBy: meId.name, decidedEmail: meId.email, decidedAt: now, decisionNote: "",
+      requestedBy: meId.name, requestedEmail: meId.email, requestedAt: now };
+    put("approvals", rec);
+    logAudit("Pricing " + status, "order", o.id, o.title + " — " + rec.detail);
+    setToast("Pricing " + status);
+  };
+  const pendingApprovalCount = (db.orders || []).map(o => pricingState(o, db.approvals, priceCfg))
+    .filter(s => s.needed && (s.status === "pending" || s.status === "unrequested")).length;
+  /* ---------------- Payments: schedule editing + reconciliation ---------------- */
+  const saveSchedule = (order, milestones) => {
+    put("orders", { ...order, milestones: milestones || [] });
+    logAudit("Payment schedule set", "order", order.id,
+      order.title + " — " + ((milestones && milestones.length) ? milestones.map(m => (+m.pct || 0) + "%").join(" / ") : "default"));
+    setToast("Payment schedule saved");
+    setSheet(null);
+  };
+
+
+  const isMine = (l) => (meId.email ? l.ownerEmail === meId.email : l.ownerName === meId.name);
+  const logAudit = (action, entity, entityId, summary) => put("audit", { id: "a" + Date.now().toString(36) + uid(), at: new Date().toISOString(),
+    by: meId.name, email: meId.email, role: roleKey(db.adminRole), action, entity, entityId, summary });
+  const addAct = (lead, a, ownerEmail) => put("leadActs", { id: "t" + Date.now().toString(36) + uid(), leadId: lead.id,
+    ownerEmail: ownerEmail === undefined ? (lead.ownerEmail || "") : ownerEmail, at: new Date().toISOString(), by: meId.name, ...a });
+  const ownerEntry = (to, by, mode, reason) => ({ at: new Date().toISOString(), toEmail: to ? to.email : "", toName: to ? to.name : "", by, mode, reason: reason || "" });
+
+  const saveLead = (f) => {
+    const { assignTo, ...fields } = f;
+    if (f.id) {                                   // editing: ownership and stage are changed elsewhere, with a reason
+      put("leads", { ...fields, lastTouch: new Date().toISOString() });
+      logAudit("Lead edited", "lead", f.id, f.no + " " + (f.company || f.person));
+      setSheet({ type:"leadview", id: f.id }); setToast("Lead saved"); return;
+    }
+    const now = new Date().toISOString();
+    let owner = null, mode = "self";
+    if (!perm.leadsAll) owner = { email: meId.email, name: meId.name };
+    else if (assignTo === "__rr") { owner = nextInRoundRobin(crmCfg); mode = "round-robin";
+      if (owner) put("crmCfg", { ...crmCfg, id:"cfg", rrLast: owner.email }); }
+    else if (assignTo && assignTo !== "__none") { owner = (crmCfg.team || []).find(t => t.email === assignTo) || null; mode = "manual"; }
+    const d = new Date();
+    const lead = { ...fields, id: "l" + Date.now().toString(36) + uid(),
+      no: "L-" + String(d.getFullYear()).slice(2) + pad2(d.getMonth() + 1) + pad2(d.getDate()) + "-" + uid().slice(0, 3).toUpperCase(),
+      stage: owner ? "Assigned" : "New enquiry", ownerEmail: owner ? owner.email : "", ownerName: owner ? owner.name : "",
+      assignedAt: owner ? now : "", assignHist: [ownerEntry(owner, meId.name, owner ? mode : "unassigned queue", "")],
+      created: now, createdBy: meId.name, lastTouch: now, lastContact: "", nextAt: "", nextNote: "" };
+    put("leads", lead);
+    if (f.note) addAct(lead, { type:"Note", note: f.note });
+    logAudit("Lead created", "lead", lead.id, lead.no + " " + (lead.company || lead.person) + " → " + (lead.ownerName || "unassigned queue") + " (" + mode + ")");
+    setSheet({ type:"leadview", id: lead.id });
+    setToast(owner ? "Lead created — with " + owner.name : "Lead created — waiting in the unassigned queue");
+  };
+  const logFollowup = (l, a) => {
+    const now = new Date().toISOString(), contact = a.type !== "Note";
+    const nextAt = a.nextAt ? new Date(a.nextAt).toISOString() : "";
+    addAct(l, { type: a.type, note: a.note.trim(), interest: a.interest, objection: a.objection.trim(), nextAction: a.nextAction.trim(), nextAt });
+    put("leads", { ...l, lastTouch: now, lastContact: contact ? now : (l.lastContact || ""), interest: a.interest || l.interest || "",
+      nextAt, nextNote: a.nextAction.trim(),
+      stage: contact && (l.stage === "New enquiry" || l.stage === "Assigned") ? "Contacted" : l.stage });
+    setToast(nextAt ? "Saved — next follow-up " + whenText(nextAt) : "Follow-up saved");
+  };
+  const changeStage = (l, stage, lost) => {
+    const isLost = stage === "Lost / cancelled";
+    put("leads", { ...l, stage, lastTouch: new Date().toISOString(), nextAt: (isLost || stage === "Campaign completed") ? "" : (l.nextAt || ""),
+      lostReason: isLost ? lost.reason : "", lostRemark: isLost ? lost.remark.trim() : "", closedAt: LEAD_OPEN({ stage }) ? "" : new Date().toISOString() });
+    addAct(l, { type:"Stage", note: l.stage + " → " + stage + (isLost ? " (" + lost.reason + (lost.remark ? ": " + lost.remark.trim() : "") + ")" : "") });
+    logAudit("Lead stage changed", "lead", l.id, l.no + ": " + l.stage + " → " + stage + (isLost ? " — " + lost.reason : ""));
+    setToast("Stage updated");
+  };
+  const assignLead = (l, to, reason) => {
+    const t = to === "__none" ? null : (crmCfg.team || []).find(x => x.email === to) || null;
+    const now = new Date().toISOString();
+    put("leads", { ...l, ownerEmail: t ? t.email : "", ownerName: t ? t.name : "", assignedAt: t ? now : "", lastTouch: now,
+      stage: t && l.stage === "New enquiry" ? "Assigned" : l.stage,
+      assignHist: [...(l.assignHist || []), ownerEntry(t, meId.name, "reassigned", reason.trim())] });
+    // the history travels with the lead: re-stamp it so it reaches the new owner
+    (db.leadActs || []).filter(x => x.leadId === l.id).forEach(x => put("leadActs", { ...x, ownerEmail: t ? t.email : "" }));
+    addAct(l, { type:"Assigned", note: (l.ownerName || "Unassigned") + " → " + (t ? t.name : "Unassigned") + " — " + reason.trim() }, t ? t.email : "");
+    logAudit("Lead reassigned", "lead", l.id, l.no + ": " + (l.ownerName || "unassigned") + " → " + (t ? t.name : "unassigned") + " — " + reason.trim());
+    setToast(t ? "Now with " + t.name : "Moved to the unassigned queue");
+  };
+  const mergeLead = (l, targetId) => {
+    const target = (db.leads || []).find(x => x.id === targetId); if (!target) return;
+    (db.leadActs || []).filter(x => x.leadId === l.id).forEach(x => put("leadActs", { ...x, leadId: target.id, ownerEmail: target.ownerEmail || "" }));
+    addAct(target, { type:"Note", note: "Merged in duplicate lead " + l.no + " (" + (l.company || l.person) + ")" });
+    put("leads", { ...l, stage:"Lost / cancelled", lostReason:"Duplicate", lostRemark:"Merged into " + target.no, mergedInto: target.id, nextAt:"", closedAt: new Date().toISOString() });
+    logAudit("Leads merged", "lead", l.id, l.no + " merged into " + target.no);
+    setSheet({ type:"leadview", id: target.id }); setToast("Merged into " + target.no);
+  };
+  const convertLead = (l) => {
+    const dup = leadDuplicates({ leads: [], vendors: db.vendors }, l)[0];
+    const v = dup ? dup.rec : { id: uid(), name: l.company || l.person, cat:"Other", person: l.person || "", phone: l.phone || "", email: l.email || "",
+      gst:"", area: l.city || "", note: "From lead " + l.no, state: l.state || HOME_STATE, creditDays: 0 };
+    if (!dup) put("vendors", v);
+    put("leads", { ...l, vendorId: v.id, lastTouch: new Date().toISOString() });
+    addAct(l, { type:"Note", note: dup ? "Linked to existing customer " + v.name : "Customer record created: " + v.name });
+    logAudit("Lead made a customer", "lead", l.id, l.no + " → " + v.name);
+    setToast(dup ? "Linked to existing customer " + v.name : "Customer created");
+  };
+
+  const Leads = () => {
+    const mine = (db.leads || []).filter(l => perm.leadsAll || isMine(l));
+    const open = mine.filter(LEAD_OPEN);
+    const dayOf = (iso) => (iso ? localDay(iso) : "");
+    const VIEWS = [
+      ["new",      "New leads",          "user",     "yellow", l => LEAD_OPEN(l) && !l.lastContact && !!l.ownerEmail, "not yet contacted"],
+      ["today",    "Today's follow-ups", "calendar", "blue",   l => LEAD_OPEN(l) && dayOf(l.nextAt) === today(), "due today"],
+      ["overdue",  "Overdue follow-ups", "alert",    "red",    l => LEAD_OPEN(l) && l.nextAt && new Date(l.nextAt).getTime() < Date.now() && dayOf(l.nextAt) !== today(), "past due"],
+      ["interest", "Interested",         "trendUp",  "green",  l => l.stage === "Interested" || l.stage === "Requirements collected", "qualified"],
+      ["quote",    "Quotation pending",  "order",    "orange", l => l.stage === "Quotation sent", "awaiting a decision"],
+      ["proforma", "Proforma pending",   "order",    "orange", l => l.stage === "Proforma sent", "awaiting payment"],
+      ["payment",  "Payment pending",    "wallet",   "red",    l => l.stage === "Payment pending", "money due"],
+      ["won",      "Converted",          "check",    "green",  l => l.stage === "Converted / booked" || l.stage === "Campaign completed", "booked"],
+      ["lost",     "Lost leads",         "trendDown","",       l => l.stage === "Lost / cancelled", "with reasons"],
+    ];
+    const MGR = [
+      ["unassigned", "Unassigned queue", l => LEAD_OPEN(l) && !l.ownerEmail],
+      ["untouched",  "Untouched too long", l => leadFlags(l, crmCfg).includes("untouched")],
+      ["inactive",   "Gone quiet", l => leadFlags(l, crmCfg).includes("inactive")],
+      ["high",       "High value", l => leadFlags(l, crmCfg).includes("high value")],
+    ];
+    const test = leadView === "open" ? LEAD_OPEN : leadView === "all" ? (() => true)
+      : (VIEWS.find(v => v[0] === leadView) || [])[4] || (MGR.find(v => v[0] === leadView) || [])[2] || LEAD_OPEN;
+    const label = leadView === "open" ? "Open leads" : leadView === "all" ? "All leads" : ((VIEWS.find(v => v[0] === leadView) || MGR.find(v => v[0] === leadView) || [])[1] || "Leads");
+    const rank = (l) => (l.nextAt ? new Date(l.nextAt).getTime() : 9e15);
+    const list = mine.filter(test).filter(l => [l.no, l.company, l.person, l.phone, l.city, l.ownerName, l.source].join(" ").toLowerCase().includes(q.toLowerCase()))
+      .sort((a, b) => rank(a) - rank(b) || String(b.created).localeCompare(String(a.created)));
+    const lostWhy = {}; mine.filter(l => l.stage === "Lost / cancelled").forEach(l => { lostWhy[l.lostReason || "Other"] = (lostWhy[l.lostReason || "Other"] || 0) + 1; });
+    const mth = today().slice(0, 7);
+    return (
+      <>
+        <div className="vz-grid" style={{ marginBottom:10 }}>
+          {VIEWS.map(([k, lbl, icon, c, fn, sub]) => (
+            <div key={k} role="button" tabIndex={0} style={{ cursor:"pointer", outline: leadView === k ? "2px solid var(--blue)" : "none", borderRadius:14 }}
+              onClick={() => setLeadView(leadView === k ? "open" : k)}>
+              <IconStat icon={icon} c={c} label={lbl} value={mine.filter(fn).length} sub={sub} />
+            </div>
+          ))}
+        </div>
+
+        {perm.leadsAll && (
+          <div className="vz-card">
+            <div className="vz-row">
+              <div className="vz-title" style={{ fontSize:13 }}>Needs a manager's eye</div>
+              <button className="vz-chip c-blue" onClick={() => setSheet({ type:"crmcfg" })}>CRM settings</button>
+            </div>
+            <div className="vz-inline" style={{ marginTop:8, flexWrap:"wrap", gap:6 }}>
+              {MGR.map(([k, lbl, fn]) => { const n = mine.filter(fn).length; return (
+                <button key={k} className={"vz-chip " + (leadView === k ? "c-blue" : n && k !== "high" ? "c-red" : "c-green")} onClick={() => setLeadView(leadView === k ? "open" : k)}>{lbl} · {n}</button>); })}
+            </div>
+            {(crmCfg.team || []).length === 0
+              ? <div className="vz-meta">No sales team is set up yet, so new leads cannot be shared out in turn. Open CRM settings to add the salespeople.</div>
+              : <div style={{ marginTop:10 }}>
+                  {(crmCfg.team || []).map(t => { const ls = (db.leads || []).filter(l => l.ownerEmail === t.email); const op = ls.filter(LEAD_OPEN); return (
+                    <div className="vz-kv" key={t.email}>
+                      <span>{t.name}{t.onLeave ? " (on leave)" : t.active === false ? " (off)" : t.accepts === false ? " (not taking leads)" : ""}</span>
+                      <b>{op.length} open · {op.filter(l => leadFlags(l, crmCfg).includes("overdue")).length} overdue · {ls.filter(l => l.stage === "Converted / booked" && String(l.closedAt || "").slice(0, 7) === mth).length} won this month</b>
+                    </div>); })}
+                </div>}
+          </div>
+        )}
+
+        <div className="vz-inline" style={{ gap:6, flexWrap:"wrap", marginBottom:8 }}>
+          <button className={"vz-chip " + (leadView === "open" ? "c-blue" : "c-green")} onClick={() => setLeadView("open")}>Open · {open.length}</button>
+          <button className={"vz-chip " + (leadView === "all" ? "c-blue" : "c-green")} onClick={() => setLeadView("all")}>All · {mine.length}</button>
+        </div>
+        <input className="vz-search" placeholder={"Search " + label.toLowerCase()} value={q} onChange={e => setQ(e.target.value)} />
+        <div className="vz-eyebrow" style={{ marginTop:4 }}>{label} · {list.length}</div>
+        {leadView === "lost" && Object.keys(lostWhy).length > 0 && (
+          <div className="vz-card">{Object.entries(lostWhy).sort((a, b) => b[1] - a[1]).map(([r, n]) => <div className="vz-kv" key={r}><span>{r}</span><b>{n}</b></div>)}</div>
+        )}
+        {list.length === 0 && <Empty head={mine.length ? "Nothing here" : "No leads yet"} sub={mine.length ? "No lead matches this view." : "Add an enquiry with the + New lead button."} />}
+        {list.map(l => { const flags = leadFlags(l, crmCfg); return (
+          <button className="vz-card vz-tapcard" key={l.id} onClick={() => setSheet({ type:"leadview", id: l.id })}>
+            <div className="vz-row">
+              <div style={{ minWidth:0 }}>
+                <div className="vz-title">{l.company || l.person}</div>
+                <div className="vz-meta">{l.no} · {l.person ? l.person + " · " : ""}{l.phone}<br />
+                  {l.vehicles || "?"} van(s) · {l.days || "?"} day(s) · {l.campType} · {l.source}</div>
+              </div>
+              <div style={{ textAlign:"right" }}>
+                <Chip c={LEAD_STAGE_CHIP(l.stage)}>{l.stage}</Chip>
+                {perm.leadsAll && <div className="vz-meta" style={{ marginTop:6 }}>{l.ownerName || "Unassigned"}</div>}
+                {l.nextAt && LEAD_OPEN(l) && <div className="vz-meta" style={{ marginTop:4, color: flags.includes("overdue") ? "#B4262A" : undefined, fontWeight:700 }}>{whenText(l.nextAt)}</div>}
+              </div>
+            </div>
+            {flags.length > 0 && <div className="vz-inline" style={{ marginTop:8, flexWrap:"wrap", gap:6 }}>
+              {flags.map(x => <Chip key={x} c={x === "high value" ? "c-green" : "c-red"}>{x}</Chip>)}</div>}
+          </button>); })}
+      </>
+    );
+  };
+
   /* ---------------- settings ---------------- */
   const Settings = () => (
     <Sheet title="Automation & settings" onClose={() => setSheet(null)}>
@@ -9850,6 +12080,40 @@ function VibeCRM() {
         <F label="First warning (days)"><input type="number" value={db.settings.leadEarly} onChange={e => setSetting("leadEarly", +e.target.value)} inputMode="numeric" /></F>
         <F label="Final warning (days)"><input type="number" value={db.settings.leadFinal} onChange={e => setSetting("leadFinal", +e.target.value)} inputMode="numeric" /></F>
       </div>
+      <div className="vz-eyebrow" style={{ marginTop:4 }}>Papers that block allocation</div>
+      <div className="vz-meta" style={{ marginTop:-4, marginBottom:6 }}>A vehicle whose ticked papers are expired or missing can&rsquo;t be put on a campaign until they&rsquo;re renewed.</div>
+      <div className="vz-inline" style={{ flexWrap:"wrap", gap:12, marginBottom:8 }}>
+        {DOCS.map(doc => {
+          const on = blockDocKeys(db.settings).includes(doc.k);
+          const toggle = () => {
+            const cur = Array.isArray(db.settings.blockDocs) && db.settings.blockDocs.length ? db.settings.blockDocs : DOCS.map(x => x.k);
+            setSetting("blockDocs", on ? cur.filter(k => k !== doc.k) : Array.from(new Set([...cur, doc.k])));
+          };
+          return <label key={doc.k} className="vz-check" style={{ margin:0 }}><input type="checkbox" checked={on} onChange={toggle} />{doc.full}</label>;
+        })}
+      </div>
+      <div className="vz-eyebrow" style={{ marginTop:4 }}>Operations &amp; inventory</div>
+      <F label="Fabrication cost that needs approval before material is issued ₹">
+        <input type="number" value={db.settings.fabApproveAbove || ""} onChange={e => setSetting("fabApproveAbove", +e.target.value || 0)} inputMode="numeric" placeholder="0 = never" />
+      </F>
+      <F label="Expected campaign cost when none is budgeted (% of revenue)">
+        <input type="number" value={db.settings.estCostPct || ""} onChange={e => setSetting("estCostPct", +e.target.value || 0)} inputMode="numeric" placeholder="default 55" />
+      </F>
+      <div className="vz-eyebrow" style={{ marginTop:4 }}>Sales targets</div>
+      <div className="vz-2">
+        <F label="Monthly revenue target ₹"><input type="number" value={db.settings.monthRevenueTarget || ""} onChange={e => setSetting("monthRevenueTarget", +e.target.value || 0)} inputMode="numeric" placeholder="0 = none" /></F>
+        <F label="Monthly campaigns target"><input type="number" value={db.settings.monthCampaignTarget || ""} onChange={e => setSetting("monthCampaignTarget", +e.target.value || 0)} inputMode="numeric" placeholder="0 = none" /></F>
+      </div>
+      <div className="vz-2">
+        <F label="Stock categories (comma)"><input value={stockCatsOf(db.settings).join(", ")} onChange={e => setSetting("stockCategories", e.target.value.split(",").map(s => s.trim()).filter(Boolean))} /></F>
+        <F label="Stock units (comma)"><input value={stockUnitsOf(db.settings).join(", ")} onChange={e => setSetting("stockUnits", e.target.value.split(",").map(s => s.trim()).filter(Boolean))} /></F>
+      </div>
+      <F label="Deployment checklist (one per line)">
+        <textarea rows={3} value={deployCheckOf(db.settings).join(String.fromCharCode(10))} onChange={e => setSetting("deployCheck", e.target.value.split(String.fromCharCode(10)).map(s => s.trim()).filter(Boolean))} />
+      </F>
+      <F label="Return checklist (one per line)">
+        <textarea rows={3} value={returnCheckOf(db.settings).join(String.fromCharCode(10))} onChange={e => setSetting("returnCheck", e.target.value.split(String.fromCharCode(10)).map(s => s.trim()).filter(Boolean))} />
+      </F>
       <div className="vz-tog">
         <p>Notifications on this device<small>Shows an alert for overdue papers and payments while the app is open</small></p>
         <Toggle on={db.settings.browserAlerts} onChange={askNotify} />
@@ -9985,6 +12249,28 @@ function VibeCRM() {
               job needs. {perm.danger ? "As Super Admin you can create any level." : "As Admin you can create and remove staff logins."}
             </div>
             <button className="vz-btn alt" style={{ marginTop:10 }} onClick={() => setSheet({ type:"users" })}>Manage office logins</button>
+            <button className="vz-btn alt" style={{ marginTop:8, marginBottom:0 }} onClick={() => setSheet({ type:"audit" })}>Open the audit log</button>
+          </div>
+        </>
+      )}
+
+      {perm.campaign && (
+        <>
+          <div className="vz-eyebrow">Pricing</div>
+          <div className="vz-card">
+            <div className="vz-meta" style={{ marginTop:0 }}>Standing rates, the least a van-day may be sold for, and when a price needs sign-off.</div>
+            {perm.users && <button className="vz-btn alt" style={{ marginTop:10 }} onClick={() => setSheet({ type:"ratecard" })}>Pricing &amp; rate cards</button>}
+            <button className="vz-btn alt" style={{ marginTop:8, marginBottom:0 }} onClick={() => setSheet({ type:"approvals" })}>Pricing approvals{pendingApprovalCount ? " · " + pendingApprovalCount : ""}</button>
+          </div>
+        </>
+      )}
+
+      {perm.money && (
+        <>
+          <div className="vz-eyebrow">Finance</div>
+          <div className="vz-card">
+            <div className="vz-meta" style={{ marginTop:0 }}>Match online and manual receipts, gateway fees and the capture-vs-settlement gap.</div>
+            <button className="vz-btn alt" style={{ marginTop:10, marginBottom:0 }} onClick={() => setSheet({ type:"reconcile" })}>Payment reconciliation</button>
           </div>
         </>
       )}
@@ -10036,11 +12322,12 @@ function VibeCRM() {
   );
 
   /* ------------------------- chrome ------------------------- */
-  const TITLES = { home:"Control room", vendors:"Customers", orders:"Campaigns", field:"Field proof", fleet:"Fleet & drivers", money:"Finance" };
+  const TITLES = { home:"Control room", leads:"Leads & follow-ups", vendors:"Customers", orders:"Campaigns", field:"Field proof", fleet:"Fleet & drivers", money:"Finance" };
   const needServerAuth = mode === "manager" && !db.adminToken;   // must log in on the server before the app opens
   const adminLocked = mode === "manager" && locked && !!db.adminToken;
   const adminGated = needServerAuth || adminLocked;
   const fabFor = adminGated ? null : {
+    leads: ["New lead", () => setSheet({ type:"lead" })],
     vendors: perm.campaign ? ["Add customer", () => setSheet({ type:"vendor" })] : null,
     orders: perm.campaign ? ["New campaign", () => setSheet({ type:"order" })] : null,
     fleet: fleetView === "drivers" ? (perm.fleetEdit ? ["Add driver", () => setSheet({ type:"driver" })] : null)
@@ -10113,6 +12400,7 @@ function VibeCRM() {
           </div>
         )}
         {mode === "manager" && tab === "home" && Home()}
+        {mode === "manager" && tab === "leads" && Leads()}
         {mode === "manager" && tab === "vendors" && Vendors()}
         {mode === "manager" && tab === "orders" && Orders()}
         {mode === "manager" && tab === "field" && Field()}
@@ -10133,10 +12421,10 @@ function VibeCRM() {
       )}
       {mode === "manager" && !adminGated && (
         <nav className="vz-nav">
-          {[["home","Home"],["vendors","Customers"],["orders","Orders"],["field","Field"],["fleet","Fleet"],["money","Money"]]
+          {[["home","Home"],["leads","Leads"],["vendors","Customers"],["orders","Orders"],["field","Field"],["fleet","Fleet"],["money","Money"]]
             .filter(([k]) => perm.tabs.includes(k)).map(([k, l]) => (
             <button key={k} data-on={tab === k ? "1" : "0"} onClick={() => { setTab(k); setQ(""); }}>
-              <Icon d={ICONS[k === "vendors" ? "vendor" : k === "orders" ? "order" : k]} /><span>{l}</span>
+              <Icon d={ICONS[k === "vendors" ? "vendor" : k === "orders" ? "order" : k === "leads" ? "user" : k]} /><span>{l}</span>
             </button>
           ))}
         </nav>
@@ -10149,7 +12437,24 @@ function VibeCRM() {
 
       {sheet?.type === "settings" && Settings()}
       {sheet?.type === "gst" && <GstSheet db={db} vendorOf={vendorOf} onClose={() => setSheet(null)} />}
-      {sheet?.type === "users" && <OfficeUsersSheet setToast={setToast} onClose={() => setSheet(null)} myRole={db.adminRole} />}
+      {sheet?.type === "users" && <OfficeUsersSheet setToast={setToast} onClose={() => setSheet(null)} myRole={db.adminRole} onAudit={logAudit} />}
+      {sheet?.type === "audit" && <AuditSheet rows={db.audit} onClose={() => setSheet(null)} />}
+      {sheet?.type === "ratecard" && <RateCardSheet settings={db.settings} onSet={(patch) => Object.entries(patch).forEach(([k, v]) => setSetting(k, v))} onClose={() => setSheet(null)} />}
+      {sheet?.type === "approvals" && <ApprovalsSheet orders={db.orders} approvals={db.approvals} cfg={priceCfg} vendorOf={vendorOf} myRole={myRoleKey} onDecide={decideApproval} onClose={() => setSheet(null)} />}
+      {sheet?.type === "docversions" && (() => { const o = (db.orders || []).find(x => x.id === sheet.id); return o ? <DocVersionsSheet order={o} onClose={() => setSheet(null)} /> : null; })()}
+      {sheet?.type === "payschedule" && (() => { const o = (db.orders || []).find(x => x.id === sheet.id); return o ? <PaymentScheduleSheet order={o} onSave={(ms) => saveSchedule(o, ms)} onClose={() => setSheet(null)} /> : null; })()}
+      {sheet?.type === "reconcile" && <ReconciliationSheet orders={db.orders} vendors={db.vendors} payments={db.payments} onClose={() => setSheet(null)} />}
+      {sheet?.type === "crmcfg" && <CrmSettingsSheet cfg={crmCfg} setToast={setToast} onClose={() => setSheet(null)}
+        canLoadLogins={perm.users} loadLogins={async () => { const r = await apiGet("admin_users.php"); return Array.isArray(r) ? r : null; }}
+        onSave={(c) => { put("crmCfg", { ...c, id:"cfg" }); logAudit("CRM settings changed", "crmcfg", "cfg", c.team.length + " in the sales team"); setSheet(null); setToast("CRM settings saved"); }} />}
+      {sheet?.type === "lead" && <LeadForm init={sheet.data} db={db} cfg={crmCfg} me={meId} canAssign={perm.leadsAll} onClose={() => setSheet(sheet.back ? { type:"leadview", id: sheet.back } : null)}
+        checkServer={async (phone, email, skip) => { const r = await apiPost("lead_check.php", { phone, email, skip }); return r && Array.isArray(r.matches) ? r.matches : []; }}
+        onOpenExisting={(l) => setSheet({ type:"leadview", id: l.id })} onSave={saveLead} />}
+      {sheet?.type === "leadview" && (() => { const l = (db.leads || []).find(x => x.id === sheet.id); if (!l) return null; return (
+        <LeadDetail lead={l} db={db} cfg={crmCfg} me={meId} canAssign={perm.leadsAll} canMerge={perm.leadsAll} onClose={() => setSheet(null)}
+          onEdit={() => setSheet({ type:"lead", data:l, back:l.id })} onLog={(a) => logFollowup(l, a)} onStage={(s, lost) => changeStage(l, s, lost)}
+          onAssign={(to, why) => assignLead(l, to, why)} onMerge={(id) => mergeLead(l, id)} onConvert={() => convertLead(l)}
+          onOpenCustomer={(v) => { setTab("orders"); setSheet({ type:"order", presetVendorId: v.id }); }} />); })()}
       {sheet?.type === "attendance" && <AttendanceSheet db={db} vehOf={vehOf} drvOf={drvOf} perm={perm}
         onPunchIn={officePunchIn} onPunchOut={officePunchOut}
         onEditStaff={(s) => setSheet({ type:"staff", data:s })}
@@ -10421,7 +12726,7 @@ function VibeCRM() {
           }} />
       )}
       {sheet?.type === "order" && (
-        <OrderForm init={sheet.data} vendors={db.vendors} settings={db.settings} onClose={() => setSheet(null)}
+        <OrderForm init={sheet.data} vendors={db.vendors} settings={db.settings} onClose={() => setSheet(null)} presetVendorId={sheet.presetVendorId}
           onSave={(x) => {
             // Editing a campaign that already has an invoice can move the very
             // figures a filed GSTR-1 was built from (rate, GST toggle, vehicles,
@@ -10446,6 +12751,7 @@ function VibeCRM() {
               igst: isInterstate(vendorOf(x.vendorId), db.settings) };
             if (issued) setSetting(issued.key, issued.n);
             put("orders", rec);
+            syncPricingApproval(rec);
             setSheet(null);
             // The proper document, not a text message: this used to fire the
             // plain-text version automatically while the actual formatted PDF
@@ -10540,7 +12846,14 @@ function VibeCRM() {
             if (o && db.settings.autoReceipt) setTimeout(() => sendReceipt(o, x), 250);
           }} />
       )}
-      {sheet?.type === "job" && <JobForm vehicles={db.vehicles} onClose={() => setSheet(null)} onSave={(x) => { put("jobs", x); setSheet(null); }} />}
+      {sheet?.type === "job" && <JobForm vehicles={db.vehicles} onClose={() => setSheet(null)} onSave={saveFleetJob} />}
+      {sheet?.type === "stockitem" && <StockItemForm init={sheet.data} settings={db.settings} onClose={() => setSheet(null)} onSave={saveStockItem} onDelete={deleteStockItem} />}
+      {sheet?.type === "stockmove" && <StockMoveForm items={db.stockItems} initItemId={sheet.itemId} onClose={() => setSheet(null)} onSave={saveStockMove} />}
+      {sheet?.type === "fabjob" && orderOf(sheet.orderId) && <FabJobForm init={sheet.data} order={orderOf(sheet.orderId)} vehicles={db.vehicles} items={db.stockItems} settings={db.settings} onClose={() => setSheet(null)} onSave={saveFabJob} onDelete={deleteFabJob} />}
+      {sheet?.type === "profitability" && <ProfitabilitySheet db={db} settings={db.settings} onClose={() => setSheet(null)} />}
+      {sheet?.type === "ceo" && <CeoSheet db={db} settings={db.settings} perm={perm} onClose={() => setSheet(null)} onGo={setTab} onOpenOrder={setOpenOrder} onSheet={setSheet} />}
+      {sheet?.type === "salesperf" && <SalesPerfSheet db={db} settings={db.settings} onClose={() => setSheet(null)} onGo={setTab} />}
+      {sheet?.type === "askai" && <AssistantSheet db={db} settings={db.settings} perm={perm} onClose={() => setSheet(null)} onGo={setTab} onSheet={setSheet} />}
 
       {invAsk && (() => {
         const o = invAsk.order;

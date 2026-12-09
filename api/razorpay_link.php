@@ -6,7 +6,11 @@
    something the shared app key should be able to do. */
 require __DIR__ . '/db.php';
 require __DIR__ . '/razorpay.php';
-require_admin();
+/* Creating a real payment request is a money action: the app key alone (which is
+   baked into the page) must not be enough, and neither should a Salesperson's login
+   (money: false). Require the baseline key AND a money-capable role. */
+require_key();
+require_role(['Super Admin', 'Admin', 'Manager', 'Finance']);
 
 if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') fail('method not allowed', 405);
 if (!rzp_ready()) fail('Razorpay is not set up on the server yet. Add the keys in api/config.php.', 503);
