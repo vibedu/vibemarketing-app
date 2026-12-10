@@ -26,3 +26,12 @@ define('UPLOAD_URL', '/uploads');
 define('RAZORPAY_KEY_ID',         'rzp_test_REPLACE_ME');
 define('RAZORPAY_KEY_SECRET',     'REPLACE_WITH_RAZORPAY_KEY_SECRET');
 define('RAZORPAY_WEBHOOK_SECRET', 'REPLACE_WITH_WEBHOOK_SECRET');
+
+/* ---- Database migrations ------------------------------------------------
+   Powers api/migrate.php, which applies the db/migrations/*.sql files and records
+   which have run — so a schema change ships with the code instead of a manual
+   "paste this SQL into phpMyAdmin" step. Set this to a long random string known
+   only to you and the migrate URL, then hit migrate.php once after each deploy
+   (see the header of api/migrate.php). The first run against the existing live
+   database just baselines it (records the current schema, changes nothing). */
+define('MIGRATE_SECRET', 'REPLACE_WITH_A_LONG_RANDOM_STRING');
