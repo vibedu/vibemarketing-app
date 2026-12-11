@@ -2608,7 +2608,7 @@ const blankData = () => ({
   users: [], vendors: [], suppliers: [], vehicles: [], drivers: [], managers: [], staff: [], orders: [], payments: [], jobs: [],
   advances: [], creditNotes: [], debitNotes: [], expenses: [], payruns: [], pettyTopups: [], bankClears: [], kmLogs: [], staffOuts: [], wageRates: [], weekNotes: [], dutyAdj: [],
   fuelCards: [], fuelTxns: [], followups: [], tallyMarks: [], vouchers: [], filings: [],
-  leads: [], leadActs: [], crmCfg: [], audit: [], approvals: [], stockItems: [], stockMoves: [], fabJobs: [], custDocs: [],
+  leads: [], leadActs: [], crmCfg: [], audit: [], approvals: [], stockItems: [], stockMoves: [], fabJobs: [], custDocs: [], bills: [],
   proofs: [], renewals: [], attendance: [], occasions: [], reminderLog: {}, snoozes: {}, session: "", role: "", userId: "", mgr: null,
   adminToken: "", adminName: "", adminRole: "", adminEmail: "", payLinks: [],
   tombstones: [], lastSync: "", lastPush: "",
@@ -2622,13 +2622,13 @@ const SYNC_KEYS = { vendors:"vendor", suppliers:"supplier", orders:"order", paym
                     fuelCards:"fuelcard", fuelTxns:"fueltxn", followups:"followup", tallyMarks:"tallymark", vouchers:"voucher", filings:"filing",
                     bankClears:"bankclear", kmLogs:"kmlog", staffOuts:"staffout", wageRates:"wagerate", weekNotes:"weeknote", dutyAdj:"dutyadj",
                     leads:"lead", leadActs:"leadact", crmCfg:"crmcfg", audit:"audit", approvals:"approval",
-                    stockItems:"stockitem", stockMoves:"stockmove", fabJobs:"fabjob", custDocs:"custdoc" };
+                    stockItems:"stockitem", stockMoves:"stockmove", fabJobs:"fabjob", custDocs:"custdoc", bills:"bill" };
 const SYNC_KEY_OF = { vendor:"vendors", supplier:"suppliers", order:"orders", payment:"payments", vehicle:"vehicles", staff:"staff",
                       advance:"advances", creditnote:"creditNotes", debitnote:"debitNotes", expense:"expenses", payrun:"payruns", pettytopup:"pettyTopups",
                       fuelcard:"fuelCards", fueltxn:"fuelTxns", followup:"followups", tallymark:"tallyMarks", voucher:"vouchers", filing:"filings",
                       bankclear:"bankClears", kmlog:"kmLogs", staffout:"staffOuts", wagerate:"wageRates", weeknote:"weekNotes", dutyadj:"dutyAdj",
                       lead:"leads", leadact:"leadActs", crmcfg:"crmCfg", audit:"audit", approval:"approvals",
-                      stockitem:"stockItems", stockmove:"stockMoves", fabjob:"fabJobs", custdoc:"custDocs" };
+                      stockitem:"stockItems", stockmove:"stockMoves", fabjob:"fabJobs", custdoc:"custDocs", bill:"bills" };
 
 /* Festival / occasion campaigns to remind customers about ahead of time.
    Dates are approximate — the admin can edit or add more. Reminders fire at each offset. */
@@ -6559,6 +6559,149 @@ const receivables = (db, paidOn) => {
   const overdue = rows.filter(r => r.daysLeft < 0).reduce((s, r) => s + r.due, 0);
   return { rows, buckets, total, overdue };
 };
+
+/* Supplier bills we owe — the mirror of receivables, for money going OUT.
+   A bill is a liability only: it never enters the cash walk. Settling one
+   records a normal expense, which is the single path that actually moves money
+   and reaches the day book, bank reconciliation and P&L. So an unpaid bill here
+   and the expense that pays it there are never counted as the same rupee. */
+const payables = (db) => {
+  const rows = (db.bills || []).filter(b => !b.paidOn).map(b => {
+    const due = Math.round(+b.amount || 0);
+    const dueOn = b.dueDate || b.billDate || today();
+    return { b, supplier: (db.suppliers || []).find(s => s.id === b.supplierId), due, dueOn, daysLeft: daysTo(dueOn) || 0 };
+  }).filter(r => r.due > 0);
+  rows.sort((a, b) => (a.dueOn < b.dueOn ? -1 : 1));
+  const buckets = {}; AGE_BUCKETS.forEach(x => { buckets[x.k] = 0; });
+  rows.forEach(r => { const x = AGE_BUCKETS.find(x => x.test(r.daysLeft)); if (x) buckets[x.k] += r.due; });
+  const total = rows.reduce((s, r) => s + r.due, 0);
+  const overdue = rows.filter(r => r.daysLeft < 0).reduce((s, r) => s + r.due, 0);
+  return { rows, buckets, total, overdue };
+};
+
+function BillForm({ init, db, onSave, onDelete, onAddSupplier, onClose }) {
+  const [f, set] = useState(init || { billNo:"", supplierId:"", billDate: today(), dueDate:"", amount:"", gstPaid:"", cat:"Other", note:"", orderId:"" });
+  const u = (k) => (e) => set({ ...f, [k]: e.target.value });
+  const [addingSupplier, setAddingSupplier] = useState(false);
+  const [newName, setNewName] = useState("");
+  const addSup = () => { const name = newName.trim(); if (!name) return; const s = { id: uid(), name, address:"", gst:"" }; onAddSupplier(s); set(prev => ({ ...prev, supplierId: s.id })); setNewName(""); setAddingSupplier(false); };
+  const ready = +f.amount > 0 && f.supplierId;
+  return (
+    <Sheet title={init ? "Edit bill" : "Record a supplier bill"} onClose={onClose}>
+      <div className="vz-meta" style={{ marginTop:0 }}>A bill you owe a supplier — recorded now, paid later. It moves no money until you mark it paid, which records the expense then.</div>
+      <div className="vz-eyebrow" style={{ marginBottom:0 }}>
+        Supplier *{!addingSupplier && <button onClick={() => setAddingSupplier(true)}>+ Add vendor</button>}
+      </div>
+      {addingSupplier ? (
+        <div className="vz-2" style={{ marginBottom:11 }}>
+          <F label="New vendor's name"><input value={newName} onChange={e => setNewName(e.target.value)} placeholder="Sakthi Flex Prints" autoFocus /></F>
+          <div style={{ display:"flex", gap:8, alignItems:"flex-end", paddingBottom:2 }}>
+            <button className="vz-btn" style={{ margin:0 }} disabled={!newName.trim()} onClick={addSup}>Save</button>
+            <button className="vz-btn alt" style={{ margin:0 }} onClick={() => { setAddingSupplier(false); setNewName(""); }}>Cancel</button>
+          </div>
+        </div>
+      ) : (
+        <F label=""><select value={f.supplierId} onChange={u("supplierId")}>
+          <option value="">— pick a supplier —</option>
+          {(db.suppliers || []).map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+        </select></F>
+      )}
+      <div className="vz-2">
+        <F label="Amount ₹"><input type="number" value={f.amount} onChange={u("amount")} inputMode="numeric" /></F>
+        <F label="GST in it ₹"><input type="number" value={f.gstPaid} onChange={u("gstPaid")} inputMode="numeric" placeholder="0" /></F>
+      </div>
+      <div className="vz-2">
+        <F label="Bill date"><input type="date" value={f.billDate} onChange={u("billDate")} /></F>
+        <F label="Due date"><input type="date" value={f.dueDate} onChange={u("dueDate")} /></F>
+      </div>
+      <div className="vz-2">
+        <F label="What for"><select value={f.cat} onChange={u("cat")}>{EXPENSE_CATS.map(c => <option key={c}>{c}</option>)}</select></F>
+        <F label="Bill / invoice no."><input value={f.billNo} onChange={u("billNo")} placeholder="e.g. 2231" /></F>
+      </div>
+      <F label="Against a campaign (optional)">
+        <select value={f.orderId} onChange={u("orderId")}>
+          <option value="">— general running cost —</option>
+          {(db.orders || []).map(o => <option key={o.id} value={o.id}>{o.no} · {o.title}</option>)}
+        </select>
+      </F>
+      <F label="Note"><input value={f.note} onChange={u("note")} placeholder="what it covers" /></F>
+      <button className="vz-btn" disabled={!ready} onClick={() => onSave({ ...f, id: f.id || uid(), amount: +f.amount, gstPaid: +f.gstPaid || 0 })}>Save bill</button>
+      {init && onDelete && <button className="vz-btn warn" onClick={() => onDelete(init.id)}>Delete bill</button>}
+    </Sheet>
+  );
+}
+
+function PayablesSheet({ db, onAdd, onEdit, onMarkPaid, onClose }) {
+  const p = payables(db);
+  const supOf = (id) => (db.suppliers || []).find(s => s.id === id);
+  const [pendPay, setPendPay] = useState("");
+  const [payMode, setPayMode] = useState("Bank transfer");
+  const recentPaid = (db.bills || []).filter(b => b.paidOn).sort((a, b) => String(b.paidOn).localeCompare(String(a.paidOn))).slice(0, 8);
+  const exportCsv = () => {
+    const rows = [["Supplier", "Bill no", "Bill date", "Due date", "Status", "Amount"]];
+    p.rows.forEach(r => rows.push([(r.supplier || {}).name || "", r.b.billNo || "", dmy(r.b.billDate), dmy(r.dueOn), r.daysLeft < 0 ? (-r.daysLeft) + " days over" : r.daysLeft + " days left", r.due]));
+    rows.push([]); rows.push(["", "", "", "", "TOTAL", p.total]);
+    AGE_BUCKETS.forEach(b => rows.push(["", "", "", "", b.label, p.buckets[b.k]]));
+    downloadCsv("payables-" + today() + ".csv", rows);
+  };
+  return (
+    <Sheet title="Owed to suppliers" onClose={onClose}>
+      <div className="vz-grid" style={{ marginBottom:6 }}>
+        <div className="vz-stat"><i>Total owed</i><b style={{ fontSize:17 }}>{inr(p.total)}</b><small>{p.rows.length} bill{p.rows.length === 1 ? "" : "s"}</small></div>
+        <div className="vz-stat"><i>Overdue</i><b style={{ fontSize:17, color: p.overdue ? "#E5484D" : "#178951" }}>{inr(p.overdue)}</b><small>past the due date</small></div>
+      </div>
+      <button className="vz-btn go" onClick={() => onAdd()}>+ Record a bill</button>
+      <button className="vz-btn alt" style={{ marginTop:0 }} disabled={!p.rows.length} onClick={exportCsv}>Export</button>
+
+      <div className="vz-eyebrow">Ageing</div>
+      {AGE_BUCKETS.map(b => (
+        <div className="vz-kv" key={b.k} style={{ background:"#fff", padding:"10px 13px", border:"1px solid var(--line)", borderRadius:10, marginBottom:6 }}>
+          <span style={{ color: b.k === "b90p" ? "#B4262A" : "var(--ink)" }}>{b.label}</span>
+          <b className="vz-money">{inr(p.buckets[b.k])}</b>
+        </div>
+      ))}
+
+      <div className="vz-eyebrow">Unpaid bills</div>
+      {p.rows.length === 0 && <div className="vz-card"><div className="vz-meta">Nothing owed. Every bill recorded has been paid.</div></div>}
+      {p.rows.map(r => (
+        <div className="vz-card" key={r.b.id}>
+          <div className="vz-row">
+            <div style={{ minWidth:0 }}>
+              <div className="vz-title">{(r.supplier || {}).name || "— no supplier —"}{r.b.billNo ? " · " + r.b.billNo : ""}</div>
+              <div className="vz-meta">{r.b.cat || "Other"} · due {dmy(r.dueOn)} · {r.daysLeft < 0 ? <b style={{ color:"#B4262A" }}>{-r.daysLeft} days over</b> : r.daysLeft + " days left"}</div>
+            </div>
+            <div className="vz-money">{inr(r.due)}</div>
+          </div>
+          {pendPay === r.b.id ? (
+            <div className="vz-inline" style={{ marginTop:8, gap:8, alignItems:"center" }}>
+              <select value={payMode} onChange={e => setPayMode(e.target.value)}>{["Cash","Petty cash","UPI","Bank transfer","Card","Cheque"].map(k => <option key={k}>{k}</option>)}</select>
+              <button className="vz-chip c-green" onClick={() => { onMarkPaid(r.b, payMode); setPendPay(""); }}>Confirm paid</button>
+              <button className="vz-chip" onClick={() => setPendPay("")}>Cancel</button>
+            </div>
+          ) : (
+            <div className="vz-inline" style={{ marginTop:8, gap:8 }}>
+              <button className="vz-chip c-green" onClick={() => { setPayMode("Bank transfer"); setPendPay(r.b.id); }}>Mark paid</button>
+              <button className="vz-chip" onClick={() => onEdit(r.b)}>Edit</button>
+            </div>
+          )}
+        </div>
+      ))}
+
+      {recentPaid.length > 0 && <>
+        <div className="vz-eyebrow">Recently paid</div>
+        {recentPaid.map(b => (
+          <div className="vz-card" key={b.id}>
+            <div className="vz-row">
+              <div style={{ minWidth:0 }}><div className="vz-title" style={{ fontSize:14 }}>{(supOf(b.supplierId) || {}).name || "—"}{b.billNo ? " · " + b.billNo : ""}</div>
+                <div className="vz-meta">paid {dmy(b.paidOn)} · recorded as an expense</div></div>
+              <div className="vz-money">{inr(b.amount)}</div>
+            </div>
+          </div>
+        ))}
+      </>}
+    </Sheet>
+  );
+}
 
 function GstSheet({ db, vendorOf, onClose }) {
   const s = db.settings || {};
@@ -12510,6 +12653,17 @@ function VibeCRM() {
         </div>
 
         <div className="vz-eyebrow">
+          Owed to suppliers
+          <button onClick={() => setSheet({ type:"payables" })}>What we owe</button>
+        </div>
+        <div className="vz-meta" style={{ marginTop:-4, marginBottom:10 }}>
+          {(() => { const pay = payables(db); return pay.rows.length === 0
+            ? "No supplier bills outstanding."
+            : inr(pay.total) + " across " + pay.rows.length + " bill" + (pay.rows.length === 1 ? "" : "s")
+              + (pay.overdue > 0 ? " — " + inr(pay.overdue) + " past the due date." : " — none past the due date yet."); })()}
+        </div>
+
+        <div className="vz-eyebrow">
           Forecast
           <button onClick={() => setSheet({ type:"forecast" })}>Next four months</button>
         </div>
@@ -13814,6 +13968,30 @@ function VibeCRM() {
           onOpenOrder={(id) => { setSheet(null); setOpenOrder(id); }}
           onSend={sendStatement}
           onFollowup={(row) => setSheet({ type:"followup", data:row })} />
+      )}
+      {sheet?.type === "payables" && (
+        <PayablesSheet db={db}
+          onAdd={() => setSheet({ type:"bill" })}
+          onEdit={(b) => setSheet({ type:"bill", data:b })}
+          onMarkPaid={(b, mode) => {
+            const sup = (db.suppliers || []).find(s => s.id === b.supplierId);
+            const exp = { id: uid(), date: today(), cat: b.cat || "Other", amount: +b.amount || 0, gstPaid: +b.gstPaid || 0,
+              vehicleId:"", orderId: b.orderId || "", supplierId: b.supplierId || "", mode: mode || "Bank transfer",
+              note: ("Bill " + (b.billNo || "")).trim() + (sup ? " · " + sup.name : "") + (b.note ? " · " + b.note : ""), billId: b.id };
+            const locked = filingCovering(db, "gstr3b", exp.date);
+            if (locked) { setToast(filedLockMsg(locked)); return; }
+            put("expenses", exp);
+            put("bills", { ...b, paidOn: today(), paidMode: mode || "Bank transfer", paidExpenseId: exp.id });
+            logAudit("Supplier bill paid", "bill", b.id, (sup ? sup.name : "supplier") + " — " + inr(b.amount));
+            setToast("Marked paid — recorded as an expense");
+          }}
+          onClose={() => setSheet(null)} />
+      )}
+      {sheet?.type === "bill" && (
+        <BillForm init={sheet.data} db={db} onClose={() => setSheet({ type:"payables" })}
+          onAddSupplier={(sup) => { put("suppliers", sup); setToast("Vendor added"); }}
+          onSave={(x) => { const isNew = !sheet.data; put("bills", x); logAudit(isNew ? "Supplier bill added" : "Supplier bill edited", "bill", x.id, (((db.suppliers || []).find(s => s.id === x.supplierId) || {}).name || "supplier") + " — " + inr(x.amount)); setSheet({ type:"payables" }); setToast("Bill saved"); }}
+          onDelete={(id) => { const b = (db.bills || []).find(x => x.id === id); if (b && b.paidExpenseId) { setToast("This bill is paid — delete its expense from the Expenses list instead"); return; } drop("bills", id); setSheet({ type:"payables" }); setToast("Bill deleted"); }} />
       )}
       {sheet?.type === "followup" && (
         <FollowupForm row={sheet.data} db={db} onClose={() => setSheet({ type:"receivables" })}
