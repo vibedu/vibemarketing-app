@@ -3021,12 +3021,13 @@ const PRICING_DEFAULTS = {
   rateOutstation: 2000,            // standing daily rate, outstation campaigns
   fabOptions: "2000, 2200, 2300, 2400",   // fabrication-per-vehicle quick picks (blueprint rate card)
   discountLimitMgr: 10,            // a Manager may grant/approve a discount up to this % of the pre-tax subtotal
+  expenseLimit: 0,                 // ₹; an expense above this needs a manager/admin approval (0 = off)
 };
 const pricingCfg = (settings) => {
   const s = settings || {};
   const n = (k) => (s[k] === undefined || s[k] === "" || s[k] === null ? PRICING_DEFAULTS[k] : +s[k] || 0);
   return { minRental: n("minRental"), rateLocal: n("rateLocal"), rateOutstation: n("rateOutstation"),
-    discountLimitMgr: n("discountLimitMgr"),
+    discountLimitMgr: n("discountLimitMgr"), expenseLimit: n("expenseLimit"),
     fabOptions: String(s.fabOptions ?? PRICING_DEFAULTS.fabOptions).split(/[,\s]+/).map(x => +x).filter(x => x > 0) };
 };
 /* The pre-tax subtotal a discount is measured against (rental + fabrication +
@@ -3067,11 +3068,28 @@ const pricingState = (o, approvals, cfg) => {
   return { needed: true, status: "unrequested", ex, sig };
 };
 
+/* Exceptional-expense approval — an expense above the admin-set limit is recorded
+   but waits for a manager or admin to sign it off, mirroring the below-minimum
+   price rule. 0 turns the gate off. The signature is the amount, so editing the
+   figure re-checks a decision that no longer fits. */
+const expenseNeedsApproval = (e, cfg) => (cfg.expenseLimit > 0) && ((+e.amount || 0) > cfg.expenseLimit);
+const expenseApprovalState = (e, approvals, cfg) => {
+  if (!expenseNeedsApproval(e, cfg)) return { needed: false, status: "ok" };
+  const sig = "exp:" + (+e.amount || 0);
+  const mine = (approvals || []).filter(a => a.expenseId === e.id && a.sig === sig)
+    .sort((a, b) => String(b.decidedAt || b.requestedAt).localeCompare(String(a.decidedAt || a.requestedAt)));
+  const decided = mine.find(a => a.status === "approved" || a.status === "rejected");
+  if (decided) return { needed: true, status: decided.status, by: decided.decidedBy, at: decided.decidedAt, sig };
+  if (mine.some(a => a.status === "pending")) return { needed: true, status: "pending", sig };
+  return { needed: true, status: "unrequested", sig };
+};
+
 function RateCardSheet({ settings, onSet, onClose }) {
   const c = pricingCfg(settings);
   const [f, setF] = useState({
     minRental: c.minRental, rateLocal: c.rateLocal, rateOutstation: c.rateOutstation,
     outRateDefault: settings.outRateDefault ?? 15, discountLimitMgr: c.discountLimitMgr,
+    expenseLimit: c.expenseLimit,
     fabOptions: settings.fabOptions ?? PRICING_DEFAULTS.fabOptions,
   });
   const u = (k) => (e) => setF({ ...f, [k]: e.target.value });
@@ -3097,9 +3115,13 @@ function RateCardSheet({ settings, onSet, onClose }) {
       <F label="A manager may grant a discount up to (% of the pre-tax amount)"><input type="number" inputMode="numeric" value={f.discountLimitMgr} onChange={u("discountLimitMgr")} /></F>
       <div className="vz-meta" style={{ marginTop:-6 }}>Up to this share, a manager can approve. Beyond it, only an admin can.</div>
 
+      <div className="vz-eyebrow">Expense approval</div>
+      <F label="An expense above this needs approval — ₹ (0 = off)"><input type="number" inputMode="numeric" value={f.expenseLimit} onChange={u("expenseLimit")} /></F>
+      <div className="vz-meta" style={{ marginTop:-6 }}>An exceptional expense over this amount is still recorded, but waits for a manager or admin to sign it off. Leave 0 to require no expense approvals.</div>
+
       <button className="vz-btn" onClick={() => {
         onSet({ minRental: +f.minRental || 0, rateLocal: +f.rateLocal || 0, rateOutstation: +f.rateOutstation || 0,
-          outRateDefault: +f.outRateDefault || 0, discountLimitMgr: +f.discountLimitMgr || 0,
+          outRateDefault: +f.outRateDefault || 0, discountLimitMgr: +f.discountLimitMgr || 0, expenseLimit: +f.expenseLimit || 0,
           fabOptions: String(f.fabOptions).split(/[,\s]+/).map(x => +x).filter(x => x > 0).join(", ") });
         onClose();
       }}>Save rate card</button>
@@ -3107,17 +3129,20 @@ function RateCardSheet({ settings, onSet, onClose }) {
   );
 }
 
-function ApprovalsSheet({ orders, approvals, cfg, vendorOf, myRole, onDecide, onClose }) {
+function ApprovalsSheet({ orders, approvals, cfg, expenses, vendorOf, myRole, onDecide, onDecideExpense, onClose }) {
   const canDecide = (ex, o) => { const need = approverNeeded(ex, cfg, o);
     return myRole === "Super Admin" || myRole === "Admin" || (myRole === "Manager" && need === "manager"); };
+  const canDecExp = myRole === "Super Admin" || myRole === "Admin" || myRole === "Manager";
   const pending = (orders || []).map(o => ({ o, st: pricingState(o, approvals, cfg) }))
+    .filter(x => x.st.needed && (x.st.status === "pending" || x.st.status === "unrequested"));
+  const pendE = (expenses || []).map(e => ({ e, st: expenseApprovalState(e, approvals, cfg) }))
     .filter(x => x.st.needed && (x.st.status === "pending" || x.st.status === "unrequested"));
   const decided = (approvals || []).filter(a => a.status === "approved" || a.status === "rejected")
     .sort((a, b) => String(b.decidedAt).localeCompare(String(a.decidedAt))).slice(0, 20);
   return (
-    <Sheet title="Pricing approvals" onClose={onClose}>
-      <div className="vz-eyebrow" style={{ marginTop:0 }}>Waiting for a decision · {pending.length}</div>
-      {pending.length === 0 && <div className="vz-card"><div className="vz-meta" style={{ marginTop:0 }}>Nothing is waiting. Below-minimum prices and large discounts show up here.</div></div>}
+    <Sheet title="Approvals" onClose={onClose}>
+      <div className="vz-eyebrow" style={{ marginTop:0 }}>Waiting for a decision · {pending.length + pendE.length}</div>
+      {(pending.length + pendE.length) === 0 && <div className="vz-card"><div className="vz-meta" style={{ marginTop:0 }}>Nothing is waiting. Below-minimum prices, large discounts and exceptional expenses show up here.</div></div>}
       {pending.map(({ o, st }) => { const v = vendorOf(o.vendorId); return (
         <div className="vz-card" key={o.id}>
           <div className="vz-row">
@@ -3137,11 +3162,28 @@ function ApprovalsSheet({ orders, approvals, cfg, vendorOf, myRole, onDecide, on
           ))}
         </div>
       ); })}
+      {pendE.length > 0 && <>
+        <div className="vz-eyebrow">Expenses waiting · {pendE.length}</div>
+        {pendE.map(({ e, st }) => (
+          <div className="vz-card" key={e.id}>
+            <div className="vz-row">
+              <div style={{ minWidth:0 }}><div className="vz-title">{inr(e.amount)} · {e.cat}</div><div className="vz-meta" style={{ marginTop:0 }}>{dmy(e.date)}{e.note ? " · " + e.note : ""} · over the {inr(cfg.expenseLimit)} limit</div></div>
+              <Chip c="c-yellow">pending</Chip>
+            </div>
+            {canDecExp
+              ? <div className="vz-inline" style={{ marginTop:8, gap:8 }}>
+                  <button className="vz-chip c-green" onClick={() => onDecideExpense(e, st, "approved")}>Approve</button>
+                  <button className="vz-chip c-red" onClick={() => onDecideExpense(e, st, "rejected")}>Reject</button>
+                </div>
+              : <div className="vz-meta">A manager or admin signs this off.</div>}
+          </div>
+        ))}
+      </>}
       {decided.length > 0 && <>
         <div className="vz-eyebrow">Recent decisions</div>
         {decided.map(a => { const o = (orders || []).find(x => x.id === a.orderId); return (
           <div className="vz-card" key={a.id}>
-            <div className="vz-row"><div className="vz-title" style={{ fontSize:13 }}>{o ? o.title : a.orderId}</div><Chip c={APPR_STATUS_CHIP[a.status]}>{a.status}</Chip></div>
+            <div className="vz-row"><div className="vz-title" style={{ fontSize:13 }}>{o ? o.title : (a.expenseId ? "Expense" : a.orderId)}</div><Chip c={APPR_STATUS_CHIP[a.status]}>{a.status}</Chip></div>
             <div className="vz-meta">{a.detail}<br />{a.decidedBy} · {whenText(a.decidedAt)}{a.decisionNote ? " — " + a.decisionNote : ""}</div>
           </div>
         ); })}
@@ -6907,6 +6949,7 @@ function ExpensesSheet({ db, vehOf, onAdd, onEdit, onClose }) {
   const cats = Object.entries(byCat).sort((a, b) => b[1] - a[1]);
 
   const supplierOf = (id) => (db.suppliers || []).find(s => s.id === id);
+  const apprCfg = pricingCfg(db.settings);
 
   const exportCsv = () => {
     const rows = [["Date", "Category", "Amount", "GST paid", "Paid by", "Vendor", "Vehicle", "Campaign", "Note"]];
@@ -6951,6 +6994,7 @@ function ExpensesSheet({ db, vehOf, onAdd, onEdit, onClose }) {
         const o = (db.orders || []).find(x => x.id === e.orderId);
         const veh = vehOf(e.vehicleId);
         const sup = supplierOf(e.supplierId);
+        const est = expenseApprovalState(e, db.approvals, apprCfg);
         return (
           <button className="vz-card vz-tapcard" key={e.id} onClick={() => onEdit(e)}>
             <div className="vz-row">
@@ -6962,6 +7006,7 @@ function ExpensesSheet({ db, vehOf, onAdd, onEdit, onClose }) {
               <div style={{ textAlign:"right" }}>
                 <div className="vz-money">{inr(e.amount)}</div>
                 {(+e.gstPaid || 0) > 0 && <div className="vz-meta">GST {inr(e.gstPaid)}</div>}
+                {est.needed && est.status !== "ok" && <div style={{ marginTop:4 }}><Chip c={est.status === "approved" ? "c-green" : est.status === "rejected" ? "c-red" : "c-yellow"}>{est.status === "approved" ? "approved" : est.status === "rejected" ? "rejected" : "awaiting approval"}</Chip></div>}
               </div>
             </div>
           </button>
@@ -12583,7 +12628,35 @@ function VibeCRM() {
     logAudit("Pricing " + status, "order", o.id, o.title + " — " + rec.detail);
     setToast("Pricing " + status);
   };
+  /* The same engine for an exceptional expense. On save, an expense over the limit
+     raises a pending approval; anyone whose level can sign it off self-approves. */
+  const canDecideExpense = () => myRoleKey === "Super Admin" || myRoleKey === "Admin" || myRoleKey === "Manager";
+  const syncExpenseApproval = (e) => {
+    const st = expenseApprovalState(e, db.approvals, priceCfg);
+    if (!st.needed || st.status === "pending" || st.status === "approved" || st.status === "rejected") return;
+    const canSelf = canDecideExpense();
+    const now = new Date().toISOString();
+    const rec = { id: "ap" + Date.now().toString(36) + uid(), expenseId: e.id, sig: st.sig,
+      detail: "Expense " + inr(e.amount) + " · " + (e.cat || "—") + " — over the " + inr(priceCfg.expenseLimit) + " limit",
+      reasons: e.note || "", requestedBy: meId.name, requestedEmail: meId.email, requestedAt: now, status: "pending" };
+    if (canSelf) { rec.status = "approved"; rec.decidedBy = meId.name; rec.decidedEmail = meId.email; rec.decidedAt = now; rec.decisionNote = "self-approved (" + myRoleKey + ")"; }
+    put("approvals", rec);
+    logAudit(canSelf ? "Expense self-approved" : "Expense approval requested", "expense", e.id, inr(e.amount) + " · " + (e.cat || "—"));
+    if (!canSelf) setToast("Saved — this expense needs a manager's approval");
+  };
+  const decideExpenseApproval = (e, st, status) => {
+    const now = new Date().toISOString();
+    const rec = { id: "ap" + Date.now().toString(36) + uid(), expenseId: e.id, sig: st.sig,
+      detail: "Expense " + inr(e.amount) + " · " + (e.cat || "—"),
+      status, decidedBy: meId.name, decidedEmail: meId.email, decidedAt: now, decisionNote: "",
+      requestedBy: meId.name, requestedEmail: meId.email, requestedAt: now };
+    put("approvals", rec);
+    logAudit("Expense " + status, "expense", e.id, inr(e.amount) + " · " + (e.cat || "—"));
+    setToast("Expense " + status);
+  };
   const pendingApprovalCount = (db.orders || []).map(o => pricingState(o, db.approvals, priceCfg))
+    .filter(s => s.needed && (s.status === "pending" || s.status === "unrequested")).length
+    + (db.expenses || []).map(e => expenseApprovalState(e, db.approvals, priceCfg))
     .filter(s => s.needed && (s.status === "pending" || s.status === "unrequested")).length;
   /* ---------------- Payments: schedule editing + reconciliation ---------------- */
   const saveSchedule = (order, milestones) => {
@@ -13037,7 +13110,7 @@ function VibeCRM() {
           <div className="vz-card">
             <div className="vz-meta" style={{ marginTop:0 }}>Standing rates, the least a van-day may be sold for, and when a price needs sign-off.</div>
             {perm.users && <button className="vz-btn alt" style={{ marginTop:10 }} onClick={() => setSheet({ type:"ratecard" })}>Pricing &amp; rate cards</button>}
-            <button className="vz-btn alt" style={{ marginTop:8, marginBottom:0 }} onClick={() => setSheet({ type:"approvals" })}>Pricing approvals{pendingApprovalCount ? " · " + pendingApprovalCount : ""}</button>
+            <button className="vz-btn alt" style={{ marginTop:8, marginBottom:0 }} onClick={() => setSheet({ type:"approvals" })}>Approvals{pendingApprovalCount ? " · " + pendingApprovalCount : ""}</button>
           </div>
         </>
       )}
@@ -13217,7 +13290,7 @@ function VibeCRM() {
       {sheet?.type === "users" && <OfficeUsersSheet setToast={setToast} onClose={() => setSheet(null)} myRole={db.adminRole} onAudit={logAudit} />}
       {sheet?.type === "audit" && <AuditSheet rows={db.audit} onClose={() => setSheet(null)} />}
       {sheet?.type === "ratecard" && <RateCardSheet settings={db.settings} onSet={(patch) => Object.entries(patch).forEach(([k, v]) => setSetting(k, v))} onClose={() => setSheet(null)} />}
-      {sheet?.type === "approvals" && <ApprovalsSheet orders={db.orders} approvals={db.approvals} cfg={priceCfg} vendorOf={vendorOf} myRole={myRoleKey} onDecide={decideApproval} onClose={() => setSheet(null)} />}
+      {sheet?.type === "approvals" && <ApprovalsSheet orders={db.orders} approvals={db.approvals} cfg={priceCfg} expenses={db.expenses} vendorOf={vendorOf} myRole={myRoleKey} onDecide={decideApproval} onDecideExpense={decideExpenseApproval} onClose={() => setSheet(null)} />}
       {sheet?.type === "docversions" && (() => { const o = (db.orders || []).find(x => x.id === sheet.id); return o ? <DocVersionsSheet order={o} onClose={() => setSheet(null)} /> : null; })()}
       {sheet?.type === "payschedule" && (() => { const o = (db.orders || []).find(x => x.id === sheet.id); return o ? <PaymentScheduleSheet order={o} onSave={(ms) => saveSchedule(o, ms)} onClose={() => setSheet(null)} /> : null; })()}
       {sheet?.type === "reconcile" && <ReconciliationSheet orders={db.orders} vendors={db.vendors} payments={db.payments} onClose={() => setSheet(null)} />}
@@ -13322,7 +13395,8 @@ function VibeCRM() {
             onSave={(x) => {
               const locked = filingCovering(db, "gstr3b", x.date);
               if (locked) { setToast(filedLockMsg(locked)); return; }
-              put("expenses", x); setSheet({ type:back }); setToast("Expense saved");
+              put("expenses", x); syncExpenseApproval(x); setSheet({ type:back });
+              if (!(expenseNeedsApproval(x, priceCfg) && !canDecideExpense())) setToast("Expense saved");
             }}
             onDelete={(id) => {
               const e = (db.expenses || []).find(x => x.id === id);
