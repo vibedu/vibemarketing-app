@@ -2529,6 +2529,10 @@ const flushOutbox = async () => {
   outboxWrite(keep);
   outboxRunning = false;
 };
+/* Queue a message for the server to deliver (WhatsApp/email) via the background
+   worker. Goes through the outbox, so a flaky moment never loses it. */
+const enqueueNotify = (payload) => queuePost("notify_enqueue.php", payload);
+
 const apiGet = async (path) => {
   try {
     const sep = path.includes("?") ? "&" : "?";
@@ -2584,7 +2588,7 @@ const blankData = () => ({
   settings: {
     autoSendProforma: true, remindDays: 3, autoReceipt: true,
     autoProofToVendor: true, dailyProofRequired: true,
-    leadEarly: 30, leadFinal: 7, browserAlerts: false, weeklyDigest: true, driverLang: "en",
+    leadEarly: 30, leadFinal: 7, browserAlerts: false, weeklyDigest: true, serverDigest: false, driverLang: "en",
     paymentLead: 2, paymentAlertSound: true,
     managerPhone: "", managerEmail: "", company: "Vibe Marketing", gstin: "", invPrefix: "VM/PI",
     serviceReminderDays: 90,
@@ -10369,6 +10373,43 @@ function VibeCRM() {
     } catch (e) {}
   }, [loaded, mode, db.adminToken, locked, perm.money, db.payments, db.settings.browserAlerts, db.settings.paymentAlertSound]);
 
+  /* Once a day, hand the manager's digest to the SERVER to deliver, so it reaches
+     them on WhatsApp/email even with the app closed. The browser notification
+     above only fires while someone is looking; this does not. The server dedupes
+     per day (same key), and a device-local marker stops us re-posting all day.
+     Only sent when there is actually something due, and only if a manager contact
+     is set and the office turned "Daily digest" on. */
+  useEffect(() => {
+    if (!loaded || mode !== "manager" || !db.adminToken) return;
+    if (!db.settings.serverDigest) return;
+    const phone = (db.settings.managerPhone || "").trim();
+    const email = (db.settings.managerEmail || "").trim();
+    if (!phone && !email) return;
+    const stamp = today();
+    try { if (localStorage.getItem("vibe-digest-sent") === stamp) return; } catch (e) {}
+    const papers = (stats.alerts || []).filter(a => a.level !== "early");
+    const pays   = (stats.paymentAlerts || []).filter(a => a.level === "overdue");
+    if (!papers.length && !pays.length) { try { localStorage.setItem("vibe-digest-sent", stamp); } catch (e) {} return; }
+    const nl = String.fromCharCode(10);
+    const lines = [(db.settings.company || "Vibe Marketing") + " — " + dmy(stamp), ""];
+    if (papers.length) {
+      lines.push("Vehicle papers due (" + papers.length + "):");
+      papers.slice(0, 8).forEach(a => lines.push("  " + a.plate + "  " + a.doc.label + "  " + (a.days < 0 ? Math.abs(a.days) + "d overdue" : "in " + a.days + "d")));
+      lines.push("");
+    }
+    if (pays.length) {
+      lines.push("Payments to collect (" + pays.length + "):");
+      pays.slice(0, 8).forEach(a => lines.push("  " + (a.v ? a.v.name : "-") + "  " + inr(a.short) + " short"));
+      lines.push("");
+    }
+    lines.push("Open the app for the full list.");
+    const bodyText = lines.join(nl);
+    const subject = "Daily digest — " + dmy(stamp) + " · " + (papers.length + pays.length) + " to action";
+    if (phone) enqueueNotify({ channel: "whatsapp", recipient: phone, body: bodyText, dedupeKey: "digest-wa-" + stamp, meta: { kind: "digest" } });
+    if (email) enqueueNotify({ channel: "email", recipient: email, subject, body: bodyText, dedupeKey: "digest-em-" + stamp, meta: { kind: "digest" } });
+    try { localStorage.setItem("vibe-digest-sent", stamp); } catch (e) {}
+  }, [loaded, mode, db.adminToken, db.settings.serverDigest, db.settings.managerPhone, db.settings.managerEmail, stats.alerts, stats.paymentAlerts]);
+
   /* ---------- send helpers ---------- */
   const logSend = (order, kind, channel) => {
     const now = new Date().toISOString();
@@ -13085,6 +13126,24 @@ function VibeCRM() {
         <F label="WhatsApp"><input value={db.settings.managerPhone} onChange={e => setSetting("managerPhone", e.target.value)} inputMode="tel" /></F>
         <F label="Email"><input value={db.settings.managerEmail} onChange={e => setSetting("managerEmail", e.target.value)} inputMode="email" /></F>
       </div>
+
+      <div className="vz-eyebrow">Automatic delivery</div>
+      <div className="vz-meta" style={{ marginTop:0, marginBottom:8 }}>
+        Have the server send the manager a daily digest — papers due and payments to collect — by WhatsApp and email, so it arrives even when no one has the app open. This needs a one-time server setup by your developer (a scheduled job and the sending keys); until that is done, nothing goes out.
+      </div>
+      <div className="vz-tog">
+        <p>Daily digest to the manager<small>Once a day, only when something is due</small></p>
+        <Toggle on={!!db.settings.serverDigest} onChange={v => setSetting("serverDigest", v)} />
+      </div>
+      <button className="vz-btn alt" disabled={!((db.settings.managerPhone || "").trim() || (db.settings.managerEmail || "").trim())}
+        onClick={async () => {
+          const phone = (db.settings.managerPhone || "").trim(), email = (db.settings.managerEmail || "").trim();
+          const bodyText = "Test from " + (db.settings.company || "Vibe Marketing") + " — if you got this, automatic delivery is working.";
+          let any = false;
+          if (phone) { enqueueNotify({ channel:"whatsapp", recipient: phone, body: bodyText, dedupeKey:"test-wa-" + Date.now(), meta:{ kind:"test" } }); any = true; }
+          if (email) { enqueueNotify({ channel:"email", recipient: email, subject:"Vibe Marketing — test", body: bodyText, dedupeKey:"test-em-" + Date.now(), meta:{ kind:"test" } }); any = true; }
+          setToast(any ? "Test queued — the server sends it on its next run (a few minutes)" : "Add a manager WhatsApp or email first");
+        }}>Send a test to the manager</button>
 
       <div className="vz-eyebrow">Business details</div>
       <F label="Company name"><input value={db.settings.company || ""} onChange={e => setSetting("company", e.target.value)} /></F>
