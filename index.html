@@ -2538,6 +2538,47 @@ const apiGet = async (path) => {
   } catch (e) { return null; }
 };
 
+/* Fetch an authed binary (e.g. an archived PDF) as a Blob. The admin token goes
+   in a header, never the URL, so the link can't be shared or logged as a secret. */
+const apiGetBlob = async (path) => {
+  try {
+    const sep = path.includes("?") ? "&" : "?";
+    const r = await fetch(API_BASE + "/" + path + sep + "key=" + encodeURIComponent(API_KEY), { headers: { "X-Admin-Token": ADMIN_TOKEN } });
+    if (!r.ok) return null;
+    return await r.blob();
+  } catch (e) { return null; }
+};
+
+const blobToDataURL = (blob) => new Promise((resolve, reject) => {
+  const fr = new FileReader();
+  fr.onload = () => resolve(fr.result);
+  fr.onerror = reject;
+  fr.readAsDataURL(blob);
+});
+
+/* Keep an immutable server-side copy of a document the moment it is issued to the
+   customer — the audit trail of exactly what was sent. Best-effort: the send/save
+   the staff member asked for must never be held up or broken by the archive, so a
+   failure here is swallowed (it is a record, not the delivery itself). The server
+   keeps the first copy per (kind, number) and ignores re-sends. */
+const archiveDoc = async (doc) => {
+  try {
+    if (!doc || !doc.blob || !doc.kind || !doc.no) return;
+    const pdf_data = await blobToDataURL(doc.blob);
+    if (typeof pdf_data !== "string" || pdf_data.indexOf("data:application/pdf") !== 0) return;
+    apiPost("doc_archive.php", {
+      kind: doc.kind,
+      doc_no: String(doc.no),
+      order_id: doc.order && doc.order.id ? String(doc.order.id) : "",
+      vendor_name: doc.vendor && doc.vendor.name ? doc.vendor.name : "",
+      title: doc.title || "",
+      file_name: doc.file || "",
+      total: Number(doc.total) || 0,
+      pdf_data,
+    });
+  } catch (e) {}
+};
+
 /* ---------------------------- data ---------------------------- */
 const blankData = () => ({
   settings: {
@@ -10377,6 +10418,7 @@ function VibeCRM() {
   const [docBusy, setDocBusy] = useState(false);
   const [payDoc, setPayDoc] = useState(null); // generated payroll report PDF
   const [payDocBusy, setPayDocBusy] = useState(false);
+  const [archive, setArchive] = useState(null); // issued-document archive viewer: null | { loading, rows }
 
   /* Build the two-page document for a campaign and open the viewer. */
   const openDoc = async (o0, kind0) => {
@@ -10392,7 +10434,7 @@ function VibeCRM() {
       setOpenOrder(null); setSheet(null);
       const no = docNoOf(o, kind);
       setDoc({
-        pages, blob, kind, title: KIND_TITLE[kind], order: o, vendor: v,
+        pages, blob, kind, no, total: m.total, title: KIND_TITLE[kind], order: o, vendor: v,
         file: KIND_TITLE[kind].replace(/\s+/g, "") + "-" + String(no).replace(/\W+/g, "-")
               + (v && v.name ? "-" + v.name.replace(/\W+/g, "-") : "") + ".pdf",
         text: proformaText(o, v, m, kind),
@@ -10770,7 +10812,7 @@ function VibeCRM() {
       const blob = pdfFromPages(pages);
       setSheet(null);
       setDoc({
-        pages, blob, title: "CREDIT NOTE", order: o, vendor: v,
+        pages, blob, kind: "credit-note", no: cn.no, total: cn.total, title: "CREDIT NOTE", order: o, vendor: v,
         file: "Credit-Note-" + String(cn.no).replace(/\W+/g, "-") + ".pdf",
         text: ["Hello " + (v ? (v.person || v.name) : "") + ",", "",
                "Credit note " + cn.no + " for " + inr(cn.total) + " has been raised against invoice #"
@@ -10793,7 +10835,7 @@ function VibeCRM() {
       const blob = pdfFromPages(pages);
       setSheet(null);
       setDoc({
-        pages, blob, title: "DEBIT NOTE", order: o, vendor: v,
+        pages, blob, kind: "debit-note", no: cn.no, total: cn.total, title: "DEBIT NOTE", order: o, vendor: v,
         file: "Debit-Note-" + String(cn.no).replace(/\W+/g, "-") + ".pdf",
         text: ["Hello " + (v ? (v.person || v.name) : "") + ",", "",
                "Debit note " + cn.no + " for " + inr(cn.total) + " has been raised against invoice #"
@@ -10819,6 +10861,21 @@ function VibeCRM() {
     } catch (e) { setToast("Could not build the payroll report"); }
     setPayDocBusy(false);
   };
+
+  /* The issued-document archive: every quotation, invoice and credit/debit note
+     as it was actually sent, kept server-side for audit and re-download. */
+  const openArchive = async () => {
+    setArchive({ loading: true, rows: [] });
+    const rows = await apiGet("doc_archive.php");
+    setArchive({ loading: false, rows: Array.isArray(rows) ? rows : [] });
+  };
+  const downloadArchived = async (r) => {
+    setToast("Fetching…");
+    const b = await apiGetBlob("doc_archive.php?file=" + encodeURIComponent(r.id));
+    if (b) { savePdf(b, r.file_name || "document.pdf"); setToast("Downloaded"); }
+    else setToast("Could not fetch that document");
+  };
+  const ARCHIVE_KIND = { quotation:"Quotation", proforma:"Proforma", invoice:"Tax invoice", "credit-note":"Credit note", "debit-note":"Debit note", receipt:"Receipt" };
 
   /* ------------------------- screens ------------------------- */
   const Home = () => (
@@ -12116,6 +12173,7 @@ function VibeCRM() {
     return (
       <>
         <div className="vz-eyebrow" style={{ marginTop:0 }}>Finance Dashboard</div>
+        <button className="vz-btn alt" style={{ marginBottom:10 }} onClick={openArchive}>📄 Issued document archive</button>
         <F label="Period">
           <select value={dashPeriod} onChange={e => setDashPeriod(e.target.value)}>
             <option value="today">Today</option>
@@ -13888,6 +13946,7 @@ function VibeCRM() {
             {/* The PDF goes on its own — no message alongside it. A quotation
                 repeated as text under the attachment read as clutter. */}
             <button className="vz-btn go" style={{ margin:0 }} onClick={async () => {
+              archiveDoc(doc); // keep an immutable audit copy of what was issued
               const ok = await sharePdf(doc.blob, doc.file);
               // Log against the campaign as it is now, not the copy the viewer
               // holds — a month's invoice is built from a trimmed-down copy of it.
@@ -13904,10 +13963,12 @@ function VibeCRM() {
               }}>Payment link</button>
             )}
             <button className="vz-btn alt" style={{ margin:0 }} onClick={() => {
+              archiveDoc(doc);
               savePdf(doc.blob, doc.file);
               setToast("PDF saved to your downloads");
             }}>Save PDF</button>
             <button className="vz-btn alt" style={{ margin:0 }} onClick={() => {
+              archiveDoc(doc);
               savePdf(doc.blob, doc.file);
               openMail(doc.vendor?.email, doc.subject, "");
               setToast("Email opened — attach the saved PDF");
@@ -13946,6 +14007,30 @@ function VibeCRM() {
             ))}
           </div>
         </div>
+      )}
+
+      {archive && (
+        <Sheet title="Issued documents" onClose={() => setArchive(null)}>
+          {archive.loading ? (
+            <p style={{ color:"#6b7280" }}>Loading…</p>
+          ) : archive.rows.length === 0 ? (
+            <p style={{ color:"#6b7280" }}>No documents archived yet. Quotations, invoices and credit/debit notes are saved here automatically the first time each one is sent or saved.</p>
+          ) : (
+            <div>
+              {archive.rows.map(r => (
+                <div key={r.id} style={{ display:"flex", justifyContent:"space-between", alignItems:"center", gap:10, padding:"8px 0", borderBottom:"1px solid #eee" }}>
+                  <div style={{ minWidth:0 }}>
+                    <div style={{ fontWeight:600 }}>{(ARCHIVE_KIND[r.kind] || r.kind) + " " + r.doc_no}</div>
+                    <div style={{ color:"#6b7280", fontSize:12 }}>
+                      {dmy(r.at) + (r.vendor_name ? " · " + r.vendor_name : "") + (Number(r.total) ? " · " + inr(r.total) : "") + (r.issued_by ? " · " + r.issued_by : "")}
+                    </div>
+                  </div>
+                  <button className="vz-btn alt" style={{ margin:0, flex:"none" }} onClick={() => downloadArchived(r)}>Download</button>
+                </div>
+              ))}
+            </div>
+          )}
+        </Sheet>
       )}
 
       {send && <SendSheet payload={send} onClose={() => setSend(null)} onSent={(ch) => { send.onSent(ch); setSend(null); }} />}
