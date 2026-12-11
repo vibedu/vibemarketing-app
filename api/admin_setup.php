@@ -23,7 +23,8 @@ if ($n > 0) fail('an admin is already set up', 409);
 $hasKey = defined('ADMIN_SETUP_KEY') && ADMIN_SETUP_KEY !== '' && ADMIN_SETUP_KEY !== 'CHANGE_ME_to_a_secret_only_you_know';
 if ($hasKey && !hash_equals(ADMIN_SETUP_KEY, $setup)) { http_response_code(401); echo json_encode(['error' => 'wrong setup code']); exit; }
 
-if (!filter_var($email, FILTER_VALIDATE_EMAIL)) fail('enter a valid email address');
+// Logins are usernames (stored in the `admins.email` column), not email addresses.
+if (!preg_match('/^[a-z0-9._-]{2,40}$/', $email)) fail('username must be 2–40 characters: letters, numbers and . _ - only (no spaces or @)');
 if (strlen($pass) < 6) fail('password must be at least 6 characters');
 
 $hash = password_hash($pass, PASSWORD_DEFAULT);

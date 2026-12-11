@@ -55,12 +55,15 @@ if ($method === 'POST') {
   }
 
   // ---- create an account ----
-  $email = strtolower(trim((string) ($d['email'] ?? '')));
+  // NOTE: logins are USERNAMES, not emails. The identifier is still stored in the
+  // `admins.email` column and carried as `email` in the API (kept to avoid a risky
+  // rename across every endpoint), but it holds a username like "admin" or "vm01".
+  $email = strtolower(trim((string) ($d['email'] ?? '')));   // the username (lower-cased)
   $pass  = (string) ($d['password'] ?? '');
   $name  = trim((string) ($d['name'] ?? ''));
   $role  = role_norm((string) ($d['role'] ?? 'Salesperson'));
 
-  if (!filter_var($email, FILTER_VALIDATE_EMAIL)) fail('enter a valid email address');
+  if (!preg_match('/^[a-z0-9._-]{2,40}$/', $email)) fail('username must be 2–40 characters: letters, numbers and . _ - only (no spaces or @)');
   if (strlen($pass) < 8) fail('password must be at least 8 characters');
   if (!in_array($role, $canSet, true)) fail('your login cannot create a ' . $role . ' login', 403);
 

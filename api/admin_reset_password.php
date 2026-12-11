@@ -52,13 +52,13 @@ if (!hash_equals(ADMIN_SETUP_KEY, $key)) {
   exit;
 }
 
-if ($email === '') fail('enter the account email');
+if ($email === '') fail('enter the account username');
 if (strlen($pass) < 8) fail('password must be at least 8 characters');
 
 $stmt = db()->prepare('SELECT id FROM admins WHERE email = ? LIMIT 1');
 $stmt->execute([$email]);
 $row = $stmt->fetch();
-if (!$row) fail('no admin account with that email', 404);
+if (!$row) fail('no admin account with that username', 404);
 
 @unlink($lockFile); // success clears the counter
 

@@ -29,7 +29,7 @@ if (count($att) >= 8) {
 }
 
 usleep(300000); // constant-ish delay to blunt brute force
-if ($email === '' || $pass === '') { http_response_code(401); echo json_encode(['error' => 'wrong email or password']); exit; }
+if ($email === '' || $pass === '') { http_response_code(401); echo json_encode(['error' => 'wrong username or password']); exit; }
 
 $stmt = db()->prepare('SELECT id, email, pass_hash, name, role FROM admins WHERE email = ? LIMIT 1');
 $stmt->execute([$email]);
@@ -40,7 +40,7 @@ if (!$row || !password_verify($pass, $row['pass_hash'])) {
   @file_put_contents($lockFile, json_encode($att), LOCK_EX);
   http_response_code(401);
   $left = max(0, 8 - count($att));
-  echo json_encode(['error' => 'wrong email or password'] + ($left <= 3 ? ['attempts_left' => $left] : []));
+  echo json_encode(['error' => 'wrong username or password'] + ($left <= 3 ? ['attempts_left' => $left] : []));
   exit;
 }
 
