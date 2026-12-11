@@ -5005,7 +5005,7 @@ function OfficeUsersSheet({ setToast, onClose, myRole, onAudit }) {
           <div className="vz-meta" style={{ marginTop:0, color:"#12703A" }}>
             <b>{made.name}</b> can now sign in. Send these to her — the password cannot be shown again.
           </div>
-          <div className="vz-kv"><span>Email</span><b style={{ fontFamily:"var(--mono)" }}>{made.email}</b></div>
+          <div className="vz-kv"><span>Username</span><b style={{ fontFamily:"var(--mono)" }}>{made.email}</b></div>
           <div className="vz-kv"><span>Password</span><b style={{ fontFamily:"var(--mono)" }}>{made.password}</b></div>
           <button className="vz-btn alt" style={{ marginTop:8 }}
             onClick={() => { try { navigator.clipboard.writeText("Vibe Marketing sign-in\n" + made.email + "\n" + made.password); setToast("Copied"); } catch (e) {} }}>
@@ -5037,8 +5037,8 @@ function OfficeUsersSheet({ setToast, onClose, myRole, onAudit }) {
 
       <div className="vz-eyebrow">Add a login</div>
       <F label="Name"><input value={f.name} onChange={e => set({ ...f, name: e.target.value })} placeholder="Finance team" /></F>
-      <F label="Email"><input value={f.email} onChange={e => set({ ...f, email: e.target.value })}
-        type="email" inputMode="email" autoComplete="off" placeholder="accounts@example.com" /></F>
+      <F label="Username"><input value={f.email} onChange={e => set({ ...f, email: e.target.value })}
+        autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} placeholder="e.g. vm01 or manager" /></F>
       <F label="Password — at least 8 characters">
         <input value={f.password} onChange={e => set({ ...f, password: e.target.value })}
           autoComplete="new-password" placeholder="something she can remember" />
@@ -12597,7 +12597,7 @@ function VibeCRM() {
     if (!email || !pw) return; // PIN is optional
     const res = await apiPost("admin_login.php", { email, password: pw });
     if (!res) { setToast("Could not reach the server — check your connection"); return; }
-    if (!res.ok || !res.token) { setToast(res.error === "wrong email or password" ? "Wrong email or password" : (res.error || "Login failed")); return; }
+    if (!res.ok || !res.token) { setToast(res.error === "wrong username or password" ? "Wrong username or password" : (res.error || "Login failed")); return; }
     finishAdminLogin(res, pin, res.name);
   };
   const adminSetup = async () => {
@@ -12649,7 +12649,7 @@ function VibeCRM() {
           <p>
             {resetting ? "Needs the setup key from api/config.php on the server — not the old password."
               : setup ? "Create the one admin account for your business."
-              : "Log in with your admin email and password."}
+              : "Log in with your username and password."}
           </p>
           {!cfg && <div className="vz-meta" style={{ marginTop:0 }}>Checking with the server…</div>}
           {setup && !resetting && (
@@ -12658,7 +12658,7 @@ function VibeCRM() {
               <F label="Your name"><input value={gate.name || ""} onChange={e => setGate({ ...gate, name: e.target.value })} placeholder="Raj Mohan" /></F>
             </>
           )}
-          <F label="Email"><input type="email" value={gate.email || ""} onChange={e => setGate({ ...gate, email: e.target.value })} inputMode="email" autoComplete="username" placeholder="you@vibemarketing.in" /></F>
+          <F label="Username"><input value={gate.email || ""} onChange={e => setGate({ ...gate, email: e.target.value })} autoComplete="username" autoCapitalize="none" autoCorrect="off" spellCheck={false} placeholder="e.g. admin or vm01" /></F>
           {resetting ? (
             <>
               <F label="Setup key"><input value={gate.setupCode || ""} onChange={e => setGate({ ...gate, setupCode: e.target.value })} autoComplete="off" placeholder="from api/config.php" /></F>
