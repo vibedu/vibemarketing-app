@@ -58,3 +58,13 @@ define('NOTIFY_FROM_NAME',  'Vibe Marketing');
    different from { to, message, template }. */
 define('WHATSAPP_API_URL', 'REPLACE_WITH_PROVIDER_SEND_URL');
 define('WHATSAPP_API_KEY', 'REPLACE_WITH_PROVIDER_API_KEY');
+
+/* ---- Failure alerts (optional) ------------------------------------------
+   Where to tell the office when an automatic message can't be delivered after
+   its retries — so a broken provider or a wrong number is noticed in minutes,
+   not when a customer complains. The worker raises at most one alert per day.
+   Leave these as REPLACE to keep failure alerts OFF. Set the email (works via
+   mail() like the rest), and the WhatsApp number too if you want it on WhatsApp
+   — put the office/developer's own contact here, not a customer's. */
+define('ALERT_EMAIL',    'REPLACE_WITH_OPS_ALERT_EMAIL');
+define('ALERT_WHATSAPP', 'REPLACE_WITH_OPS_ALERT_WHATSAPP_NUMBER');

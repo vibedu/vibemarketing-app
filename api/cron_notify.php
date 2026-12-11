@@ -47,6 +47,7 @@ $stmt->execute();
 $rows = $stmt->fetchAll();
 
 $sent = 0; $retry = 0; $failed = 0; $skipped = 0;
+$failedNotes = [];   // genuine delivery failures this run, for the health alert
 foreach ($rows as $r) {
   list($ok, $err, $skip) = cn_send($r);
 
@@ -65,11 +66,56 @@ foreach ($rows as $r) {
     $fin = $att >= $MAX_ATTEMPTS ? 'failed' : 'queued';   // keep retrying until the cap, then give up
     db()->prepare("UPDATE notifications SET status = ?, attempts = ?, last_error = ? WHERE id = ?")
         ->execute([$fin, $att, substr((string) $err, 0, 250), $r['id']]);
-    if ($fin === 'failed') $failed++; else $retry++;
+    if ($fin === 'failed') {
+      $failed++;
+      // A health alert that itself failed must never raise another one, or one
+      // broken channel would loop forever. Those carry a 'health-' dedupe key.
+      if (strpos((string) $r['dedupe_key'], 'health-') !== 0) {
+        $failedNotes[] = $r['channel'] . ' to ' . $r['recipient'] . ' (' . substr((string) $err, 0, 60) . ')';
+      }
+    } else {
+      $retry++;
+    }
   }
 }
 
+// A message that exhausted its retries is otherwise dropped in silence — tell the
+// office, so a broken provider or a bad number is noticed in minutes, not when a
+// customer complains. One alert per day; it is sent on the next run.
+if ($failedNotes) cn_raise_health($failedNotes);
+
 cn_done(['ok' => true, 'picked' => count($rows), 'sent' => $sent, 'retrying' => $retry, 'failed' => $failed, 'skipped' => $skipped]);
+
+/* ---- health alert -------------------------------------------------------- *
+   When automatic messages can't be delivered, raise ONE alert to the office's
+   ops contact (ALERT_EMAIL / ALERT_WHATSAPP in config.php), deduped per day. If
+   no ops contact is set, nothing is raised — the feature is opt-in like the rest.
+   The alert goes through the same queue and is sent on the next run. */
+function cn_raise_health($notes) {
+  $email = (defined('ALERT_EMAIL') && ALERT_EMAIL && strpos(ALERT_EMAIL, 'REPLACE') === false) ? ALERT_EMAIL : '';
+  $wa    = (defined('ALERT_WHATSAPP') && ALERT_WHATSAPP && strpos(ALERT_WHATSAPP, 'REPLACE') === false) ? ALERT_WHATSAPP : '';
+  if ($email === '' && $wa === '') return;
+  $day  = gmdate('Y-m-d');
+  $n    = count($notes);
+  $list = implode('; ', array_slice($notes, 0, 8)) . ($n > 8 ? '; and more' : '');
+  $body = 'Vibe Marketing: ' . $n . ' automatic message' . ($n === 1 ? '' : 's')
+        . ' could not be delivered after repeated tries today (' . $day . '). Affected: ' . $list
+        . '. Please check the delivery setup (email From / WhatsApp provider) and the recipients.';
+  $subject = 'Vibe Marketing: ' . $n . ' message' . ($n === 1 ? '' : 's') . ' failed to send';
+  if ($email !== '') cn_enqueue_health('email', $email, $subject, $body, 'health-faildelivery-em-' . $day);
+  if ($wa !== '')    cn_enqueue_health('whatsapp', $wa, '', $body, 'health-faildelivery-wa-' . $day);
+}
+
+function cn_enqueue_health($channel, $to, $subject, $body, $dedupe) {
+  try {
+    $id = 'nt_' . bin2hex(random_bytes(8));
+    db()->prepare(
+      "INSERT INTO notifications (id, channel, recipient, subject, body, template, meta, dedupe_key, status)
+       VALUES (?, ?, ?, ?, ?, '', '{\"kind\":\"health\"}', ?, 'queued')
+       ON DUPLICATE KEY UPDATE id = id"
+    )->execute([$id, $channel, $to, (string) $subject, (string) $body, $dedupe]);
+  } catch (Throwable $e) { /* never let alerting break the worker */ }
+}
 
 /* ---- senders ------------------------------------------------------------- *
    Each returns [ok(bool), error(string), skip(bool)]. skip = a permanent reason
