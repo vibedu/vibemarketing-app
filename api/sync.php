@@ -17,10 +17,22 @@ $myEmail = strtolower((string) $meRow['email']);
    changes to them either. Customers (vendor) and campaigns (order) ARE a shared
    sales book — every salesperson works the same customers and campaigns — so those
    stay readable; only money and owned-lead data are scoped. */
-const SALES_READ  = ['vendor', 'order', 'followup', 'vehicle', 'kmlog', 'lead', 'leadact', 'crmcfg', 'approval'];
-const SALES_WRITE = ['vendor', 'order', 'followup', 'lead', 'leadact', 'audit', 'approval'];
-const CRM_OWNED   = ['lead', 'leadact'];                            // carry ownerEmail; a salesperson only ever handles their own
-const OPS_KINDS   = ['fabjob', 'stockitem', 'stockmove'];           // operations: office staff only, not sales or finance
+/* The record kinds and the kind-arrays these rules use live in ONE place —
+   api/sync-rbac.json — so the list can't drift between here, the dev stand-in and
+   the client. Changing the access LOGIC still happens in the functions below;
+   only the arrays are loaded. */
+$RBAC = json_decode((string) @file_get_contents(__DIR__ . '/sync-rbac.json'), true);
+if (!is_array($RBAC) || empty($RBAC['kinds']) || empty($RBAC['sales_read']) || empty($RBAC['sales_write'])
+    || !isset($RBAC['crm_owned']) || empty($RBAC['ops_kinds'])) {
+  http_response_code(500);
+  echo json_encode(['error' => 'sync configuration (api/sync-rbac.json) is missing or invalid']);
+  exit;
+}
+define('SYNC_KINDS',  $RBAC['kinds']);
+define('SALES_READ',  $RBAC['sales_read']);
+define('SALES_WRITE', $RBAC['sales_write']);
+define('CRM_OWNED',   $RBAC['crm_owned']);                          // carry ownerEmail; a salesperson only ever handles their own
+define('OPS_KINDS',   $RBAC['ops_kinds']);                          // operations: office staff only, not sales or finance
 function is_admin_role($role) { return $role === 'Super Admin' || $role === 'Admin'; }
 function may_read($role, $kind) {
   if ($kind === 'audit')       return is_admin_role($role);         // the audit log is for the admins
@@ -44,8 +56,6 @@ function may_delete($role, $kind) {
   return $role !== 'Salesperson';
 }
 function owner_of($data) { return strtolower((string) (is_array($data) ? ($data['ownerEmail'] ?? '') : '')); }
-
-const SYNC_KINDS = ['vendor', 'supplier', 'order', 'payment', 'vehicle', 'staff', 'advance', 'creditnote', 'debitnote', 'expense', 'payrun', 'pettytopup', 'fuelcard', 'fueltxn', 'followup', 'tallymark', 'voucher', 'filing', 'bankclear', 'kmlog', 'staffout', 'wagerate', 'weeknote', 'dutyadj', 'lead', 'leadact', 'crmcfg', 'audit', 'approval', 'fabjob', 'stockitem', 'stockmove'];
 
 /* Say plainly when the table hasn't been created yet, rather than dying with an
    empty 500 that reaches the app as "could not send changes". */

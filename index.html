@@ -2577,12 +2577,10 @@ const SYNC_KEYS = { vendors:"vendor", suppliers:"supplier", orders:"order", paym
                     bankClears:"bankclear", kmLogs:"kmlog", staffOuts:"staffout", wageRates:"wagerate", weekNotes:"weeknote", dutyAdj:"dutyadj",
                     leads:"lead", leadActs:"leadact", crmCfg:"crmcfg", audit:"audit", approvals:"approval",
                     stockItems:"stockitem", stockMoves:"stockmove", fabJobs:"fabjob" };
-const SYNC_KEY_OF = { vendor:"vendors", supplier:"suppliers", order:"orders", payment:"payments", vehicle:"vehicles", staff:"staff",
-                      advance:"advances", creditnote:"creditNotes", debitnote:"debitNotes", expense:"expenses", payrun:"payruns", pettytopup:"pettyTopups",
-                      fuelcard:"fuelCards", fueltxn:"fuelTxns", followup:"followups", tallymark:"tallyMarks", voucher:"vouchers", filing:"filings",
-                      bankclear:"bankClears", kmlog:"kmLogs", staffout:"staffOuts", wagerate:"wageRates", weeknote:"weekNotes", dutyadj:"dutyAdj",
-                      lead:"leads", leadact:"leadActs", crmcfg:"crmCfg", audit:"audit", approval:"approvals",
-                      stockitem:"stockItems", stockmove:"stockMoves", fabjob:"fabJobs" };
+/* The inverse of SYNC_KEYS (server kind -> local collection), DERIVED rather than
+   hand-kept, so it can never fall out of step with SYNC_KEYS above. The record
+   kinds are canonical server-side in api/sync-rbac.json. */
+const SYNC_KEY_OF = Object.fromEntries(Object.entries(SYNC_KEYS).map(([coll, kind]) => [kind, coll]));
 
 /* Festival / occasion campaigns to remind customers about ahead of time.
    Dates are approximate — the admin can edit or add more. Reminders fire at each offset. */

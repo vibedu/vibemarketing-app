@@ -1,0 +1,14 @@
+{
+  "_note": "Single source of truth for the sync record kinds and the sync access rules. api/sync.php reads this (and the dev stand-in server.js mirrors it), so the list lives in ONE place instead of being hand-copied. The client's collection<->kind map in index.html (SYNC_KEYS) must cover the same kinds; tests/ can guard that once merged. Changing access LOGIC still happens in sync.php's may_read/may_write/may_delete; this file only holds the kind arrays they use.",
+  "kinds": [
+    "vendor", "supplier", "order", "payment", "vehicle", "staff", "advance",
+    "creditnote", "debitnote", "expense", "payrun", "pettytopup", "fuelcard",
+    "fueltxn", "followup", "tallymark", "voucher", "filing", "bankclear",
+    "kmlog", "staffout", "wagerate", "weeknote", "dutyadj", "lead", "leadact",
+    "crmcfg", "audit", "approval", "fabjob", "stockitem", "stockmove"
+  ],
+  "sales_read": ["vendor", "order", "followup", "vehicle", "kmlog", "lead", "leadact", "crmcfg", "approval"],
+  "sales_write": ["vendor", "order", "followup", "lead", "leadact", "audit", "approval"],
+  "crm_owned": ["lead", "leadact"],
+  "ops_kinds": ["fabjob", "stockitem", "stockmove"]
+}
