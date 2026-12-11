@@ -2589,7 +2589,8 @@ const blankData = () => ({
     autoSendProforma: true, remindDays: 3, autoReceipt: true,
     autoProofToVendor: true, dailyProofRequired: true,
     leadEarly: 30, leadFinal: 7, browserAlerts: false, weeklyDigest: true, serverDigest: false, driverLang: "en",
-    paymentLead: 2, paymentAlertSound: true,
+    paymentLead: 2, paymentAlertSound: true, customerPayReminders: false,
+    customerRenewReminders: false, renewLead: 7,
     managerPhone: "", managerEmail: "", company: "Vibe Marketing", gstin: "", invPrefix: "VM/PI",
     serviceReminderDays: 90,
     // The Finance Dashboard's running balance starts counting from here —
@@ -6450,6 +6451,61 @@ const paymentAlertsFor = (db, paidOn, lead) => {
     }
   });
   return out.sort((a, b) => a.days - b.days);
+};
+
+/* The customer-facing payment-reminder message, shared by the manual "Remind
+   customer" button and the automatic sender, so both say exactly the same thing. */
+const paymentReminderMessage = (a, settings) => {
+  const v = a.v, company = (settings && settings.company) || "Vibe Marketing";
+  // The first / before-start instalment. Milestone keys are m_adv, m_bal, m_end
+  // (and m1.. for custom plans), so match on the key or its label, not the bare
+  // word "advance" — a later balance keeps the midpoint wording.
+  const isAdvance = /adv|full payment/i.test((a.milestone || "") + " " + (a.label || ""));
+  const text = ["*VIBE MARKETING*", "",
+    "Dear " + (v ? (v.person || v.name) : "customer") + ",", "",
+    isAdvance
+      ? (a.days < 0
+          ? "Your campaign “" + (a.o.title || a.o.no) + "” began on " + dmy(a.dueOn) + ", and the advance is still pending."
+          : "Your campaign “" + (a.o.title || a.o.no) + "” is scheduled to begin on " + dmy(a.dueOn) + ".")
+      : "Your campaign “" + (a.o.title || a.o.no) + "” has reached its midpoint, and the balance is due.",
+    "As agreed, " + inr(a.expected) + " is payable " + (isAdvance ? "before the vehicles go out" : "by this point") + ".",
+    a.collected > 0 ? "We have received " + inr(a.collected) + " so far." : "",
+    "*Amount pending: " + inr(a.short) + "*", "",
+    "Please share the payment so the campaign can " + (isAdvance ? "begin as scheduled" : "continue without interruption") + ".",
+    "", "Thank you.", "— " + company].filter(l => l !== "").join("\n");
+  const subject = "Payment pending — " + (a.o.title || a.o.no) + " — " + inr(a.short);
+  return { text, subject };
+};
+
+/* Campaigns coming to an end within `lead` days, so the customer can be asked to
+   renew before the vans come off the road. One alert per campaign. Day-wise
+   campaigns have no fixed end to count down to, so they are left out. */
+const campaignEndingAlerts = (db, lead) => {
+  const out = [];
+  (db.orders || []).forEach(o => {
+    if (!["Confirmed", "Advance paid", "Running"].includes(o.stage)) return;
+    if (o.dayWise || !o.end) return;
+    const days = daysTo(o.end);
+    if (days === null || days < 0 || days > lead) return;   // only the run-up to the end date
+    const v = (db.vendors || []).find(x => x.id === o.vendorId);
+    out.push({ orderId: o.id, o, v, end: o.end, days });
+  });
+  return out.sort((a, b) => a.days - b.days);
+};
+
+/* The customer-facing campaign-renewal message, shared by the automatic sender
+   (and available to any manual use later). */
+const renewReminderMessage = (a, settings) => {
+  const v = a.v, company = (settings && settings.company) || "Vibe Marketing";
+  const text = ["*VIBE MARKETING*", "",
+    "Dear " + (v ? (v.person || v.name) : "customer") + ",", "",
+    "Your campaign “" + (a.o.title || a.o.no) + "” is coming to an end on " + dmy(a.end) + "."
+      + (a.days > 0 ? " That is " + a.days + " day" + (a.days === 1 ? "" : "s") + " away." : " Today is the last day."),
+    "If the vans are working well for you, we can keep them running without a gap — just say the word and we will extend the campaign.",
+    "", "Would you like to continue? We would be glad to plan the next stint.",
+    "", "Thank you.", "— " + company].filter(l => l !== "").join("\n");
+  const subject = "Your campaign ends " + dmy(a.end) + " — shall we continue?";
+  return { text, subject };
 };
 
 /* Receivables: one row per invoice still owed, aged from its own due date. */
@@ -10410,6 +10466,65 @@ function VibeCRM() {
     try { localStorage.setItem("vibe-digest-sent", stamp); } catch (e) {}
   }, [loaded, mode, db.adminToken, db.settings.serverDigest, db.settings.managerPhone, db.settings.managerEmail, stats.alerts, stats.paymentAlerts]);
 
+  /* Automatic payment reminders TO the customer. When the office opts in, a
+     customer who owes money on a running campaign gets the same message as the
+     manual "Remind customer" button — sent through the server, so it goes out
+     even when no one has the app open. One send per campaign-milestone, ever
+     (a local marker plus the server's own dedupe guarantee it); the manual
+     button stays for any follow-up nudge. Email delivers as soon as the server
+     is set up; WhatsApp waits for an approved template, and is skipped, not
+     failed, until then. */
+  useEffect(() => {
+    if (!loaded || mode !== "manager" || !db.adminToken) return;
+    if (!perm.money) return;                       // only finance/manager/admin devices send
+    if (!db.settings.customerPayReminders) return;
+    let sent;
+    try { sent = JSON.parse(localStorage.getItem("vibe-payrem-sent") || "{}"); } catch (e) { sent = {}; }
+    if (!sent || typeof sent !== "object") sent = {};
+    let changed = false;
+    for (const a of (stats.paymentAlerts || [])) {
+      const v = a.v;
+      if (!v || (!v.phone && !v.email)) continue;   // no customer contact → nothing to send to
+      const key = a.orderId + "|" + a.milestone;
+      if (sent[key]) continue;
+      const { text, subject } = paymentReminderMessage(a, db.settings);
+      if (v.phone) enqueueNotify({ channel: "whatsapp", recipient: v.phone, body: text, template: "payment_reminder", dedupeKey: "payrem-wa-" + key, meta: { kind: "payment-reminder", orderId: a.orderId } });
+      if (v.email) enqueueNotify({ channel: "email", recipient: v.email, subject, body: text, dedupeKey: "payrem-em-" + key, meta: { kind: "payment-reminder", orderId: a.orderId } });
+      sent[key] = today();
+      changed = true;
+    }
+    if (changed) { try { localStorage.setItem("vibe-payrem-sent", JSON.stringify(sent)); } catch (e) {} }
+  }, [loaded, mode, db.adminToken, perm.money, db.settings.customerPayReminders, db.settings.company, stats.paymentAlerts]);
+
+  /* Automatic campaign-renewal nudges TO the customer. When the office opts in,
+     a customer whose campaign is about to end is invited to extend — through the
+     server, so it goes out even with no one in the app. One nudge per campaign
+     end-date (extend the campaign → new end date → a fresh nudge later), guarded
+     by a local marker and the server's own dedupe. Email delivers once the server
+     is set up; WhatsApp waits for an approved template. */
+  useEffect(() => {
+    if (!loaded || mode !== "manager" || !db.adminToken) return;
+    if (!perm.money) return;
+    if (!db.settings.customerRenewReminders) return;
+    const lead = +db.settings.renewLead || 7;
+    let sent;
+    try { sent = JSON.parse(localStorage.getItem("vibe-renewrem-sent") || "{}"); } catch (e) { sent = {}; }
+    if (!sent || typeof sent !== "object") sent = {};
+    let changed = false;
+    for (const a of campaignEndingAlerts(db, lead)) {
+      const v = a.v;
+      if (!v || (!v.phone && !v.email)) continue;
+      const key = a.orderId + "|" + a.end;
+      if (sent[key]) continue;
+      const { text, subject } = renewReminderMessage(a, db.settings);
+      if (v.phone) enqueueNotify({ channel: "whatsapp", recipient: v.phone, body: text, template: "campaign_renewal", dedupeKey: "renewrem-wa-" + key, meta: { kind: "renewal-reminder", orderId: a.orderId } });
+      if (v.email) enqueueNotify({ channel: "email", recipient: v.email, subject, body: text, dedupeKey: "renewrem-em-" + key, meta: { kind: "renewal-reminder", orderId: a.orderId } });
+      sent[key] = today();
+      changed = true;
+    }
+    if (changed) { try { localStorage.setItem("vibe-renewrem-sent", JSON.stringify(sent)); } catch (e) {} }
+  }, [loaded, mode, db.adminToken, perm.money, db.settings.customerRenewReminders, db.settings.renewLead, db.settings.company, db.orders, db.vendors]);
+
   /* ---------- send helpers ---------- */
   const logSend = (order, kind, channel) => {
     const now = new Date().toISOString();
@@ -10730,23 +10845,11 @@ function VibeCRM() {
      unpaid balance. Sent straight from the payment-alert card. */
   const sendPaymentReminder = (a) => {
     const v = a.v;
-    const isAdvance = a.milestone === "advance";
-    const text = ["*VIBE MARKETING*", "",
-      "Dear " + (v ? (v.person || v.name) : "customer") + ",", "",
-      isAdvance
-        ? (a.days < 0
-            ? "Your campaign “" + (a.o.title || a.o.no) + "” began on " + dmy(a.dueOn) + ", and the advance is still pending."
-            : "Your campaign “" + (a.o.title || a.o.no) + "” is scheduled to begin on " + dmy(a.dueOn) + ".")
-        : "Your campaign “" + (a.o.title || a.o.no) + "” has reached its midpoint, and the balance is due.",
-      "As agreed, " + inr(a.expected) + " is payable " + (isAdvance ? "before the vehicles go out" : "by this point") + ".",
-      a.collected > 0 ? "We have received " + inr(a.collected) + " so far." : "",
-      "*Amount pending: " + inr(a.short) + "*", "",
-      "Please share the payment so the campaign can " + (isAdvance ? "begin as scheduled" : "continue without interruption") + ".",
-      "", "Thank you.", "— " + (db.settings.company || "Vibe Marketing")].filter(l => l !== "").join("\n");
+    const { text, subject } = paymentReminderMessage(a, db.settings);
     setSend({
       title: "Payment reminder — " + (v ? v.name : "customer"), to: v ? v.name : "customer",
       phone: v && v.phone, email: v && v.email,
-      subject: "Payment pending — " + (a.o.title || a.o.no) + " — " + inr(a.short),
+      subject,
       text,
       onSent: (ch) => setToast("Reminder sent · " + ch),
     });
@@ -13144,6 +13247,29 @@ function VibeCRM() {
           if (email) { enqueueNotify({ channel:"email", recipient: email, subject:"Vibe Marketing — test", body: bodyText, dedupeKey:"test-em-" + Date.now(), meta:{ kind:"test" } }); any = true; }
           setToast(any ? "Test queued — the server sends it on its next run (a few minutes)" : "Add a manager WhatsApp or email first");
         }}>Send a test to the manager</button>
+
+      <div className="vz-tog" style={{ marginTop:10 }}>
+        <p>Payment reminders to customers<small>When a campaign payment is due or overdue — once per campaign, by WhatsApp and email</small></p>
+        <Toggle on={!!db.settings.customerPayReminders} onChange={v => setSetting("customerPayReminders", v)} />
+      </div>
+      <div className="vz-meta" style={{ marginTop:0, marginBottom:8 }}>
+        Sends the same message as the <b>Remind customer</b> button, automatically, to the customer who owes on a running campaign. Email goes out as soon as the server above is set up; WhatsApp needs an approved message template with your provider. The manual button stays for any extra nudge.
+      </div>
+
+      <div className="vz-tog" style={{ marginTop:10 }}>
+        <p>Renewal nudges to customers<small>When a campaign is about to end — invite them to extend, once per end date</small></p>
+        <Toggle on={!!db.settings.customerRenewReminders} onChange={v => setSetting("customerRenewReminders", v)} />
+      </div>
+      {db.settings.customerRenewReminders && (
+        <F label="How many days before the end date to nudge">
+          <input type="number" min="1" max="60" value={db.settings.renewLead ?? 7}
+            onChange={e => setSetting("renewLead", Math.max(1, Math.min(60, +e.target.value || 7)))}
+            inputMode="numeric" style={{ maxWidth:120 }} />
+        </F>
+      )}
+      <div className="vz-meta" style={{ marginTop:0, marginBottom:8 }}>
+        A friendly "your campaign ends on … — shall we continue?" to the customer, so running campaigns don't quietly lapse. Extending a campaign resets its end date, so a later stint earns a fresh nudge.
+      </div>
 
       <div className="vz-eyebrow">Business details</div>
       <F label="Company name"><input value={db.settings.company || ""} onChange={e => setSetting("company", e.target.value)} /></F>
