@@ -303,6 +303,14 @@ const CSS = `
 .vz-f input[type="date"] { -webkit-appearance:none; appearance:none; padding-right:10px; }
 .vz-f input:focus, .vz-f select:focus, .vz-f textarea:focus { outline:2px solid var(--blue); outline-offset:-1px; background-color:#fff; }
 .vz-f input:disabled, .vz-f input[readonly] { background:#F1F3F6; color:var(--muted); }
+/* Password field with a show/hide eye. The eye sits inside the box on the right,
+   its 44px height matching the input so they line up; the input gets extra right
+   padding so typed text never slides under the eye. */
+.vz-pw { position:relative; }
+.vz-pw input { padding-right:46px; }
+.vz-pw-eye { position:absolute; top:0; right:0; height:44px; width:44px; display:flex;
+  align-items:center; justify-content:center; font-size:17px; line-height:1; opacity:.5; }
+.vz-pw-eye:hover { opacity:.9; }
 .vz-2 { display:grid; grid-template-columns:1fr 1fr; gap:10px; align-items:start; }
 .vz-btn { width:100%; background:var(--ink); color:#fff; padding:14px; border-radius:11px; font-weight:700; font-size:15px; margin-top:6px; }
 .vz-btn.alt { background:#EDEFF3; color:var(--ink); }
@@ -2834,6 +2842,21 @@ const Sheet = ({ title, onClose, children }) => (
 );
 const F = ({ label, children }) => (<div className="vz-f"><label>{label}</label>{children}</div>);
 
+/* A password input with a show/hide eye. Pass the same props you'd give a plain
+   <input> (value, onChange, autoComplete, placeholder…); it starts hidden and the
+   eye flips it to plain text and back. Tab skips the eye so typing flow is unbroken. */
+const PwInput = (props) => {
+  const [show, setShow] = useState(false);
+  return (
+    <div className="vz-pw">
+      <input {...props} type={show ? "text" : "password"} />
+      <button type="button" className="vz-pw-eye" tabIndex={-1}
+        aria-label={show ? "Hide password" : "Show password"}
+        onClick={() => setShow(s => !s)}>{show ? "🙈" : "👁️"}</button>
+    </div>
+  );
+};
+
 /* Number plates padded to one shape: state, district, series, number each in a
    fixed-width column. Registrations vary — "TN 66 E 7101" has a one-letter
    series where "TN 38 AM 4378" has two — so without this the groups sit at
@@ -4389,9 +4412,9 @@ function ChangePwSheet({ onSave, onClose }) {
   const ready = f.cur && f.nw.length >= 8 && f.nw === f.nw2;
   return (
     <Sheet title="Change admin password" onClose={onClose}>
-      <F label="Current password"><input type="password" value={f.cur} onChange={u("cur")} autoComplete="current-password" /></F>
-      <F label="New password (at least 8 characters)"><input type="password" value={f.nw} onChange={u("nw")} autoComplete="new-password" /></F>
-      <F label="Type the new password again"><input type="password" value={f.nw2} onChange={u("nw2")} autoComplete="new-password" /></F>
+      <F label="Current password"><PwInput value={f.cur} onChange={u("cur")} autoComplete="current-password" /></F>
+      <F label="New password (at least 8 characters)"><PwInput value={f.nw} onChange={u("nw")} autoComplete="new-password" /></F>
+      <F label="Type the new password again"><PwInput value={f.nw2} onChange={u("nw2")} autoComplete="new-password" /></F>
       {short && <div className="vz-meta" style={{ color:"#B4262A" }}>Use at least 6 characters.</div>}
       {mismatch && <div className="vz-meta" style={{ color:"#B4262A" }}>The two new passwords do not match.</div>}
       <button className="vz-btn" disabled={!ready || busy}
@@ -13028,11 +13051,11 @@ function VibeCRM() {
           {resetting ? (
             <>
               <F label="Setup key"><input value={gate.setupCode || ""} onChange={e => setGate({ ...gate, setupCode: e.target.value })} autoComplete="off" placeholder="from api/config.php" /></F>
-              <F label="New password"><input type="password" value={gate.pw || ""} onChange={e => setGate({ ...gate, pw: e.target.value })} autoComplete="new-password" placeholder="at least 8 characters" /></F>
-              <F label="Confirm new password"><input type="password" value={gate.pw2 || ""} onChange={e => setGate({ ...gate, pw2: e.target.value })} autoComplete="new-password" placeholder="type it again" /></F>
+              <F label="New password"><PwInput value={gate.pw || ""} onChange={e => setGate({ ...gate, pw: e.target.value })} autoComplete="new-password" placeholder="at least 8 characters" /></F>
+              <F label="Confirm new password"><PwInput value={gate.pw2 || ""} onChange={e => setGate({ ...gate, pw2: e.target.value })} autoComplete="new-password" placeholder="type it again" /></F>
             </>
           ) : (
-            <F label="Password"><input type="password" value={gate.pw || ""} onChange={e => setGate({ ...gate, pw: e.target.value })} autoComplete="current-password" placeholder={setup ? "choose a strong password" : "your password"} /></F>
+            <F label="Password"><PwInput value={gate.pw || ""} onChange={e => setGate({ ...gate, pw: e.target.value })} autoComplete="current-password" placeholder={setup ? "choose a strong password" : "your password"} /></F>
           )}
           <button className="vz-btn" disabled={!ready} onClick={resetting ? adminResetPassword : setup ? adminSetup : adminLogin}>
             {resetting ? "Reset password" : setup ? "Create admin & open" : "Log in"}
