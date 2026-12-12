@@ -2529,6 +2529,10 @@ const flushOutbox = async () => {
   outboxWrite(keep);
   outboxRunning = false;
 };
+/* Queue a message for the server to deliver (WhatsApp/email) via the background
+   worker. Goes through the outbox, so a flaky moment never loses it. */
+const enqueueNotify = (payload) => queuePost("notify_enqueue.php", payload);
+
 const apiGet = async (path) => {
   try {
     const sep = path.includes("?") ? "&" : "?";
@@ -2584,8 +2588,9 @@ const blankData = () => ({
   settings: {
     autoSendProforma: true, remindDays: 3, autoReceipt: true,
     autoProofToVendor: true, dailyProofRequired: true,
-    leadEarly: 30, leadFinal: 7, browserAlerts: false, weeklyDigest: true, driverLang: "en",
-    paymentLead: 2, paymentAlertSound: true,
+    leadEarly: 30, leadFinal: 7, browserAlerts: false, weeklyDigest: true, serverDigest: false, driverLang: "en",
+    paymentLead: 2, paymentAlertSound: true, customerPayReminders: false,
+    customerRenewReminders: false, renewLead: 7,
     managerPhone: "", managerEmail: "", company: "Vibe Marketing", gstin: "", invPrefix: "VM/PI",
     serviceReminderDays: 90,
     // The Finance Dashboard's running balance starts counting from here —
@@ -2603,7 +2608,7 @@ const blankData = () => ({
   users: [], vendors: [], suppliers: [], vehicles: [], drivers: [], managers: [], staff: [], orders: [], payments: [], jobs: [],
   advances: [], creditNotes: [], debitNotes: [], expenses: [], payruns: [], pettyTopups: [], bankClears: [], kmLogs: [], staffOuts: [], wageRates: [], weekNotes: [], dutyAdj: [],
   fuelCards: [], fuelTxns: [], followups: [], tallyMarks: [], vouchers: [], filings: [],
-  leads: [], leadActs: [], crmCfg: [], audit: [], approvals: [], stockItems: [], stockMoves: [], fabJobs: [], custDocs: [],
+  leads: [], leadActs: [], crmCfg: [], audit: [], approvals: [], stockItems: [], stockMoves: [], fabJobs: [], custDocs: [], bills: [], payFails: [],
   proofs: [], renewals: [], attendance: [], occasions: [], reminderLog: {}, snoozes: {}, session: "", role: "", userId: "", mgr: null,
   adminToken: "", adminName: "", adminRole: "", adminEmail: "", payLinks: [],
   tombstones: [], lastSync: "", lastPush: "",
@@ -2617,13 +2622,11 @@ const SYNC_KEYS = { vendors:"vendor", suppliers:"supplier", orders:"order", paym
                     fuelCards:"fuelcard", fuelTxns:"fueltxn", followups:"followup", tallyMarks:"tallymark", vouchers:"voucher", filings:"filing",
                     bankClears:"bankclear", kmLogs:"kmlog", staffOuts:"staffout", wageRates:"wagerate", weekNotes:"weeknote", dutyAdj:"dutyadj",
                     leads:"lead", leadActs:"leadact", crmCfg:"crmcfg", audit:"audit", approvals:"approval",
-                    stockItems:"stockitem", stockMoves:"stockmove", fabJobs:"fabjob", custDocs:"custdoc" };
-const SYNC_KEY_OF = { vendor:"vendors", supplier:"suppliers", order:"orders", payment:"payments", vehicle:"vehicles", staff:"staff",
-                      advance:"advances", creditnote:"creditNotes", debitnote:"debitNotes", expense:"expenses", payrun:"payruns", pettytopup:"pettyTopups",
-                      fuelcard:"fuelCards", fueltxn:"fuelTxns", followup:"followups", tallymark:"tallyMarks", voucher:"vouchers", filing:"filings",
-                      bankclear:"bankClears", kmlog:"kmLogs", staffout:"staffOuts", wagerate:"wageRates", weeknote:"weekNotes", dutyadj:"dutyAdj",
-                      lead:"leads", leadact:"leadActs", crmcfg:"crmCfg", audit:"audit", approval:"approvals",
-                      stockitem:"stockItems", stockmove:"stockMoves", fabjob:"fabJobs", custdoc:"custDocs" };
+                    stockItems:"stockitem", stockMoves:"stockmove", fabJobs:"fabjob", custDocs:"custdoc", bills:"bill", payFails:"payfail" };
+/* The inverse of SYNC_KEYS (server kind -> local collection), DERIVED rather than
+   hand-kept, so it can never fall out of step with SYNC_KEYS above. The record
+   kinds are canonical server-side in api/sync-rbac.json. */
+const SYNC_KEY_OF = Object.fromEntries(Object.entries(SYNC_KEYS).map(([coll, kind]) => [kind, coll]));
 
 /* Festival / occasion campaigns to remind customers about ahead of time.
    Dates are approximate — the admin can edit or add more. Reminders fire at each offset. */
@@ -6448,6 +6451,61 @@ const paymentAlertsFor = (db, paidOn, lead) => {
   return out.sort((a, b) => a.days - b.days);
 };
 
+/* The customer-facing payment-reminder message, shared by the manual "Remind
+   customer" button and the automatic sender, so both say exactly the same thing. */
+const paymentReminderMessage = (a, settings) => {
+  const v = a.v, company = (settings && settings.company) || "Vibe Marketing";
+  // The first / before-start instalment. Milestone keys are m_adv, m_bal, m_end
+  // (and m1.. for custom plans), so match on the key or its label, not the bare
+  // word "advance" — a later balance keeps the midpoint wording.
+  const isAdvance = /adv|full payment/i.test((a.milestone || "") + " " + (a.label || ""));
+  const text = ["*VIBE MARKETING*", "",
+    "Dear " + (v ? (v.person || v.name) : "customer") + ",", "",
+    isAdvance
+      ? (a.days < 0
+          ? "Your campaign “" + (a.o.title || a.o.no) + "” began on " + dmy(a.dueOn) + ", and the advance is still pending."
+          : "Your campaign “" + (a.o.title || a.o.no) + "” is scheduled to begin on " + dmy(a.dueOn) + ".")
+      : "Your campaign “" + (a.o.title || a.o.no) + "” has reached its midpoint, and the balance is due.",
+    "As agreed, " + inr(a.expected) + " is payable " + (isAdvance ? "before the vehicles go out" : "by this point") + ".",
+    a.collected > 0 ? "We have received " + inr(a.collected) + " so far." : "",
+    "*Amount pending: " + inr(a.short) + "*", "",
+    "Please share the payment so the campaign can " + (isAdvance ? "begin as scheduled" : "continue without interruption") + ".",
+    "", "Thank you.", "— " + company].filter(l => l !== "").join("\n");
+  const subject = "Payment pending — " + (a.o.title || a.o.no) + " — " + inr(a.short);
+  return { text, subject };
+};
+
+/* Campaigns coming to an end within `lead` days, so the customer can be asked to
+   renew before the vans come off the road. One alert per campaign. Day-wise
+   campaigns have no fixed end to count down to, so they are left out. */
+const campaignEndingAlerts = (db, lead) => {
+  const out = [];
+  (db.orders || []).forEach(o => {
+    if (!["Confirmed", "Advance paid", "Running"].includes(o.stage)) return;
+    if (o.dayWise || !o.end) return;
+    const days = daysTo(o.end);
+    if (days === null || days < 0 || days > lead) return;   // only the run-up to the end date
+    const v = (db.vendors || []).find(x => x.id === o.vendorId);
+    out.push({ orderId: o.id, o, v, end: o.end, days });
+  });
+  return out.sort((a, b) => a.days - b.days);
+};
+
+/* The customer-facing campaign-renewal message, shared by the automatic sender
+   (and available to any manual use later). */
+const renewReminderMessage = (a, settings) => {
+  const v = a.v, company = (settings && settings.company) || "Vibe Marketing";
+  const text = ["*VIBE MARKETING*", "",
+    "Dear " + (v ? (v.person || v.name) : "customer") + ",", "",
+    "Your campaign “" + (a.o.title || a.o.no) + "” is coming to an end on " + dmy(a.end) + "."
+      + (a.days > 0 ? " That is " + a.days + " day" + (a.days === 1 ? "" : "s") + " away." : " Today is the last day."),
+    "If the vans are working well for you, we can keep them running without a gap — just say the word and we will extend the campaign.",
+    "", "Would you like to continue? We would be glad to plan the next stint.",
+    "", "Thank you.", "— " + company].filter(l => l !== "").join("\n");
+  const subject = "Your campaign ends " + dmy(a.end) + " — shall we continue?";
+  return { text, subject };
+};
+
 /* Receivables: one row per invoice still owed, aged from its own due date. */
 const AGE_BUCKETS = [
   { k:"cur",  label:"Not yet due",  test:(d) => d >= 0 },
@@ -6499,6 +6557,181 @@ const receivables = (db, paidOn) => {
   const overdue = rows.filter(r => r.daysLeft < 0).reduce((s, r) => s + r.due, 0);
   return { rows, buckets, total, overdue };
 };
+
+/* Supplier bills we owe — the mirror of receivables, for money going OUT.
+   A bill is a liability only: it never enters the cash walk. Settling one
+   records a normal expense, which is the single path that actually moves money
+   and reaches the day book, bank reconciliation and P&L. So an unpaid bill here
+   and the expense that pays it there are never counted as the same rupee. */
+const payables = (db) => {
+  const rows = (db.bills || []).filter(b => !b.paidOn).map(b => {
+    const due = Math.round(+b.amount || 0);
+    const dueOn = b.dueDate || b.billDate || today();
+    return { b, supplier: (db.suppliers || []).find(s => s.id === b.supplierId), due, dueOn, daysLeft: daysTo(dueOn) || 0 };
+  }).filter(r => r.due > 0);
+  rows.sort((a, b) => (a.dueOn < b.dueOn ? -1 : 1));
+  const buckets = {}; AGE_BUCKETS.forEach(x => { buckets[x.k] = 0; });
+  rows.forEach(r => { const x = AGE_BUCKETS.find(x => x.test(r.daysLeft)); if (x) buckets[x.k] += r.due; });
+  const total = rows.reduce((s, r) => s + r.due, 0);
+  const overdue = rows.filter(r => r.daysLeft < 0).reduce((s, r) => s + r.due, 0);
+  return { rows, buckets, total, overdue };
+};
+
+function BillForm({ init, db, onSave, onDelete, onAddSupplier, onClose }) {
+  const [f, set] = useState(init || { billNo:"", supplierId:"", billDate: today(), dueDate:"", amount:"", gstPaid:"", cat:"Other", note:"", orderId:"" });
+  const u = (k) => (e) => set({ ...f, [k]: e.target.value });
+  const [addingSupplier, setAddingSupplier] = useState(false);
+  const [newName, setNewName] = useState("");
+  const addSup = () => { const name = newName.trim(); if (!name) return; const s = { id: uid(), name, address:"", gst:"" }; onAddSupplier(s); set(prev => ({ ...prev, supplierId: s.id })); setNewName(""); setAddingSupplier(false); };
+  const ready = +f.amount > 0 && f.supplierId;
+  return (
+    <Sheet title={init ? "Edit bill" : "Record a supplier bill"} onClose={onClose}>
+      <div className="vz-meta" style={{ marginTop:0 }}>A bill you owe a supplier — recorded now, paid later. It moves no money until you mark it paid, which records the expense then.</div>
+      <div className="vz-eyebrow" style={{ marginBottom:0 }}>
+        Supplier *{!addingSupplier && <button onClick={() => setAddingSupplier(true)}>+ Add vendor</button>}
+      </div>
+      {addingSupplier ? (
+        <div className="vz-2" style={{ marginBottom:11 }}>
+          <F label="New vendor's name"><input value={newName} onChange={e => setNewName(e.target.value)} placeholder="Sakthi Flex Prints" autoFocus /></F>
+          <div style={{ display:"flex", gap:8, alignItems:"flex-end", paddingBottom:2 }}>
+            <button className="vz-btn" style={{ margin:0 }} disabled={!newName.trim()} onClick={addSup}>Save</button>
+            <button className="vz-btn alt" style={{ margin:0 }} onClick={() => { setAddingSupplier(false); setNewName(""); }}>Cancel</button>
+          </div>
+        </div>
+      ) : (
+        <F label=""><select value={f.supplierId} onChange={u("supplierId")}>
+          <option value="">— pick a supplier —</option>
+          {(db.suppliers || []).map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+        </select></F>
+      )}
+      <div className="vz-2">
+        <F label="Amount ₹"><input type="number" value={f.amount} onChange={u("amount")} inputMode="numeric" /></F>
+        <F label="GST in it ₹"><input type="number" value={f.gstPaid} onChange={u("gstPaid")} inputMode="numeric" placeholder="0" /></F>
+      </div>
+      <div className="vz-2">
+        <F label="Bill date"><input type="date" value={f.billDate} onChange={u("billDate")} /></F>
+        <F label="Due date"><input type="date" value={f.dueDate} onChange={u("dueDate")} /></F>
+      </div>
+      <div className="vz-2">
+        <F label="What for"><select value={f.cat} onChange={u("cat")}>{EXPENSE_CATS.map(c => <option key={c}>{c}</option>)}</select></F>
+        <F label="Bill / invoice no."><input value={f.billNo} onChange={u("billNo")} placeholder="e.g. 2231" /></F>
+      </div>
+      <F label="Against a campaign (optional)">
+        <select value={f.orderId} onChange={u("orderId")}>
+          <option value="">— general running cost —</option>
+          {(db.orders || []).map(o => <option key={o.id} value={o.id}>{o.no} · {o.title}</option>)}
+        </select>
+      </F>
+      <F label="Note"><input value={f.note} onChange={u("note")} placeholder="what it covers" /></F>
+      <button className="vz-btn" disabled={!ready} onClick={() => onSave({ ...f, id: f.id || uid(), amount: +f.amount, gstPaid: +f.gstPaid || 0 })}>Save bill</button>
+      {init && onDelete && <button className="vz-btn warn" onClick={() => onDelete(init.id)}>Delete bill</button>}
+    </Sheet>
+  );
+}
+
+function PayablesSheet({ db, onAdd, onEdit, onMarkPaid, onClose }) {
+  const p = payables(db);
+  const supOf = (id) => (db.suppliers || []).find(s => s.id === id);
+  const [pendPay, setPendPay] = useState("");
+  const [payMode, setPayMode] = useState("Bank transfer");
+  const recentPaid = (db.bills || []).filter(b => b.paidOn).sort((a, b) => String(b.paidOn).localeCompare(String(a.paidOn))).slice(0, 8);
+  const exportCsv = () => {
+    const rows = [["Supplier", "Bill no", "Bill date", "Due date", "Status", "Amount"]];
+    p.rows.forEach(r => rows.push([(r.supplier || {}).name || "", r.b.billNo || "", dmy(r.b.billDate), dmy(r.dueOn), r.daysLeft < 0 ? (-r.daysLeft) + " days over" : r.daysLeft + " days left", r.due]));
+    rows.push([]); rows.push(["", "", "", "", "TOTAL", p.total]);
+    AGE_BUCKETS.forEach(b => rows.push(["", "", "", "", b.label, p.buckets[b.k]]));
+    downloadCsv("payables-" + today() + ".csv", rows);
+  };
+  return (
+    <Sheet title="Owed to suppliers" onClose={onClose}>
+      <div className="vz-grid" style={{ marginBottom:6 }}>
+        <div className="vz-stat"><i>Total owed</i><b style={{ fontSize:17 }}>{inr(p.total)}</b><small>{p.rows.length} bill{p.rows.length === 1 ? "" : "s"}</small></div>
+        <div className="vz-stat"><i>Overdue</i><b style={{ fontSize:17, color: p.overdue ? "#E5484D" : "#178951" }}>{inr(p.overdue)}</b><small>past the due date</small></div>
+      </div>
+      <button className="vz-btn go" onClick={() => onAdd()}>+ Record a bill</button>
+      <button className="vz-btn alt" style={{ marginTop:0 }} disabled={!p.rows.length} onClick={exportCsv}>Export</button>
+
+      <div className="vz-eyebrow">Ageing</div>
+      {AGE_BUCKETS.map(b => (
+        <div className="vz-kv" key={b.k} style={{ background:"#fff", padding:"10px 13px", border:"1px solid var(--line)", borderRadius:10, marginBottom:6 }}>
+          <span style={{ color: b.k === "b90p" ? "#B4262A" : "var(--ink)" }}>{b.label}</span>
+          <b className="vz-money">{inr(p.buckets[b.k])}</b>
+        </div>
+      ))}
+
+      <div className="vz-eyebrow">Unpaid bills</div>
+      {p.rows.length === 0 && <div className="vz-card"><div className="vz-meta">Nothing owed. Every bill recorded has been paid.</div></div>}
+      {p.rows.map(r => (
+        <div className="vz-card" key={r.b.id}>
+          <div className="vz-row">
+            <div style={{ minWidth:0 }}>
+              <div className="vz-title">{(r.supplier || {}).name || "— no supplier —"}{r.b.billNo ? " · " + r.b.billNo : ""}</div>
+              <div className="vz-meta">{r.b.cat || "Other"} · due {dmy(r.dueOn)} · {r.daysLeft < 0 ? <b style={{ color:"#B4262A" }}>{-r.daysLeft} days over</b> : r.daysLeft + " days left"}</div>
+            </div>
+            <div className="vz-money">{inr(r.due)}</div>
+          </div>
+          {pendPay === r.b.id ? (
+            <div className="vz-inline" style={{ marginTop:8, gap:8, alignItems:"center" }}>
+              <select value={payMode} onChange={e => setPayMode(e.target.value)}>{["Cash","Petty cash","UPI","Bank transfer","Card","Cheque"].map(k => <option key={k}>{k}</option>)}</select>
+              <button className="vz-chip c-green" onClick={() => { onMarkPaid(r.b, payMode); setPendPay(""); }}>Confirm paid</button>
+              <button className="vz-chip" onClick={() => setPendPay("")}>Cancel</button>
+            </div>
+          ) : (
+            <div className="vz-inline" style={{ marginTop:8, gap:8 }}>
+              <button className="vz-chip c-green" onClick={() => { setPayMode("Bank transfer"); setPendPay(r.b.id); }}>Mark paid</button>
+              <button className="vz-chip" onClick={() => onEdit(r.b)}>Edit</button>
+            </div>
+          )}
+        </div>
+      ))}
+
+      {recentPaid.length > 0 && <>
+        <div className="vz-eyebrow">Recently paid</div>
+        {recentPaid.map(b => (
+          <div className="vz-card" key={b.id}>
+            <div className="vz-row">
+              <div style={{ minWidth:0 }}><div className="vz-title" style={{ fontSize:14 }}>{(supOf(b.supplierId) || {}).name || "—"}{b.billNo ? " · " + b.billNo : ""}</div>
+                <div className="vz-meta">paid {dmy(b.paidOn)} · recorded as an expense</div></div>
+              <div className="vz-money">{inr(b.amount)}</div>
+            </div>
+          </div>
+        ))}
+      </>}
+    </Sheet>
+  );
+}
+
+function PayFailsSheet({ db, onDismiss, onOpenOrder, onClose }) {
+  const fails = (db.payFails || []).slice().sort((a, b) => String(b.at || "").localeCompare(String(a.at || "")));
+  const when = (iso) => { if (!iso) return ""; const d = new Date(iso); return isNaN(d) ? "" : dmy(d.toISOString().slice(0, 10)) + " " + d.toTimeString().slice(0, 5); };
+  return (
+    <Sheet title="Payment problems" onClose={onClose}>
+      <div className="vz-meta" style={{ marginTop:0 }}>
+        A customer's online payment failed, or a link you sent was cancelled or expired. Follow up, then dismiss it. Recording a payment the usual way doesn't clear these — they're a heads-up, not a ledger entry.
+      </div>
+      {fails.length === 0 && <div className="vz-card"><div className="vz-meta">No payment problems. Every link that was paid came through cleanly.</div></div>}
+      {fails.map(f => (
+        <div className="vz-card" key={f.id}>
+          <div className="vz-row">
+            <div style={{ minWidth:0 }}>
+              <div className="vz-title">{f.vendorName || "A customer"}{f.orderNo ? " · " + f.orderNo : ""}</div>
+              <div className="vz-meta">
+                <b style={{ color:"#B4262A" }}>{f.label || "Payment failed"}</b>
+                {f.amount ? " · " + inr(f.amount) : ""}{f.at ? " · " + when(f.at) : ""}
+                {f.reason ? <><br />{f.reason}</> : ""}
+              </div>
+            </div>
+            {f.amount ? <div className="vz-money" style={{ color:"#B4262A" }}>{inr(f.amount)}</div> : null}
+          </div>
+          <div className="vz-inline" style={{ marginTop:8, gap:8 }}>
+            {f.orderId && <button className="vz-chip" onClick={() => onOpenOrder(f.orderId)}>Open campaign</button>}
+            <button className="vz-chip c-red" onClick={() => onDismiss(f.id)}>Dismiss</button>
+          </div>
+        </div>
+      ))}
+    </Sheet>
+  );
+}
 
 function GstSheet({ db, vendorOf, onClose }) {
   const s = db.settings || {};
@@ -10369,6 +10602,128 @@ function VibeCRM() {
     } catch (e) {}
   }, [loaded, mode, db.adminToken, locked, perm.money, db.payments, db.settings.browserAlerts, db.settings.paymentAlertSound]);
 
+  /* Once a day, hand the manager's digest to the SERVER to deliver, so it reaches
+     them on WhatsApp/email even with the app closed. The browser notification
+     above only fires while someone is looking; this does not. The server dedupes
+     per day (same key), and a device-local marker stops us re-posting all day.
+     Only sent when there is actually something due, and only if a manager contact
+     is set and the office turned "Daily digest" on. */
+  useEffect(() => {
+    if (!loaded || mode !== "manager" || !db.adminToken) return;
+    if (!db.settings.serverDigest) return;
+    const phone = (db.settings.managerPhone || "").trim();
+    const email = (db.settings.managerEmail || "").trim();
+    if (!phone && !email) return;
+    const stamp = today();
+    try { if (localStorage.getItem("vibe-digest-sent") === stamp) return; } catch (e) {}
+    const papers = (stats.alerts || []).filter(a => a.level !== "early");
+    const pays   = (stats.paymentAlerts || []).filter(a => a.level === "overdue");
+    if (!papers.length && !pays.length) { try { localStorage.setItem("vibe-digest-sent", stamp); } catch (e) {} return; }
+    const nl = String.fromCharCode(10);
+    const lines = [(db.settings.company || "Vibe Marketing") + " — " + dmy(stamp), ""];
+    if (papers.length) {
+      lines.push("Vehicle papers due (" + papers.length + "):");
+      papers.slice(0, 8).forEach(a => lines.push("  " + a.plate + "  " + a.doc.label + "  " + (a.days < 0 ? Math.abs(a.days) + "d overdue" : "in " + a.days + "d")));
+      lines.push("");
+    }
+    if (pays.length) {
+      lines.push("Payments to collect (" + pays.length + "):");
+      pays.slice(0, 8).forEach(a => lines.push("  " + (a.v ? a.v.name : "-") + "  " + inr(a.short) + " short"));
+      lines.push("");
+    }
+    lines.push("Open the app for the full list.");
+    const bodyText = lines.join(nl);
+    const subject = "Daily digest — " + dmy(stamp) + " · " + (papers.length + pays.length) + " to action";
+    if (phone) enqueueNotify({ channel: "whatsapp", recipient: phone, body: bodyText, dedupeKey: "digest-wa-" + stamp, meta: { kind: "digest" } });
+    if (email) enqueueNotify({ channel: "email", recipient: email, subject, body: bodyText, dedupeKey: "digest-em-" + stamp, meta: { kind: "digest" } });
+    try { localStorage.setItem("vibe-digest-sent", stamp); } catch (e) {}
+  }, [loaded, mode, db.adminToken, db.settings.serverDigest, db.settings.managerPhone, db.settings.managerEmail, stats.alerts, stats.paymentAlerts]);
+
+  /* Automatic payment reminders TO the customer. When the office opts in, a
+     customer who owes money on a running campaign gets the same message as the
+     manual "Remind customer" button — sent through the server, so it goes out
+     even when no one has the app open. One send per campaign-milestone, ever
+     (a local marker plus the server's own dedupe guarantee it); the manual
+     button stays for any follow-up nudge. Email delivers as soon as the server
+     is set up; WhatsApp waits for an approved template, and is skipped, not
+     failed, until then. */
+  useEffect(() => {
+    if (!loaded || mode !== "manager" || !db.adminToken) return;
+    if (!perm.money) return;                       // only finance/manager/admin devices send
+    if (!db.settings.customerPayReminders) return;
+    let sent;
+    try { sent = JSON.parse(localStorage.getItem("vibe-payrem-sent") || "{}"); } catch (e) { sent = {}; }
+    if (!sent || typeof sent !== "object") sent = {};
+    let changed = false;
+    for (const a of (stats.paymentAlerts || [])) {
+      const v = a.v;
+      if (!v || (!v.phone && !v.email)) continue;   // no customer contact → nothing to send to
+      const key = a.orderId + "|" + a.milestone;
+      if (sent[key]) continue;
+      const { text, subject } = paymentReminderMessage(a, db.settings);
+      if (v.phone) enqueueNotify({ channel: "whatsapp", recipient: v.phone, body: text, template: "payment_reminder", dedupeKey: "payrem-wa-" + key, meta: { kind: "payment-reminder", orderId: a.orderId } });
+      if (v.email) enqueueNotify({ channel: "email", recipient: v.email, subject, body: text, dedupeKey: "payrem-em-" + key, meta: { kind: "payment-reminder", orderId: a.orderId } });
+      sent[key] = today();
+      changed = true;
+    }
+    if (changed) { try { localStorage.setItem("vibe-payrem-sent", JSON.stringify(sent)); } catch (e) {} }
+  }, [loaded, mode, db.adminToken, perm.money, db.settings.customerPayReminders, db.settings.company, stats.paymentAlerts]);
+
+  /* Automatic campaign-renewal nudges TO the customer. When the office opts in,
+     a customer whose campaign is about to end is invited to extend — through the
+     server, so it goes out even with no one in the app. One nudge per campaign
+     end-date (extend the campaign → new end date → a fresh nudge later), guarded
+     by a local marker and the server's own dedupe. Email delivers once the server
+     is set up; WhatsApp waits for an approved template. */
+  useEffect(() => {
+    if (!loaded || mode !== "manager" || !db.adminToken) return;
+    if (!perm.money) return;
+    if (!db.settings.customerRenewReminders) return;
+    const lead = +db.settings.renewLead || 7;
+    let sent;
+    try { sent = JSON.parse(localStorage.getItem("vibe-renewrem-sent") || "{}"); } catch (e) { sent = {}; }
+    if (!sent || typeof sent !== "object") sent = {};
+    let changed = false;
+    for (const a of campaignEndingAlerts(db, lead)) {
+      const v = a.v;
+      if (!v || (!v.phone && !v.email)) continue;
+      const key = a.orderId + "|" + a.end;
+      if (sent[key]) continue;
+      const { text, subject } = renewReminderMessage(a, db.settings);
+      if (v.phone) enqueueNotify({ channel: "whatsapp", recipient: v.phone, body: text, template: "campaign_renewal", dedupeKey: "renewrem-wa-" + key, meta: { kind: "renewal-reminder", orderId: a.orderId } });
+      if (v.email) enqueueNotify({ channel: "email", recipient: v.email, subject, body: text, dedupeKey: "renewrem-em-" + key, meta: { kind: "renewal-reminder", orderId: a.orderId } });
+      sent[key] = today();
+      changed = true;
+    }
+    if (changed) { try { localStorage.setItem("vibe-renewrem-sent", JSON.stringify(sent)); } catch (e) {} }
+  }, [loaded, mode, db.adminToken, perm.money, db.settings.customerRenewReminders, db.settings.renewLead, db.settings.company, db.orders, db.vendors]);
+
+  /* A customer tried to pay online and it failed, or a payment link they were
+     sent was cancelled or expired — the webhook drops a "payfail" record and it
+     arrives here on the next sync. Whoever chases the money hears the same chime
+     as an overdue payment, but only for a failure that is genuinely NEW since the
+     app opened: the backlog already on the server at open is the baseline and
+     stays silent, and dismissing one never chimes. Money-permission only. */
+  useEffect(() => {
+    if (!loaded || mode !== "manager" || !db.adminToken || locked || !perm.money) return;
+    if (db.settings.paymentAlertSound === false) return;
+    const ids = (db.payFails || []).map(f => f.id);
+    const prev = window.__vibeFailIds;                 // undefined on the first run
+    window.__vibeFailIds = ids;
+    if (prev === undefined) return;                    // baseline silently
+    const fresh = (db.payFails || []).filter(f => !prev.includes(f.id));
+    if (!fresh.length) return;
+    playAlertChime();
+    try {
+      if (db.settings.browserAlerts && typeof Notification !== "undefined" && Notification.permission === "granted") {
+        new Notification("Vibe Marketing — payment problem", {
+          body: fresh.slice(0, 4).map(f => (f.vendorName || "A customer") + " · " + (f.label || "payment failed")
+            + (f.amount ? " · " + inr(f.amount) : "")).join("\n"),
+        });
+      }
+    } catch (e) {}
+  }, [loaded, mode, db.adminToken, locked, perm.money, db.payFails, db.settings.paymentAlertSound, db.settings.browserAlerts]);
+
   /* ---------- send helpers ---------- */
   const logSend = (order, kind, channel) => {
     const now = new Date().toISOString();
@@ -10689,23 +11044,11 @@ function VibeCRM() {
      unpaid balance. Sent straight from the payment-alert card. */
   const sendPaymentReminder = (a) => {
     const v = a.v;
-    const isAdvance = a.milestone === "advance";
-    const text = ["*VIBE MARKETING*", "",
-      "Dear " + (v ? (v.person || v.name) : "customer") + ",", "",
-      isAdvance
-        ? (a.days < 0
-            ? "Your campaign “" + (a.o.title || a.o.no) + "” began on " + dmy(a.dueOn) + ", and the advance is still pending."
-            : "Your campaign “" + (a.o.title || a.o.no) + "” is scheduled to begin on " + dmy(a.dueOn) + ".")
-        : "Your campaign “" + (a.o.title || a.o.no) + "” has reached its midpoint, and the balance is due.",
-      "As agreed, " + inr(a.expected) + " is payable " + (isAdvance ? "before the vehicles go out" : "by this point") + ".",
-      a.collected > 0 ? "We have received " + inr(a.collected) + " so far." : "",
-      "*Amount pending: " + inr(a.short) + "*", "",
-      "Please share the payment so the campaign can " + (isAdvance ? "begin as scheduled" : "continue without interruption") + ".",
-      "", "Thank you.", "— " + (db.settings.company || "Vibe Marketing")].filter(l => l !== "").join("\n");
+    const { text, subject } = paymentReminderMessage(a, db.settings);
     setSend({
       title: "Payment reminder — " + (v ? v.name : "customer"), to: v ? v.name : "customer",
       phone: v && v.phone, email: v && v.email,
-      subject: "Payment pending — " + (a.o.title || a.o.no) + " — " + inr(a.short),
+      subject,
       text,
       onSent: (ch) => setToast("Reminder sent · " + ch),
     });
@@ -12354,6 +12697,18 @@ function VibeCRM() {
             : "Everything this month is in the books."}
         </div>
 
+        {(db.payFails || []).length > 0 && (
+          <button className="vz-card vz-tapcard" style={{ width:"100%", textAlign:"left", background:"#FDECEC", borderColor:"#F3C0C0", marginBottom:10 }}
+            onClick={() => setSheet({ type:"payissues" })}>
+            <div className="vz-row">
+              <div style={{ minWidth:0 }}>
+                <div className="vz-title" style={{ color:"#B4262A" }}>⚠ {(db.payFails || []).length} payment problem{(db.payFails || []).length === 1 ? "" : "s"}</div>
+                <div className="vz-meta">A customer's payment failed, or a link was cancelled/expired — tap to follow up.</div>
+              </div>
+            </div>
+          </button>
+        )}
+
         <div className="vz-eyebrow">
           Pending from customers
           <button onClick={() => setSheet({ type:"receivables" })}>Who owes what</button>
@@ -12363,6 +12718,17 @@ function VibeCRM() {
             ? "Every invoice raised has been settled."
             : inr(rec.total) + " across " + rec.rows.length + " invoice" + (rec.rows.length === 1 ? "" : "s")
               + (rec.overdue > 0 ? " — " + inr(rec.overdue) + " is past the agreed date." : " — none past the agreed date yet.")}
+        </div>
+
+        <div className="vz-eyebrow">
+          Owed to suppliers
+          <button onClick={() => setSheet({ type:"payables" })}>What we owe</button>
+        </div>
+        <div className="vz-meta" style={{ marginTop:-4, marginBottom:10 }}>
+          {(() => { const pay = payables(db); return pay.rows.length === 0
+            ? "No supplier bills outstanding."
+            : inr(pay.total) + " across " + pay.rows.length + " bill" + (pay.rows.length === 1 ? "" : "s")
+              + (pay.overdue > 0 ? " — " + inr(pay.overdue) + " past the due date." : " — none past the due date yet."); })()}
         </div>
 
         <div className="vz-eyebrow">
@@ -13086,6 +13452,47 @@ function VibeCRM() {
         <F label="Email"><input value={db.settings.managerEmail} onChange={e => setSetting("managerEmail", e.target.value)} inputMode="email" /></F>
       </div>
 
+      <div className="vz-eyebrow">Automatic delivery</div>
+      <div className="vz-meta" style={{ marginTop:0, marginBottom:8 }}>
+        Have the server send the manager a daily digest — papers due and payments to collect — by WhatsApp and email, so it arrives even when no one has the app open. This needs a one-time server setup by your developer (a scheduled job and the sending keys); until that is done, nothing goes out.
+      </div>
+      <div className="vz-tog">
+        <p>Daily digest to the manager<small>Once a day, only when something is due</small></p>
+        <Toggle on={!!db.settings.serverDigest} onChange={v => setSetting("serverDigest", v)} />
+      </div>
+      <button className="vz-btn alt" disabled={!((db.settings.managerPhone || "").trim() || (db.settings.managerEmail || "").trim())}
+        onClick={async () => {
+          const phone = (db.settings.managerPhone || "").trim(), email = (db.settings.managerEmail || "").trim();
+          const bodyText = "Test from " + (db.settings.company || "Vibe Marketing") + " — if you got this, automatic delivery is working.";
+          let any = false;
+          if (phone) { enqueueNotify({ channel:"whatsapp", recipient: phone, body: bodyText, dedupeKey:"test-wa-" + Date.now(), meta:{ kind:"test" } }); any = true; }
+          if (email) { enqueueNotify({ channel:"email", recipient: email, subject:"Vibe Marketing — test", body: bodyText, dedupeKey:"test-em-" + Date.now(), meta:{ kind:"test" } }); any = true; }
+          setToast(any ? "Test queued — the server sends it on its next run (a few minutes)" : "Add a manager WhatsApp or email first");
+        }}>Send a test to the manager</button>
+
+      <div className="vz-tog" style={{ marginTop:10 }}>
+        <p>Payment reminders to customers<small>When a campaign payment is due or overdue — once per campaign, by WhatsApp and email</small></p>
+        <Toggle on={!!db.settings.customerPayReminders} onChange={v => setSetting("customerPayReminders", v)} />
+      </div>
+      <div className="vz-meta" style={{ marginTop:0, marginBottom:8 }}>
+        Sends the same message as the <b>Remind customer</b> button, automatically, to the customer who owes on a running campaign. Email goes out as soon as the server above is set up; WhatsApp needs an approved message template with your provider. The manual button stays for any extra nudge.
+      </div>
+
+      <div className="vz-tog" style={{ marginTop:10 }}>
+        <p>Renewal nudges to customers<small>When a campaign is about to end — invite them to extend, once per end date</small></p>
+        <Toggle on={!!db.settings.customerRenewReminders} onChange={v => setSetting("customerRenewReminders", v)} />
+      </div>
+      {db.settings.customerRenewReminders && (
+        <F label="How many days before the end date to nudge">
+          <input type="number" min="1" max="60" value={db.settings.renewLead ?? 7}
+            onChange={e => setSetting("renewLead", Math.max(1, Math.min(60, +e.target.value || 7)))}
+            inputMode="numeric" style={{ maxWidth:120 }} />
+        </F>
+      )}
+      <div className="vz-meta" style={{ marginTop:0, marginBottom:8 }}>
+        A friendly "your campaign ends on … — shall we continue?" to the customer, so running campaigns don't quietly lapse. Extending a campaign resets its end date, so a later stint earns a fresh nudge.
+      </div>
+
       <div className="vz-eyebrow">Business details</div>
       <F label="Company name"><input value={db.settings.company || ""} onChange={e => setSetting("company", e.target.value)} /></F>
       <F label="Your GSTIN"><input value={db.settings.gstin || ""} onChange={e => setSetting("gstin", e.target.value)} /></F>
@@ -13360,6 +13767,24 @@ function VibeCRM() {
             </div>
           </div>
         )}
+        {mode === "manager" && (() => {
+          /* Work is saved on the device immediately, then synced. If syncing has
+             been failing (or the phone is offline) with changes still waiting, say
+             so plainly — otherwise staff think it's backed up when it isn't. Only
+             fires on a real, sustained problem, not a momentary blip. */
+          const offline = typeof navigator !== "undefined" && navigator.onLine === false;
+          const stale = db.lastSync ? (Date.now() - new Date(db.lastSync).getTime() > 15 * 60 * 1000) : false;
+          const trouble = (offline && pending > 0) || (!!syncState.error && (pending > 0 || stale));
+          if (!trouble) return null;
+          const n = pending, chg = n + " change" + (n === 1 ? "" : "s");
+          return (
+            <div className="vz-banner" style={{ background:"#FFF4E5", color:"#8A5300", padding:"8px 12px", fontSize:12.5, fontWeight:700 }}>
+              {offline
+                ? "You're offline — " + chg + " will be backed up online as soon as the connection is back. Your work is safe on this device."
+                : "Can't reach the server right now" + (n > 0 ? " — " + chg + " not yet backed up" : "") + ". Your work is safe on this device and will sync once the server is reachable."}
+            </div>
+          );
+        })()}
         {mode === "manager" && tab === "home" && Home()}
         {mode === "manager" && tab === "leads" && Leads()}
         {mode === "manager" && tab === "vendors" && Vendors()}
@@ -13611,6 +14036,36 @@ function VibeCRM() {
           onOpenOrder={(id) => { setSheet(null); setOpenOrder(id); }}
           onSend={sendStatement}
           onFollowup={(row) => setSheet({ type:"followup", data:row })} />
+      )}
+      {sheet?.type === "payables" && (
+        <PayablesSheet db={db}
+          onAdd={() => setSheet({ type:"bill" })}
+          onEdit={(b) => setSheet({ type:"bill", data:b })}
+          onMarkPaid={(b, mode) => {
+            const sup = (db.suppliers || []).find(s => s.id === b.supplierId);
+            const exp = { id: uid(), date: today(), cat: b.cat || "Other", amount: +b.amount || 0, gstPaid: +b.gstPaid || 0,
+              vehicleId:"", orderId: b.orderId || "", supplierId: b.supplierId || "", mode: mode || "Bank transfer",
+              note: ("Bill " + (b.billNo || "")).trim() + (sup ? " · " + sup.name : "") + (b.note ? " · " + b.note : ""), billId: b.id };
+            const locked = filingCovering(db, "gstr3b", exp.date);
+            if (locked) { setToast(filedLockMsg(locked)); return; }
+            put("expenses", exp);
+            put("bills", { ...b, paidOn: today(), paidMode: mode || "Bank transfer", paidExpenseId: exp.id });
+            logAudit("Supplier bill paid", "bill", b.id, (sup ? sup.name : "supplier") + " — " + inr(b.amount));
+            setToast("Marked paid — recorded as an expense");
+          }}
+          onClose={() => setSheet(null)} />
+      )}
+      {sheet?.type === "bill" && (
+        <BillForm init={sheet.data} db={db} onClose={() => setSheet({ type:"payables" })}
+          onAddSupplier={(sup) => { put("suppliers", sup); setToast("Vendor added"); }}
+          onSave={(x) => { const isNew = !sheet.data; put("bills", x); logAudit(isNew ? "Supplier bill added" : "Supplier bill edited", "bill", x.id, (((db.suppliers || []).find(s => s.id === x.supplierId) || {}).name || "supplier") + " — " + inr(x.amount)); setSheet({ type:"payables" }); setToast("Bill saved"); }}
+          onDelete={(id) => { const b = (db.bills || []).find(x => x.id === id); if (b && b.paidExpenseId) { setToast("This bill is paid — delete its expense from the Expenses list instead"); return; } drop("bills", id); setSheet({ type:"payables" }); setToast("Bill deleted"); }} />
+      )}
+      {sheet?.type === "payissues" && (
+        <PayFailsSheet db={db}
+          onOpenOrder={(id) => { setSheet(null); setOpenOrder(id); }}
+          onDismiss={(id) => { drop("payFails", id); setToast("Dismissed"); }}
+          onClose={() => setSheet(null)} />
       )}
       {sheet?.type === "followup" && (
         <FollowupForm row={sheet.data} db={db} onClose={() => setSheet({ type:"receivables" })}

@@ -35,3 +35,36 @@ define('RAZORPAY_WEBHOOK_SECRET', 'REPLACE_WITH_WEBHOOK_SECRET');
    (see the header of api/migrate.php). The first run against the existing live
    database just baselines it (records the current schema, changes nothing). */
 define('MIGRATE_SECRET', 'REPLACE_WITH_A_LONG_RANDOM_STRING');
+
+/* ---- Background notification delivery -----------------------------------
+   Powers api/cron_notify.php, the worker that actually sends queued reminders
+   (WhatsApp + email) on a schedule, so they go out even when nobody has the
+   app open. See db/db-notifications.sql and the header of api/cron_notify.php.
+
+   CRON_SECRET: a long random string ONLY you and the cron job know. The worker
+   refuses to run without it. Generate one and paste it into the cron URL too. */
+define('CRON_SECRET', 'REPLACE_WITH_A_LONG_RANDOM_STRING');
+
+/* Email goes out through PHP mail(), which works on Hostinger with no extra
+   service — just set the From address and name shown to recipients. */
+define('NOTIFY_FROM_EMAIL', 'no-reply@vibemarketing.in');
+define('NOTIFY_FROM_NAME',  'Vibe Marketing');
+
+/* WhatsApp needs a provider (a BSP, or a thin middleware over the Meta Cloud
+   API). Leave these as-is to keep WhatsApp OFF — the worker then skips WhatsApp
+   rows cleanly and still sends email. When ready, point the URL at your
+   provider's send endpoint and paste its API key; adjust the JSON shape in
+   cn_whatsapp() inside api/cron_notify.php if the provider expects something
+   different from { to, message, template }. */
+define('WHATSAPP_API_URL', 'REPLACE_WITH_PROVIDER_SEND_URL');
+define('WHATSAPP_API_KEY', 'REPLACE_WITH_PROVIDER_API_KEY');
+
+/* ---- Failure alerts (optional) ------------------------------------------
+   Where to tell the office when an automatic message can't be delivered after
+   its retries — so a broken provider or a wrong number is noticed in minutes,
+   not when a customer complains. The worker raises at most one alert per day.
+   Leave these as REPLACE to keep failure alerts OFF. Set the email (works via
+   mail() like the rest), and the WhatsApp number too if you want it on WhatsApp
+   — put the office/developer's own contact here, not a customer's. */
+define('ALERT_EMAIL',    'REPLACE_WITH_OPS_ALERT_EMAIL');
+define('ALERT_WHATSAPP', 'REPLACE_WITH_OPS_ALERT_WHATSAPP_NUMBER');
