@@ -5,77 +5,73 @@ name: Smart auto-merge (Benazir's PRs)
 # that touches server/auth/payment code (api/), the automation itself (.github/), or
 # database migrations (db/) for an owner to review and merge by hand.
 #
-# pull_request_target runs the base-branch version of this workflow with a write
-# token, so a PR can't change these rules to merge itself. It never checks out or runs
-# the fork's code; it only reads the file list and merges. workflow_dispatch is a
-# manual self-test / re-triage entry point (blank PR = start-up self-test only).
+# WHY A SCHEDULE, NOT pull_request_target:
+# GitHub blocks `pull_request_target` on public repos by default (it is the classic
+# "pwn-request" attack vector), so a fork-PR-triggered run only ever start-up-failed.
+# A scheduled run instead executes from the main branch with the repo's own token,
+# never checks out or runs fork code, and only reads each PR's file list before
+# merging -- so a fork PR cannot alter these rules to merge itself. No repo security
+# setting has to be weakened. Trade-off: merges happen within the cron interval below
+# rather than instantly. workflow_dispatch is a manual "run it now" entry point.
 
 on:
-  pull_request_target:
-    types: [opened, reopened, synchronize, ready_for_review]
+  schedule:
+    - cron: "*/10 * * * *"   # every 10 minutes
   workflow_dispatch:
-    inputs:
-      pr:
-        description: "PR number to triage (leave blank for a start-up self-test)"
-        required: false
-        default: ""
 
 permissions:
   contents: write
   pull-requests: write
 
+# Never let two runs act on the same PRs at once.
+concurrency:
+  group: auto-merge-fork-prs
+  cancel-in-progress: false
+
 jobs:
   triage-and-merge:
     runs-on: ubuntu-latest
     steps:
-      - name: Triage changed paths, then merge or hold
+      - name: Triage Benazir's open PRs, then merge or hold
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
-          EVENT: ${{ github.event_name }}
-          PR_FROM_EVENT: ${{ github.event.pull_request.number }}
-          PR_FROM_INPUT: ${{ github.event.inputs.pr }}
-          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
-          PR_BASE: ${{ github.event.pull_request.base.ref }}
-          PR_DRAFT: ${{ github.event.pull_request.draft }}
+          AUTHOR: vibedubenazir-cyber
         run: |
           set -euo pipefail
 
-          # Manual dispatch with no PR = pure start-up self-test.
-          PR="${PR_FROM_EVENT:-${PR_FROM_INPUT:-}}"
-          if [ "$EVENT" = "workflow_dispatch" ] && [ -z "$PR" ]; then
-            echo "Self-test: the workflow started and ran. No PR to triage."
-            exit 0
-          fi
+          # Open, non-draft PRs from Benazir's fork that target main.
+          PRS=$(gh pr list --repo "$REPO" --state open --base main --author "$AUTHOR" \
+                  --json number,isDraft --jq '.[] | select(.isDraft==false) | .number')
+          if [ -z "$PRS" ]; then echo "No eligible open PRs from $AUTHOR - nothing to do."; exit 0; fi
 
-          # On a PR event, act only on Benazir's non-draft PRs that target main.
-          if [ "$EVENT" = "pull_request_target" ]; then
-            if [ "$PR_AUTHOR" != "vibedubenazir-cyber" ] || [ "$PR_BASE" != "main" ] || [ "$PR_DRAFT" = "true" ]; then
-              echo "Not an eligible PR (author=$PR_AUTHOR base=$PR_BASE draft=$PR_DRAFT) - skipping."
-              exit 0
+          for PR in $PRS; do
+            echo "::group::PR #$PR"
+
+            FILES=$(gh pr view "$PR" --repo "$REPO" --json files --jq '.files[].path')
+            echo "Changed files:"; echo "$FILES"
+
+            # Paths that must be reviewed by a human before they reach production.
+            GATED=$(echo "$FILES" | grep -E '^(api/|\.github/|db/)' || true)
+
+            if [ -n "$GATED" ]; then
+              # Hold for a human. Label + comment ONCE so we don't re-nag every run.
+              LABELS=$(gh pr view "$PR" --repo "$REPO" --json labels --jq '.labels[].name')
+              if echo "$LABELS" | grep -qx "needs-owner-review"; then
+                echo "Already held for owner review - skipping."
+              else
+                echo "Gated paths changed - holding for owner review."
+                gh pr edit "$PR" --repo "$REPO" --add-label "needs-owner-review" || true
+                gh pr comment "$PR" --repo "$REPO" --body "Held for owner review. This PR changes server/auth/payment code (\`api/\`), the CI automation (\`.github/\`), or database migrations (\`db/\`). Smart auto-merge skips these on purpose - an owner reviews and merges this one manually."
+              fi
+              echo "::endgroup::"; continue
             fi
-          fi
 
-          if [ -z "$PR" ]; then echo "No PR number resolved - nothing to do."; exit 0; fi
-
-          echo "Triaging PR #$PR"
-          FILES=$(gh pr view "$PR" --repo "$REPO" --json files --jq '.files[].path')
-          echo "Changed files:"; echo "$FILES"
-
-          # Paths that must be reviewed by a human before they reach production.
-          GATED=$(echo "$FILES" | grep -E '^(api/|\.github/|db/)' || true)
-
-          if [ -n "$GATED" ]; then
-            echo "PR touches gated paths - holding for owner review."
-            gh pr edit "$PR" --repo "$REPO" --add-label "needs-owner-review" || true
-            gh pr comment "$PR" --repo "$REPO" --body "Held for owner review. This PR changes server/auth/payment code (\`api/\`), the CI automation (\`.github/\`), or database migrations (\`db/\`). Smart auto-merge skips these on purpose - an owner reviews and merges this one manually."
-            exit 0
-          fi
-
-          echo "Only safe paths changed - auto-merging."
-          if gh pr merge "$PR" --repo "$REPO" --merge; then
-            echo "Merged - the deploy to prod follows from the push to main."
-          else
-            echo "Could not auto-merge (conflict or a pending check)."
-            gh pr comment "$PR" --repo "$REPO" --body "Auto-merge could not complete - likely a merge conflict or a pending check. Resolve it, or an owner can merge manually." || true
-          fi
+            echo "Only safe paths changed - attempting merge."
+            if gh pr merge "$PR" --repo "$REPO" --merge; then
+              echo "Merged #$PR - Hostinger deploys from the push to main."
+            else
+              echo "Could not merge #$PR yet (conflict or pending check); will retry next run."
+            fi
+            echo "::endgroup::"
+          done
