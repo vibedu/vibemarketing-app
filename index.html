@@ -4438,6 +4438,172 @@ function PaymentForm({ orders, vendors, paidOn, initOrderId, initKind, onSave, o
   );
 }
 
+/* ---------------------------- daily ledger ----------------------------
+   One place to record and see every rupee in and out, day by day — the cash
+   book finance works from. Manual entries are stored in the record kinds that
+   ALREADY sync, so nothing new is needed on the server: money in is written as
+   an order-less payment (ledgerIncome), money out as an ordinary expense. The
+   list also pulls in campaign receipts and paid payroll, tagged 'auto' and
+   edited at their own source — so this screen shows the whole picture without
+   double-booking anything. Totals exclude nothing in range; filters narrow by
+   period, direction and cash/bank. */
+function LedgerSheet({ db, onClose, onAddIncome, onAddExpense, onRemove, onOpenOrder }) {
+  const INCOME_CATS = ((db.settings && db.settings.ledgerIncomeCats) || [
+    "Campaign payment", "Advance from customer", "Other income",
+    "Interest received", "Capital introduced", "Refund received"]);
+  const OUT_CATS = EXPENSE_CATS;
+  const [f, setF] = useState({ date: today(), type: "in", cat: INCOME_CATS[0], customCat: "", amount: "", mode: "Cash", note: "", extra: "" });
+  const [preset, setPreset] = useState("month");
+  const [range, setRange] = useState({ from: "", to: "" });
+  const [acct, setAcct] = useState("all");
+  const [dir, setDir] = useState("both");
+  const [confirmId, setConfirmId] = useState("");
+
+  const cats = f.type === "in" ? INCOME_CATS : OUT_CATS;
+  const modes = f.type === "in" ? ["Cash", "Bank transfer", "UPI", "Cheque"] : ["Cash", "Petty cash", "UPI", "Bank transfer", "Card", "Cheque"];
+  const uf = (k) => (e) => setF({ ...f, [k]: e.target.value });
+  const switchType = (t) => setF({ ...f, type: t, cat: (t === "in" ? INCOME_CATS : OUT_CATS)[0], customCat: "", mode: "Cash", extra: "" });
+
+  const bounds = (() => {
+    const t = today();
+    const mondayOf = (iso) => { const d = new Date(iso + "T00:00:00"); const off = (d.getDay() + 6) % 7; return addDays(iso, -off); };
+    const fyStartYear = (iso) => { const d = new Date(iso + "T00:00:00"); return d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1; };
+    if (preset === "today") return { from: t, to: t };
+    if (preset === "week") return { from: mondayOf(t), to: t };
+    if (preset === "month") return { from: t.slice(0, 7) + "-01", to: t };
+    if (preset === "fy") return { from: fyStartYear(t) + "-04-01", to: t };
+    if (preset === "lastfy") { const y = fyStartYear(t) - 1; return { from: y + "-04-01", to: (y + 1) + "-03-31" }; }
+    if (preset === "custom") return { from: range.from || "1970-01-01", to: range.to || t };
+    return { from: "1970-01-01", to: "2999-12-31" };
+  })();
+
+  const all = [];
+  (db.payments || []).forEach(p => {
+    const o = (db.orders || []).find(x => x.id === p.orderId);
+    const v = o && (db.vendors || []).find(x => x.id === o.vendorId);
+    const manual = !p.orderId || p.ledgerIncome;
+    all.push({ id: "p_" + p.id, recId: p.id, coll: "payments", kind: "in",
+      date: String(p.date || "").slice(0, 10), amount: +p.amount || 0, tds: +p.tds || 0, gst: 0,
+      account: p.mode || "—", category: manual ? (p.cat || "Other income") : "Campaign payment",
+      narration: manual ? (p.note || "") : (((o && o.title) || "") + (v ? " · " + v.name : "")),
+      auto: !manual, source: manual ? "manual" : "campaign", orderId: p.orderId || "" });
+  });
+  (db.expenses || []).forEach(e => {
+    all.push({ id: "e_" + e.id, recId: e.id, coll: "expenses", kind: "out",
+      date: String(e.date || "").slice(0, 10), amount: +e.amount || 0, tds: 0, gst: +e.gstPaid || 0,
+      account: e.mode || "—", category: e.cat || "Other", narration: e.note || "",
+      auto: false, source: "expense", orderId: e.orderId || "" });
+  });
+  (db.payruns || []).forEach(p => {
+    if (p.status !== "paid" || !p.paidOn) return;
+    all.push({ id: "pr_" + p.id, recId: p.id, coll: "payruns", kind: "out",
+      date: String(p.paidOn).slice(0, 10), amount: +p.total || 0, tds: 0, gst: 0,
+      account: p.mode || "—", category: "Salaries & wages", narration: "Payroll · week ending " + dmy(p.weekEnd),
+      auto: true, source: "payroll", orderId: "" });
+  });
+
+  const acctOk = (m) => acct === "all" || (acct === "cash" ? modeLedger(m) === LEDGERS.cash : modeLedger(m) === LEDGERS.bank);
+  const rows = all.filter(r => r.date && r.date >= bounds.from && r.date <= bounds.to && acctOk(r.account) && (dir === "both" || dir === r.kind))
+    .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+  const totIn = rows.filter(r => r.kind === "in").reduce((s, r) => s + r.amount, 0);
+  const totOut = rows.filter(r => r.kind === "out").reduce((s, r) => s + r.amount, 0);
+  const net = totIn - totOut;
+
+  const catValue = f.cat === "__other" ? f.customCat.trim() : f.cat;
+  const ready = +f.amount > 0 && !!catValue;
+  const save = () => {
+    const amt = Math.round(+f.amount || 0);
+    if (amt <= 0 || !catValue) return;
+    let ok;
+    if (f.type === "in") {
+      ok = onAddIncome({ id: uid(), orderId: null, ledgerIncome: true, date: f.date, amount: amt,
+        mode: f.mode, cat: catValue, note: f.note || "", ref: "", tds: Math.round(+f.extra || 0) });
+    } else {
+      ok = onAddExpense({ id: uid(), date: f.date, amount: amt, mode: f.mode, cat: catValue,
+        note: f.note || "", gstPaid: Math.round(+f.extra || 0), vehicleId: "", orderId: "", supplierId: "" });
+    }
+    if (ok !== false) setF({ ...f, amount: "", note: "", extra: "", customCat: "", cat: cats[0] });
+  };
+
+  const presetBtns = [["today", "Today"], ["week", "This week"], ["month", "This month"], ["fy", "This FY"], ["lastfy", "Last FY"], ["all", "All time"]];
+
+  return (
+    <Sheet title="Daily ledger" onClose={onClose}>
+      <div className="vz-card" style={{ background: "#F7F9FC", borderColor: "#DCE4F0" }}>
+        <div className="vz-eyebrow" style={{ marginTop: 0 }}>Add entry</div>
+        <div className="vz-inline" style={{ gap: 8, marginBottom: 9 }}>
+          <button className={"vz-chip " + (f.type === "in" ? "c-green" : "c-grey")} onClick={() => switchType("in")}>Money in</button>
+          <button className={"vz-chip " + (f.type === "out" ? "c-red" : "c-grey")} onClick={() => switchType("out")}>Money out</button>
+        </div>
+        <div className="vz-2">
+          <F label="Date"><input type="date" value={f.date} onChange={uf("date")} /></F>
+          <F label={f.type === "in" ? "Amount received ₹" : "Amount paid ₹"}><input type="number" value={f.amount} onChange={uf("amount")} inputMode="numeric" /></F>
+        </div>
+        <div className="vz-2">
+          <F label="Category"><select value={f.cat} onChange={uf("cat")}>{cats.map(c => <option key={c} value={c}>{c}</option>)}<option value="__other">Other (type below)…</option></select></F>
+          <F label={f.type === "in" ? "Received in" : "Paid from"}><select value={f.mode} onChange={uf("mode")}>{modes.map(m => <option key={m}>{m}</option>)}</select></F>
+        </div>
+        {f.cat === "__other" && <F label="New category"><input value={f.customCat} onChange={uf("customCat")} placeholder="type the category" /></F>}
+        <F label={f.type === "in" ? "TDS the customer kept back ₹ (optional)" : "GST in it ₹ (only with a tax invoice)"}>
+          <input type="number" value={f.extra} onChange={uf("extra")} inputMode="numeric" placeholder="0" />
+        </F>
+        <F label="Narration (optional)"><input value={f.note} onChange={uf("note")} placeholder="who / what it was for" /></F>
+        <button className="vz-btn" disabled={!ready} onClick={save}>Save entry</button>
+        <div className="vz-meta" style={{ marginTop: 2 }}>
+          The amount is the total {f.type === "in" ? "received" : "paid"} (GST included). Past dates are fine.
+          Campaign receipts and payroll appear below automatically — add those at their own screens, not here.
+        </div>
+      </div>
+
+      <div className="vz-inline" style={{ flexWrap: "wrap", gap: 6, marginTop: 4 }}>
+        {presetBtns.map(([k, lbl]) => <button key={k} className={"vz-chip " + (preset === k ? "c-blue" : "c-grey")} onClick={() => setPreset(k)}>{lbl}</button>)}
+        <button className={"vz-chip " + (preset === "custom" ? "c-blue" : "c-grey")} onClick={() => setPreset("custom")}>Custom…</button>
+      </div>
+      {preset === "custom" && (
+        <div className="vz-2" style={{ marginTop: 6 }}>
+          <F label="From"><input type="date" value={range.from} onChange={e => setRange({ ...range, from: e.target.value })} /></F>
+          <F label="To"><input type="date" value={range.to} onChange={e => setRange({ ...range, to: e.target.value })} /></F>
+        </div>
+      )}
+      <div className="vz-inline" style={{ flexWrap: "wrap", gap: 6, marginTop: 6 }}>
+        {[["both", "In & out"], ["in", "In only"], ["out", "Out only"]].map(([k, lbl]) => <button key={k} className={"vz-chip " + (dir === k ? "c-blue" : "c-grey")} onClick={() => setDir(k)}>{lbl}</button>)}
+        <span style={{ flex: 1 }} />
+        {[["all", "All accounts"], ["cash", "Cash"], ["bank", "Bank"]].map(([k, lbl]) => <button key={k} className={"vz-chip " + (acct === k ? "c-blue" : "c-grey")} onClick={() => setAcct(k)}>{lbl}</button>)}
+      </div>
+
+      <div className="vz-grid" style={{ marginTop: 10, marginBottom: 6 }}>
+        <div className="vz-stat"><i>In</i><b style={{ fontSize: 16, color: "#178951" }}>{inr(totIn)}</b><small>{dmy(bounds.from)} – {dmy(bounds.to)}</small></div>
+        <div className="vz-stat"><i>Out</i><b style={{ fontSize: 16, color: "#E5484D" }}>{inr(totOut)}</b><small>{rows.length} entr{rows.length === 1 ? "y" : "ies"}</small></div>
+        <div className="vz-stat"><i>Net</i><b style={{ fontSize: 16, color: net < 0 ? "#E5484D" : "#178951" }}>{inr(net)}</b><small>in − out</small></div>
+      </div>
+
+      <div className="vz-eyebrow">Entries</div>
+      {rows.length === 0 && <div className="vz-card"><div className="vz-meta">Nothing in this period yet. Add an entry above, or widen the dates.</div></div>}
+      {rows.map(r => (
+        <div className="vz-card" key={r.id} style={{ marginBottom: 6 }}>
+          <div className="vz-row" style={{ alignItems: "flex-start" }}>
+            <div style={{ minWidth: 0 }}>
+              <div className="vz-title">
+                <span className={"vz-chip " + (r.kind === "in" ? "c-green" : "c-red")} style={{ marginRight: 6 }}>{r.kind === "in" ? "In" : "Out"}</span>
+                {r.category}{r.auto && <span className="vz-chip c-grey" style={{ marginLeft: 6 }}>auto</span>}
+              </div>
+              <div className="vz-meta">{dmy(r.date)} · {r.account}{r.narration ? " · " + r.narration : ""}{r.tds > 0 ? " · TDS " + inr(r.tds) : ""}{r.gst > 0 ? " · GST " + inr(r.gst) : ""}</div>
+            </div>
+            <div style={{ textAlign: "right", whiteSpace: "nowrap" }}>
+              <div className="vz-money" style={{ color: r.kind === "in" ? "#178951" : "#E5484D" }}>{r.kind === "in" ? "+" : "−"}{inr(r.amount)}</div>
+              {r.source === "campaign" && r.orderId && <button className="vz-chip c-blue" style={{ marginTop: 4 }} onClick={() => onOpenOrder(r.orderId)}>Open campaign</button>}
+              {r.source === "payroll" && <div className="vz-meta" style={{ marginTop: 4 }}>from payroll</div>}
+              {!r.auto && (confirmId === r.id
+                ? <button className="vz-chip c-red" style={{ marginTop: 4 }} onClick={() => { onRemove(r.coll, r.recId); setConfirmId(""); }}>Tap to confirm</button>
+                : <button className="vz-chip c-grey" style={{ marginTop: 4 }} onClick={() => setConfirmId(r.id)}>Remove</button>)}
+            </div>
+          </div>
+        </div>
+      ))}
+    </Sheet>
+  );
+}
+
 /* Change the admin password. The current password is required, so a device that
    is merely still signed in cannot change it. */
 function ChangePwSheet({ onSave, onClose }) {
@@ -5341,14 +5507,15 @@ const dayBook = (db, month) => {
   // Receipts — money in, with the TDS the customer kept back sitting beside it.
   (db.payments || []).forEach(p => {
     if (!inMonth(p.date)) return;
+    const manual = !p.orderId || p.ledgerIncome;
     const o = (db.orders || []).find(x => x.id === p.orderId) || {};
-    const party = vendorName(o.vendorId);
+    const party = manual ? (p.cat || "Other income") : vendorName(o.vendorId);
     const cash = +p.amount || 0, tds = +p.tds || 0;
     const lines = [{ dr: modeLedger(p.mode), amount: cash }];
     if (tds > 0) lines.push({ dr: LEDGERS.tds, amount: tds });
     lines.push({ cr: party, amount: cash + tds });
     out.push({ id: "rcp_" + p.id, date: p.date, type: "Receipt", ref: p.ref || p.mode || "",
-               party, narration: (o.title || "") + (tds > 0 ? " · TDS " + inr(tds) : ""), amount: cash + tds, lines });
+               party, narration: manual ? (p.note || p.cat || "") : (o.title || "") + (tds > 0 ? " · TDS " + inr(tds) : ""), amount: cash + tds, lines });
   });
 
   // Payments — every expense, with its input GST split out where there is one.
@@ -6442,7 +6609,8 @@ const bankEntries = (db, fromISO, toISO) => {
     if (!inP(p.date) || modeLedger(p.mode) !== LEDGERS.bank) return;
     const o = (db.orders || []).find(x => x.id === p.orderId) || {};
     const v = (db.vendors || []).find(x => x.id === o.vendorId);
-    out.push({ id: "rcp_" + p.id, date: p.date, what: "Receipt · " + (v ? v.name : "—") + (p.ref ? " · " + p.ref : ""), mode: p.mode, amount: +p.amount || 0 });
+    const who = v ? v.name : ((!p.orderId || p.ledgerIncome) ? (p.cat || "Other income") : "—");
+    out.push({ id: "rcp_" + p.id, date: p.date, what: "Receipt · " + who + (p.ref ? " · " + p.ref : ""), mode: p.mode, amount: +p.amount || 0 });
   });
   (db.expenses || []).forEach(e => {
     if (!inP(e.date) || modeLedger(e.mode) !== LEDGERS.bank) return;
@@ -12770,6 +12938,14 @@ function VibeCRM() {
         )}
 
         <div className="vz-eyebrow">
+          Daily ledger
+          <button onClick={() => setSheet({ type:"ledger" })}>Record &amp; view entries</button>
+        </div>
+        <div className="vz-meta" style={{ marginTop:-4, marginBottom:10 }}>
+          Every rupee in and out, day by day — type a money-in or money-out entry and see the running total. Campaign receipts and payroll show here too.
+        </div>
+
+        <div className="vz-eyebrow">
           Pending from customers
           <button onClick={() => setSheet({ type:"receivables" })}>Who owes what</button>
         </div>
@@ -14398,6 +14574,17 @@ function VibeCRM() {
             const o = orderOf(x.orderId);
             if (o && db.settings.autoReceipt) setTimeout(() => sendReceipt(o, x), 250);
           }} />
+      )}
+      {sheet?.type === "ledger" && (
+        <LedgerSheet db={db} onClose={() => setSheet(null)}
+          onAddIncome={(x) => { put("payments", x); setToast("Entry saved"); return true; }}
+          onAddExpense={(x) => {
+            const locked = filingCovering(db, "gstr3b", x.date);
+            if (locked) { setToast(filedLockMsg(locked)); return false; }
+            put("expenses", x); setToast("Entry saved"); return true;
+          }}
+          onRemove={(coll, id) => { drop(coll, id); setToast("Entry removed"); }}
+          onOpenOrder={(id) => { setSheet(null); setOpenOrder(id); }} />
       )}
       {sheet?.type === "job" && <JobForm vehicles={db.vehicles} onClose={() => setSheet(null)} onSave={saveFleetJob} />}
       {sheet?.type === "stockitem" && <StockItemForm init={sheet.data} settings={db.settings} onClose={() => setSheet(null)} onSave={saveStockItem} onDelete={deleteStockItem} />}
