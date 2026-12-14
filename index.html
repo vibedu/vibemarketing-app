@@ -3383,7 +3383,7 @@ const MiniBarChart = ({ cols, barColor }) => {
 
 /* ---------------------------- forms ---------------------------- */
 const CUSTDOC_TYPES = ["GST certificate", "PAN card", "Agreement / contract", "Purchase order", "Address proof", "Other"];
-function VendorForm({ init, canDel = true, docs = [], onAddDoc, onDeleteDoc, onSave, onMerge, onDelete, onClose }) {
+function VendorForm({ init, canDel = true, docs = [], orders = [], canSeeMoney = true, onOpenOrder, inr = (n) => n, onAddDoc, onDeleteDoc, onSave, onMerge, onDelete, onClose }) {
   const [f, set] = useState(() => {
     const base = init || { name:"", cat:"Jewellery", person:"", phone:"", email:"", gst:"", area:"", note:"", state: HOME_STATE, creditDays: 0 };
     return { ...base,
@@ -3440,6 +3440,30 @@ function VendorForm({ init, canDel = true, docs = [], onAddDoc, onDeleteDoc, onS
           <div className="vz-meta" style={{ fontWeight:700, color:"#12192A" }}>Merged in</div>
           {(init.mergedFrom || []).map((mf, i) => (
             <div className="vz-meta" key={i}>{mf.name} · {dmy(mf.at)}{mf.orders ? " · " + mf.orders + " campaign(s)" : ""}{mf.by ? " · " + mf.by : ""}</div>
+          ))}
+        </div>
+      )}
+      {init && orders.length > 0 && (
+        <div className="vz-card" style={{ marginBottom:10, background:"#F7F9FC", borderColor:"#DCE4F0" }}>
+          <div className="vz-row" style={{ alignItems:"center" }}>
+            <div className="vz-meta" style={{ fontWeight:700, color:"#12192A" }}>Campaign history</div>
+            <div className="vz-meta">{orders.length} campaign{orders.length === 1 ? "" : "s"}{canSeeMoney ? " · " + inr(orders.reduce((s, o) => s + (o.total || 0), 0)) : ""}</div>
+          </div>
+          <div className="vz-meta" style={{ marginTop:-2, marginBottom:6 }}>What you've already run for this customer — latest first. Tap one to open it.</div>
+          {orders.map(o => (
+            <button className="vz-card vz-tapcard" key={o.id} style={{ marginBottom:6, width:"100%", textAlign:"left" }}
+              onClick={() => onOpenOrder && onOpenOrder(o.id)}>
+              <div className="vz-row" style={{ alignItems:"flex-start" }}>
+                <div style={{ minWidth:0 }}>
+                  <div className="vz-title" style={{ fontSize:14 }}>{o.title}</div>
+                  <div className="vz-meta" style={{ marginTop:0 }}>{o.no ? o.no + " · " : ""}{o.vehicles} vehicles · {o.datesStr}</div>
+                </div>
+                <div style={{ textAlign:"right", flex:"0 0 auto", marginLeft:8 }}>
+                  <span style={{ display:"inline-block", fontSize:11, fontWeight:700, color:"#fff", background:o.stageHex, borderRadius:999, padding:"2px 8px", whiteSpace:"nowrap" }}>{o.stageLabel}</span>
+                  {canSeeMoney && <div className="vz-money" style={{ fontSize:13, marginTop:5 }}>{o.valueStr}</div>}
+                </div>
+              </div>
+            </button>
           ))}
         </div>
       )}
@@ -14166,6 +14190,23 @@ function VibeCRM() {
       )}
       {sheet?.type === "vendor" && (
         <VendorForm init={sheet.data} canDel={perm.del} docs={db.custDocs}
+          canSeeMoney={perm.money} inr={inr}
+          onOpenOrder={(id) => { setSheet(null); setOpenOrder(id); }}
+          orders={(() => {
+            const vid = sheet.data && sheet.data.id;
+            if (!vid) return [];
+            const STAGE_HEX = { Proforma:"#9AA6BE", Confirmed:"#2C6FD1", "Advance paid":"#FFC629", Running:"#178951", Completed:"#12192A" };
+            return (db.orders || []).filter(o => o.vendorId === vid).map(o => {
+              const m = orderMath(o);
+              return {
+                id: o.id, title: o.title || "Campaign", no: o.no || "", vehicles: o.vehicles,
+                stageLabel: stageLabel(o.stage), stageHex: STAGE_HEX[o.stage] || "#9AA6BE",
+                datesStr: (o.dayWise || !o.start || !o.end) ? (m.days + " days") : (dmy(o.start) + " → " + dmy(o.end)),
+                total: m.total, valueStr: inr(m.total),
+                sortKey: String(o.start || o.created || o.id),
+              };
+            }).sort((a, b) => b.sortKey.localeCompare(a.sortKey));
+          })()}
           onAddDoc={(d) => { put("custDocs", d); logAudit("Customer document added", "vendor", d.vendorId, ((vendorOf(d.vendorId) || {}).name || "customer") + " — " + (d.label || d.kind)); setToast("Document added"); }}
           onDeleteDoc={(id) => { const d = (db.custDocs || []).find(x => x.id === id); drop("custDocs", id); if (d) logAudit("Customer document removed", "vendor", d.vendorId, ((vendorOf(d.vendorId) || {}).name || "customer") + " — " + (d.label || d.kind)); setToast("Document removed"); }}
           onClose={() => setSheet(null)}
