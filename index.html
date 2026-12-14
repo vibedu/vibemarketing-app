@@ -111,6 +111,14 @@ const CSS = `
    width, capped on very large screens so lines never get uncomfortably long. */
 @media (min-width:1200px){ .vz { --col: 1700px; } }
 @media (min-width:2100px){ .vz { --col: 1860px; } }
+/* A list of cards flows into as many columns as the width allows on a desktop
+   monitor, so a wide screen shows a dense grid instead of one card per full-
+   width row. Below 1200px (phone/tablet) a .vz-cards wrapper is an ordinary
+   block, so its cards stay a single stacked column exactly as before. */
+@media (min-width:1200px){
+  .vz-cards { display:grid; grid-template-columns:repeat(auto-fill, minmax(360px, 1fr)); gap:11px; align-items:start; }
+  .vz-cards > .vz-card { margin-bottom:0; }
+}
 /* Bare-button reset. Wrapped in :where() so it carries no specificity — otherwise
    ".vz button" (0,1,1) beats single-class styles like .vz-btn / .vz-chip (0,1,0)
    and strips their background, colour and font-size. */
@@ -11470,7 +11478,7 @@ function VibeCRM() {
         )}
         <input className="vz-search" placeholder="Search customers" value={q} onChange={e => setQ(e.target.value)} />
         {list.length === 0 && <Empty head="No customers yet" sub="Add the shops you run campaigns for." />}
-        {list.map(v => {
+        <div className="vz-cards">{list.map(v => {
           const orders = db.orders.filter(o => o.vendorId === v.id);
           const value = orders.reduce((s, o) => s + orderMath(o).total, 0);
           return (
@@ -11488,7 +11496,7 @@ function VibeCRM() {
               </div>
             </button>
           );
-        })}
+        })}</div>
       </>
     );
   };
@@ -11522,7 +11530,7 @@ function VibeCRM() {
         </>
       )}
       {db.orders.length === 0 && <Empty head="No campaigns yet" sub="Create a campaign and send its quotation to start one." />}
-      {db.orders.map(o => {
+      <div className="vz-cards">{db.orders.map(o => {
         const v = vendorOf(o.vendorId), m = orderMath(o), paid = paidOn(o.id);
         // Whichever document went out last — quotation, proforma or tax invoice
         // (sends are newest-first). Old "Proforma"/"Invoice" logs count too.
@@ -11544,7 +11552,7 @@ function VibeCRM() {
             </div>
           </button>
         );
-      })}
+      })}</div>
     </>
     );
   };
@@ -12243,7 +12251,7 @@ function VibeCRM() {
         </div>
       )}
 
-      {fleetView === "vehicles" && db.vehicles.map(v => {
+      {fleetView === "vehicles" && <div className="vz-cards">{db.vehicles.map(v => {
         const d = drvOf(v.driverId);
         const fc = daysTo(v.fcDue), ins = daysTo(v.insDue);
         // The status chip is set by hand (On road / Workshop / Idle) and can go
@@ -12287,7 +12295,7 @@ function VibeCRM() {
             })()}
           </button>
         );
-      })}
+      })}</div>}
 
       {fleetView === "drivers" && (
         <div className="vz-eyebrow" style={{ marginTop:0 }}>
@@ -12295,7 +12303,7 @@ function VibeCRM() {
           <button onClick={() => setSheet({ type:"attendance" })}>Attendance & payroll</button>
         </div>
       )}
-      {fleetView === "drivers" && db.drivers.map(d => {
+      {fleetView === "drivers" && <div className="vz-cards">{db.drivers.map(d => {
         const kyc = [["Photo", d.photoId], ["Aadhaar", d.aadhaar], ["PAN", d.pan], ["Licence", d.dl], ["Bank", d.bankAccount && d.ifsc]];
         const have = kyc.filter(k => k[1]).length;
         const veh = db.vehicles.find(v => v.driverId === d.id);
@@ -12322,7 +12330,7 @@ function VibeCRM() {
             </div>
           </button>
         );
-      })}
+      })}</div>}
 
       {fleetView === "jobs" && (
         <>
@@ -13325,7 +13333,7 @@ function VibeCRM() {
           <div className="vz-card">{Object.entries(lostWhy).sort((a, b) => b[1] - a[1]).map(([r, n]) => <div className="vz-kv" key={r}><span>{r}</span><b>{n}</b></div>)}</div>
         )}
         {list.length === 0 && <Empty head={mine.length ? "Nothing here" : "No leads yet"} sub={mine.length ? "No lead matches this view." : "Add an enquiry with the + New lead button."} />}
-        {list.map(l => { const flags = leadFlags(l, crmCfg); return (
+        <div className="vz-cards">{list.map(l => { const flags = leadFlags(l, crmCfg); return (
           <button className="vz-card vz-tapcard" key={l.id} onClick={() => setSheet({ type:"leadview", id: l.id })}>
             <div className="vz-row">
               <div style={{ minWidth:0 }}>
@@ -13341,7 +13349,7 @@ function VibeCRM() {
             </div>
             {flags.length > 0 && <div className="vz-inline" style={{ marginTop:8, flexWrap:"wrap", gap:6 }}>
               {flags.map(x => <Chip key={x} c={x === "high value" ? "c-green" : "c-red"}>{x}</Chip>)}</div>}
-          </button>); })}
+          </button>); })}</div>
       </>
     );
   };
