@@ -223,6 +223,10 @@ const CSS = `
    upgraded still renders exactly as it always did. */
 .vz-stat2 { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px;
   display:flex; align-items:flex-start; gap:10px; min-width:0; }
+.vz-stat2.vz-stat2-click { cursor:pointer; transition:border-color .12s, box-shadow .12s, transform .06s; }
+.vz-stat2.vz-stat2-click:hover { border-color:var(--ink); box-shadow:0 2px 10px rgba(18,25,42,.08); }
+.vz-stat2.vz-stat2-click:active { transform:translateY(1px); }
+.vz-stat2.vz-stat2-click:focus-visible { outline:2px solid var(--blue); outline-offset:2px; }
 .vz-stat2-badge { flex:none; width:38px; height:38px; border-radius:10px; display:flex; align-items:center;
   justify-content:center; background:var(--ink); color:#fff; }
 .vz-stat2-badge svg { width:19px; height:19px; }
@@ -3324,8 +3328,11 @@ const ICONS = {
 // A colourful stat tile — an icon badge plus label/number/caption, reading
 // at a glance instead of as a plain label/number pair. `c` picks the badge
 // colour (orange/yellow/blue/green/red); omitted is plain ink.
-const IconStat = ({ icon, label, value, sub, c }) => (
-  <div className="vz-stat2" data-c={c || ""}>
+const IconStat = ({ icon, label, value, sub, c, onClick }) => (
+  <div className={"vz-stat2" + (onClick ? " vz-stat2-click" : "")} data-c={c || ""}
+    onClick={onClick || undefined}
+    role={onClick ? "button" : undefined} tabIndex={onClick ? 0 : undefined}
+    onKeyDown={onClick ? (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(e); } } : undefined}>
     <div className="vz-stat2-badge"><Icon d={ICONS[icon]} /></div>
     <div className="vz-stat2-body">
       <i>{label}</i>
@@ -11516,11 +11523,21 @@ function VibeCRM() {
       )}
 
       <div className="vz-grid">
-        <IconStat icon="fleet" c="orange" label="On road today" value={stats.onRoad + " / " + db.vehicles.length} sub={stats.workshop + " in workshop"} />
-        <IconStat icon="user" c="blue" label="Drivers on duty" value={(db.attendance || []).filter(a => a.date === today() && !a.outAt).length} sub="signed in right now" />
-        {perm.money && <IconStat icon="wallet" c="green" label="Collected" value={inr(stats.collected)} sub={"across " + db.payments.length + " entries"} />}
-        {perm.money && <IconStat icon={stats.due > 0 ? "alert" : "check"} c={stats.due > 0 ? "red" : "green"} label="Balance due" value={inr(stats.due)} sub="on confirmed orders" />}
-        {!perm.money && <IconStat icon="alert" c={stats.alerts.length ? "red" : "green"} label="Papers due" value={stats.alerts.length} sub="FC, insurance, PUC, permit" />}
+        <IconStat icon="fleet" c="orange" label="On road today" value={stats.onRoad + " / " + db.vehicles.length} sub={stats.workshop + " in workshop"}
+          onClick={() => {
+            const live = db.orders.filter(o => o.stage === "Running" || o.stage === "Advance paid");
+            if (live.length === 1) setOpenOrder(live[0].id);          // one campaign on the road — open it
+            else if (live.length > 1) setTab("orders");               // several — show the campaigns list
+            else { setTab("fleet"); setFleetView("vehicles"); }       // none live — show the fleet
+          }} />
+        <IconStat icon="user" c="blue" label="Drivers on duty" value={(db.attendance || []).filter(a => a.date === today() && !a.outAt).length} sub="signed in right now"
+          onClick={() => { setTab("fleet"); setFleetView("drivers"); }} />
+        {perm.money && <IconStat icon="wallet" c="green" label="Collected" value={inr(stats.collected)} sub={"across " + db.payments.length + " entries"}
+          onClick={() => setTab("money")} />}
+        {perm.money && <IconStat icon={stats.due > 0 ? "alert" : "check"} c={stats.due > 0 ? "red" : "green"} label="Balance due" value={inr(stats.due)} sub="on confirmed orders"
+          onClick={() => setSheet({ type:"receivables" })} />}
+        {!perm.money && <IconStat icon="alert" c={stats.alerts.length ? "red" : "green"} label="Papers due" value={stats.alerts.length} sub="FC, insurance, PUC, permit"
+          onClick={() => { setTab("fleet"); setFleetView("docs"); }} />}
       </div>
 
       {(perm.leadsAll || perm.money) && (
