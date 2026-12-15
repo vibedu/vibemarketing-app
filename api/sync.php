@@ -57,6 +57,51 @@ function may_delete($role, $kind) {
 }
 function owner_of($data) { return strtolower((string) (is_array($data) ? ($data['ownerEmail'] ?? '') : '')); }
 
+/* ---- Server-side GST filing lock --------------------------------------------
+   Mirror the client's filingCovering() rule so a crafted sync POST (within a
+   role's allowed kinds) cannot alter or remove a record dated inside a period
+   already marked filed. A GSTR-1 filing freezes its sales side (credit/debit
+   notes); a GSTR-3B filing freezes its input-tax side (expenses, and a positive
+   fuel-card recharge, which posts an expense). The sales-invoice (order) side is
+   conditional on a real financial change and stays client-enforced for now.
+   The documented correction path still works: unmark the filing first. */
+const GST_LOCK_KIND = ['expense' => 'gstr3b', 'creditnote' => 'gstr1', 'debitnote' => 'gstr1', 'fueltxn' => 'gstr3b'];
+
+function gst_filed_periods() {
+  $out = [];
+  try {
+    $q = db()->query("SELECT data FROM records WHERE kind = 'filing' AND deleted = 0");
+    foreach ($q->fetchAll() as $row) {
+      $f = json_decode($row['data'], true);
+      if (!is_array($f)) continue;
+      $type = (string) ($f['type'] ?? '');
+      $from = (string) ($f['from'] ?? '');
+      $to   = (string) ($f['to'] ?? '');
+      if ($from === '' || $to === '') {                       // legacy id "YYYY-MM-DD_to_YYYY-MM-DD"
+        $parts = explode('_to_', (string) ($f['period'] ?? ''));
+        if (count($parts) === 2) { if ($from === '') $from = $parts[0]; if ($to === '') $to = $parts[1]; }
+      }
+      if ($type !== '' && $from !== '' && $to !== '') $out[] = ['type' => $type, 'from' => $from, 'to' => $to];
+    }
+  } catch (Throwable $e) { /* no records/filings yet — nothing is locked */ }
+  return $out;
+}
+
+/* True when this record's own date falls inside a filed period of the kind's
+   matching return. A fuel transaction counts only as a positive recharge,
+   exactly as the client checks. */
+function gst_record_locked($filings, $kind, $data) {
+  if (!array_key_exists($kind, GST_LOCK_KIND) || !is_array($data)) return false;
+  if ($kind === 'fueltxn' && (($data['type'] ?? '') !== 'recharge' || (float) ($data['amount'] ?? 0) <= 0)) return false;
+  $type = GST_LOCK_KIND[$kind];
+  $d = substr((string) ($data['date'] ?? ''), 0, 10);
+  if ($d === '') return false;
+  foreach ($filings as $f) {
+    if ($f['type'] === $type && $d >= $f['from'] && $d <= $f['to']) return true;
+  }
+  return false;
+}
+
 /* Say plainly when the table hasn't been created yet, rather than dying with an
    empty 500 that reaches the app as "could not send changes". */
 try { db()->query('SELECT 1 FROM records LIMIT 1'); }
@@ -110,6 +155,8 @@ if ($method === 'POST') {
   $recs = isset($d['records']) && is_array($d['records']) ? $d['records'] : [];
   if (count($recs) > 1000) fail('too many records in one push');
 
+  $FILINGS = gst_filed_periods();   // read once per push for the GST filing lock below
+
   $stmt = db()->prepare(
     'INSERT INTO records (kind, id, updated_at, deleted, data)
      VALUES (?,?,?,?,?)
@@ -145,6 +192,24 @@ if ($method === 'POST') {
         if (owner_of($r['data'] ?? null) !== $myEmail) { $skipped++; continue; }         // cannot hand a lead to someone else
         if ($old && owner_of(json_decode($old['data'], true)) !== $myEmail) { $skipped++; continue; }   // nor take over one
       }
+    }
+
+    // Server-side GST filing lock: refuse a write or delete that would move a
+    // record dated inside an already-filed GST period (mirrors the client).
+    if (array_key_exists($kind, GST_LOCK_KIND)) {
+      $locked = gst_record_locked($FILINGS, $kind, $r['data'] ?? null);
+      if (!$locked && $kind !== 'fueltxn') {
+        // A delete (or any payload carrying no usable date) is judged on the
+        // stored copy, so a filed record can't be removed by a dateless tombstone.
+        $incoming = is_array($r['data'] ?? null) ? substr((string) ($r['data']['date'] ?? ''), 0, 10) : '';
+        if ($incoming === '') {
+          $q = db()->prepare('SELECT data FROM records WHERE kind = ? AND id = ? LIMIT 1');
+          $q->execute([$kind, $id]);
+          $old = $q->fetch();
+          if ($old) $locked = gst_record_locked($FILINGS, $kind, json_decode($old['data'], true));
+        }
+      }
+      if ($locked) { $skipped++; continue; }
     }
 
     $ts = isset($r['updatedAt']) && $r['updatedAt'] !== ''
