@@ -8731,6 +8731,13 @@ function ReportsSheet({ db, paidOn, vendorOf, vehOf, drvOf, put, drop, who, onCl
       })}
 
       <div className="vz-eyebrow">Download</div>
+      <button className="vz-btn go" style={{ marginBottom:8 }}
+        onClick={() => REPORTS.forEach(([, , fn], i) => setTimeout(fn, i * 300))}>
+        ⬇ Download all {REPORTS.length} reports · {range.label}
+      </button>
+      <div className="vz-meta" style={{ marginTop:-2, marginBottom:8 }}>
+        One click saves every report for this period. Your browser may ask once to allow multiple downloads — say yes.
+      </div>
       {REPORTS.map(([name, blurb, fn]) => (
         <button className="vz-card vz-tapcard" key={name} style={{ width:"100%", textAlign:"left" }} onClick={fn}>
           <div className="vz-row">
