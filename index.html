@@ -10169,6 +10169,7 @@ function VibeCRM() {
   const [sheet, setSheet] = useState(null);
   const [send, setSend] = useState(null);
   const [fleetView, setFleetView] = useState("vehicles");
+  const [vehFilter, setVehFilter] = useState("all");   // "all" | "onroad" — Vehicles list filter; the Home "On road today" tile deep-links here
   // Finance Dashboard's period picker. Money() is called as a plain function,
   // not mounted as its own component, so this has to live up here rather
   // than as local state inside it.
@@ -11528,7 +11529,7 @@ function VibeCRM() {
             const live = db.orders.filter(o => o.stage === "Running" || o.stage === "Advance paid");
             if (live.length === 1) setOpenOrder(live[0].id);          // one campaign on the road — open it
             else if (live.length > 1) setTab("orders");               // several — show the campaigns list
-            else { setTab("fleet"); setFleetView("vehicles"); }       // none live — show the fleet
+            else { setTab("fleet"); setFleetView("vehicles"); setVehFilter("onroad"); }   // none live — show the on-road vehicles
           }} />
         <IconStat icon="user" c="blue" label="Drivers on duty" value={(db.attendance || []).filter(a => a.date === today() && !a.outAt).length} sub="signed in right now"
           onClick={() => { setTab("fleet"); setFleetView("drivers"); }} />
@@ -12368,7 +12369,7 @@ function VibeCRM() {
         <IconStat icon="alert" c={stats.alerts.length ? "orange" : "green"} label="Papers due" value={stats.alerts.length} sub="FC, insurance, PUC" />
       </div>
       <div className="vz-seg">
-        <button data-on={fleetView === "vehicles" ? "1" : "0"} onClick={() => setFleetView("vehicles")}>Vehicles ({db.vehicles.length})</button>
+        <button data-on={fleetView === "vehicles" ? "1" : "0"} onClick={() => { setFleetView("vehicles"); setVehFilter("all"); }}>Vehicles ({db.vehicles.length})</button>
         <button data-on={fleetView === "drivers" ? "1" : "0"} onClick={() => setFleetView("drivers")}>Drivers ({db.drivers.length})</button>
         <button data-on={fleetView === "jobs" ? "1" : "0"} onClick={() => setFleetView("jobs")}>Workshop</button>
         <button data-on={fleetView === "docs" ? "1" : "0"} onClick={() => setFleetView("docs")}>
@@ -12460,7 +12461,18 @@ function VibeCRM() {
         </div>
       )}
 
-      {fleetView === "vehicles" && <div className="vz-cards">{db.vehicles.map(v => {
+      {fleetView === "vehicles" && vehFilter === "onroad" && (
+        <div className="vz-inline" style={{ marginBottom:8, alignItems:"center", gap:8, flexWrap:"wrap" }}>
+          <Chip c="c-green">Showing vehicles on road now</Chip>
+          <button className="vz-chip c-grey" onClick={() => setVehFilter("all")}>Show all vehicles</button>
+        </div>
+      )}
+
+      {fleetView === "vehicles" && (() => {
+        const vehList = db.vehicles.filter(v => vehFilter === "onroad" ? v.status === "On road" : true);
+        if (vehFilter === "onroad" && vehList.length === 0)
+          return <div className="vz-card"><div className="vz-meta">No vehicles are marked on road right now.</div></div>;
+        return <div className="vz-cards">{vehList.map(v => {
         const d = drvOf(v.driverId);
         const fc = daysTo(v.fcDue), ins = daysTo(v.insDue);
         // The status chip is set by hand (On road / Workshop / Idle) and can go
@@ -12504,7 +12516,7 @@ function VibeCRM() {
             })()}
           </button>
         );
-      })}</div>}
+      })}</div>; })()}
 
       {fleetView === "drivers" && (
         <div className="vz-eyebrow" style={{ marginTop:0 }}>
