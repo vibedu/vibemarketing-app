@@ -4229,7 +4229,8 @@ function DaySheet({ db, put, drop, onOpenExpense, onOpenLedger, onOpenKm }) {
   const expTotal = todayExp.reduce((s, e) => s + (+e.amount || 0), 0);
   const cashIn = (db.payments || []).filter(p => String(p.date || "").slice(0, 10) === date).reduce((s, p) => s + (+p.amount || 0), 0);
   const payrunOut = (db.payruns || []).filter(p => p.status === "paid" && String(p.paidOn || "").slice(0, 10) === date).reduce((s, p) => s + (+p.total || 0), 0);
-  const cashOut = expTotal + payrunOut;
+  const driverPayTotal = outVans.reduce((s, v) => s + (+((logsByVeh[v.id] || {}).driverPay) || 0), 0);
+  const cashOut = expTotal + payrunOut + driverPayTotal;
   const net = cashIn - cashOut;
 
   const clientName = (id) => (clients.find(c => c.id === id) || {}).name || "";
@@ -4321,6 +4322,9 @@ function DaySheet({ db, put, drop, onOpenExpense, onOpenLedger, onOpenKm }) {
       <div className="vz-card">
         <div className="vz-kv"><span>Money in</span><b className="vz-money" style={{ color:"#178951" }}>{inr(cashIn)}</b></div>
         <div className="vz-kv"><span>Money out</span><b className="vz-money" style={{ color:"#E5484D" }}>{inr(cashOut)}</b></div>
+        {expTotal > 0 && <div className="vz-kv" style={{ fontSize:12, opacity:.7 }}><span>&nbsp;&nbsp;&middot; expenses</span><span>{inr(expTotal)}</span></div>}
+        {driverPayTotal > 0 && <div className="vz-kv" style={{ fontSize:12, opacity:.7 }}><span>&nbsp;&nbsp;&middot; driver wages</span><span>{inr(driverPayTotal)}</span></div>}
+        {payrunOut > 0 && <div className="vz-kv" style={{ fontSize:12, opacity:.7 }}><span>&nbsp;&nbsp;&middot; payroll paid</span><span>{inr(payrunOut)}</span></div>}
         <div className="vz-kv" style={{ borderTop:"1px solid var(--ink)" }}><span style={{ fontWeight:800 }}>Net</span><b className="vz-money" style={{ fontSize:15 }}>{inr(net)}</b></div>
       </div>
 
