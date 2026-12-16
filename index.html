@@ -4177,7 +4177,7 @@ function KmLogSheet({ db, put, drop, onAdd, onPdf, pdfBusy, onClose }) {
    onto the very same kmLogs record the Daily-kilometres screen already uses, so
    there is no new synced kind. Money entries open the existing expense / ledger
    forms (returnTo brings us back here) so nothing is typed twice. */
-function DaySheet({ db, put, drop, onOpenExpense, onOpenLedger, onOpenKm, onClose }) {
+function DaySheet({ db, put, drop, onOpenExpense, onOpenLedger, onOpenKm }) {
   const [date, setDate] = useState(today());
   const vehicles = db.vehicles || [];
   const clients = db.vendors || [];
@@ -4229,7 +4229,7 @@ function DaySheet({ db, put, drop, onOpenExpense, onOpenLedger, onOpenKm, onClos
   const clientName = (id) => (clients.find(c => c.id === id) || {}).name || "";
 
   return (
-    <Sheet title="Day sheet" onClose={onClose}>
+    <>
       <F label="Day"><input type="date" value={date} max={today()} onChange={e => setDate(e.target.value)} /></F>
 
       <div className="vz-grid" style={{ margin:"4px 0 8px" }}>
@@ -4298,7 +4298,7 @@ function DaySheet({ db, put, drop, onOpenExpense, onOpenLedger, onOpenKm, onClos
         Tick a van to mark it out today and pick the client it&rsquo;s running for &mdash; that&rsquo;s saved against the day.
         Drivers come from the day&rsquo;s punch-ins. Expenses and the ledger open their own screens so nothing is entered twice.
       </div>
-    </Sheet>
+    </>
   );
 }
 
@@ -10862,7 +10862,7 @@ function VibeCRM() {
   }, [db]);
 
   useEffect(() => {
-    if (mode === "manager" && !perm.tabs.includes(tab)) setTab(perm.tabs[0]);
+    if (mode === "manager" && !(tab === "daysheet" && perm.money) && !perm.tabs.includes(tab)) setTab(perm.tabs[0]);
   }, [mode, db.userId, tab]);
 
   /* Numbers for the pipeline's documents, one series each per financial year:
@@ -11725,7 +11725,7 @@ function VibeCRM() {
       {perm.money && (() => {
         const outToday = (db.kmLogs || []).filter(x => x.date === today() && (x.out || x.clientId)).length;
         return (
-          <button className="vz-card vz-tapcard" onClick={() => setSheet({ type:"daysheet" })}>
+          <button className="vz-card vz-tapcard" onClick={() => setTab("daysheet")}>
             <div className="vz-row">
               <div style={{ minWidth:0 }}>
                 <div className="vz-title">📋 Day sheet{outToday > 0 ? " · " + outToday + " out" : ""}</div>
@@ -14110,7 +14110,7 @@ function VibeCRM() {
   );
 
   /* ------------------------- chrome ------------------------- */
-  const TITLES = { home:"Control room", leads:"Leads & follow-ups", vendors:"Clients", orders:"Campaigns", field:"Field proof", fleet:"Fleet & drivers", money:"Finance" };
+  const TITLES = { home:"Control room", leads:"Leads & follow-ups", vendors:"Clients", orders:"Campaigns", field:"Field proof", fleet:"Fleet & drivers", money:"Finance", daysheet:"Day sheet" };
   const needServerAuth = mode === "manager" && !db.adminToken;   // must log in on the server before the app opens
   const adminLocked = mode === "manager" && locked && !!db.adminToken;
   const adminGated = needServerAuth || adminLocked;
@@ -14212,6 +14212,12 @@ function VibeCRM() {
         {mode === "manager" && tab === "field" && Field()}
         {mode === "manager" && tab === "fleet" && Fleet()}
         {mode === "manager" && tab === "money" && Money()}
+        {mode === "manager" && tab === "daysheet" && (
+          <DaySheet db={db} put={put} drop={drop}
+            onOpenExpense={() => setSheet({ type:"expense", returnTo:"daysheet" })}
+            onOpenLedger={() => setSheet({ type:"ledger" })}
+            onOpenKm={() => setSheet({ type:"kmlog" })} />
+        )}
         <div className="vz-fabgap" style={{ height: fabFor ? 68 : 0 }} />
       </main>
 
@@ -14234,7 +14240,7 @@ function VibeCRM() {
             </button>
           ))}
           {perm.money && (
-            <button data-on={sheet?.type === "daysheet" ? "1" : "0"} onClick={() => setSheet({ type:"daysheet" })}>
+            <button data-on={tab === "daysheet" ? "1" : "0"} onClick={() => { setTab("daysheet"); setQ(""); }}>
               <Icon d={ICONS.daysheet} /><span>Day sheet</span>
             </button>
           )}
@@ -14355,20 +14361,23 @@ function VibeCRM() {
       )}
       {sheet?.type === "expense" && (() => {
         const back = sheet.returnTo || "expenses";
+        // "daysheet" is now a full tab, not a sheet — so returning there just means
+        // closing this modal; the Day-sheet screen is still underneath it.
+        const goBack = () => setSheet(back === "daysheet" ? null : { type:back });
         return (
-          <ExpenseForm init={sheet.data} db={db} defaultMode={sheet.defaultMode} onClose={() => setSheet({ type:back })}
+          <ExpenseForm init={sheet.data} db={db} defaultMode={sheet.defaultMode} onClose={goBack}
             onAddSupplier={(sup) => { put("suppliers", sup); setToast("Vendor added"); }}
             onSave={(x) => {
               const locked = filingCovering(db, "gstr3b", x.date);
               if (locked) { setToast(filedLockMsg(locked)); return; }
-              put("expenses", x); syncExpenseApproval(x); setSheet({ type:back });
+              put("expenses", x); syncExpenseApproval(x); goBack();
               if (!(expenseNeedsApproval(x, priceCfg) && !canDecideExpense())) setToast("Expense saved");
             }}
             onDelete={(id) => {
               const e = (db.expenses || []).find(x => x.id === id);
               const locked = e && filingCovering(db, "gstr3b", e.date);
               if (locked) { setToast(filedLockMsg(locked)); return; }
-              drop("expenses", id); setSheet({ type:back }); setToast("Expense deleted");
+              drop("expenses", id); goBack(); setToast("Expense deleted");
             }} />
         );
       })()}
@@ -14779,12 +14788,6 @@ function VibeCRM() {
           }}
           onRemove={(coll, id) => { drop(coll, id); setToast("Entry removed"); }}
           onOpenOrder={(id) => { setSheet(null); setOpenOrder(id); }} />
-      )}
-      {sheet?.type === "daysheet" && (
-        <DaySheet db={db} put={put} drop={drop} onClose={() => setSheet(null)}
-          onOpenExpense={() => setSheet({ type:"expense", returnTo:"daysheet" })}
-          onOpenLedger={() => setSheet({ type:"ledger" })}
-          onOpenKm={() => setSheet({ type:"kmlog" })} />
       )}
       {sheet?.type === "job" && <JobForm vehicles={db.vehicles} onClose={() => setSheet(null)} onSave={saveFleetJob} />}
       {sheet?.type === "stockitem" && <StockItemForm init={sheet.data} settings={db.settings} onClose={() => setSheet(null)} onSave={saveStockItem} onDelete={deleteStockItem} />}
