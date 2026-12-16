@@ -10409,6 +10409,7 @@ function VibeCRM() {
   const [dashMonth, setDashMonth] = useState(today().slice(0, 7));
   const [dashCustom, setDashCustom] = useState({ from: today(), to: today() });
   const [dashCampaignId, setDashCampaignId] = useState("");
+  const [finView, setFinView] = useState("menu");   // Finance lands on its menu; "overview" shows the dashboard
   const [pickVeh, setPickVeh] = useState("");
   const [fieldVeh, setFieldVeh] = useState("");
   const [fieldView, setFieldView] = useState("photos");
@@ -10955,6 +10956,9 @@ function VibeCRM() {
   useEffect(() => {
     if (mode === "manager" && !((tab === "daysheet" || tab === "suppliers") && perm.money) && !(tab === "reports" && perm.users) && !perm.tabs.includes(tab)) setTab(perm.tabs[0]);
   }, [mode, db.userId, tab]);
+
+  // Entering Finance always lands on its menu, not whatever sub-view was last open.
+  useEffect(() => { if (tab === "money") setFinView("menu"); }, [tab]);
 
   /* Numbers for the pipeline's documents, one series each per financial year:
      campaign CMP/26-27/012, quotation QT/26-27/012, proforma PI/26-27/012.
@@ -13016,8 +13020,64 @@ function VibeCRM() {
       v, a: (db.attendance || []).find(a => a.vehicleId === v.id && a.date === today() && !a.outAt),
     })).filter(x => x.a);
 
+    const financeMenu = (() => {
+      const pay = payables(db);
+      const nCards = (db.fuelCards || []).length;
+      const menu = [
+        { title:"Overview",              sub:"Balances, invoicing pipeline and charts.", onClick:() => setFinView("overview") },
+        { title:"Daily ledger",          sub:"Every rupee in and out, with the running total.", onClick:() => setSheet({ type:"ledger" }) },
+        { title:"Day book",              sub: pendingVouchers > 0 ? pendingVouchers + " entr" + (pendingVouchers === 1 ? "y" : "ies") + " still to post." : "All posted for this month.", onClick:() => setSheet({ type:"daybook" }) },
+        { title:"Money out · Expenses",  sub: thisMonthSpend > 0 ? inr(thisMonthSpend) + " recorded this month." : "Diesel, flex, tolls, EMIs.", onClick:() => setSheet({ type:"expenses" }) },
+        { title:"Pending from customers", sub: rec.rows.length === 0 ? "Every invoice settled." : inr(rec.total) + " · " + rec.rows.length + " invoice" + (rec.rows.length === 1 ? "" : "s") + (rec.overdue > 0 ? " · " + inr(rec.overdue) + " overdue" : ""), onClick:() => setSheet({ type:"receivables" }) },
+        { title:"Owed to suppliers",     sub: pay.rows.length === 0 ? "No supplier bills outstanding." : inr(pay.total) + " · " + pay.rows.length + " bill" + (pay.rows.length === 1 ? "" : "s"), onClick:() => setSheet({ type:"payables" }) },
+        { title:"Forecast",              sub:"Next four months — dues vs payroll and GST.", onClick:() => setSheet({ type:"forecast" }) },
+        { title:"Campaign profit",       sub:"Revenue against the vans that carried it.", onClick:() => setSheet({ type:"pnl" }) },
+        { title:"Campaign profitability", sub:"Estimated vs actual, with drill-down.", onClick:() => setSheet({ type:"profitability" }) },
+        { title:"Petty cash",            sub: inr(pettyCashBalance(db)) + " in the tin.", onClick:() => setSheet({ type:"pettycash" }) },
+        { title:"Bank reconciliation",   sub: inr(bankBookBalance(db)) + " per the books.", onClick:() => setSheet({ type:"bankrecon" }) },
+        { title:"Petrol cards",          sub: nCards === 0 ? "Add one per van." : nCards + " card" + (nCards === 1 ? "" : "s") + " · " + inr((db.fuelCards || []).reduce((s, c) => s + cardBalance(c), 0)) + (lowCards.length ? " · " + lowCards.length + " low" : ""), onClick:() => setSheet({ type:"fuel" }) },
+        { title:"GST",                   sub:"Tax invoices, with a file for the accountant.", onClick:() => setSheet({ type:"gst" }) },
+        { title:"Payroll",               sub:"Week to " + dmy(curWeekEnd) + " · " + inr(driverPayroll + staffPayroll) + ".", onClick:() => setSheet({ type:"attendance" }) },
+        { title:"Credit notes",          sub:"Undo or part-credit an invoice already sent.", onClick:() => setSheet({ type:"creditnote" }) },
+        { title:"Debit notes",           sub:"Add a charge after an invoice has gone out.", onClick:() => setSheet({ type:"debitnote" }) },
+        { title:"Vendors",               sub: (db.suppliers || []).length > 0 ? (db.suppliers || []).length + " vendor" + ((db.suppliers || []).length === 1 ? "" : "s") + " on file." : "Who we buy from.", onClick:() => setTab("suppliers") },
+      ];
+      return (
+        <>
+          <div className="vz-eyebrow" style={{ marginTop:0 }}>Finance</div>
+          <button className="vz-btn alt" style={{ marginBottom:10 }} onClick={openArchive}>📄 Issued document archive</button>
+          <div className="vz-meta" style={{ marginTop:-4, marginBottom:10 }}>Tap an area to open its page.</div>
+          {(db.payFails || []).length > 0 && (
+            <button className="vz-card vz-tapcard" style={{ width:"100%", textAlign:"left", background:"#FDECEC", borderColor:"#F3C0C0", marginBottom:10 }}
+              onClick={() => setSheet({ type:"payissues" })}>
+              <div className="vz-row">
+                <div style={{ minWidth:0 }}>
+                  <div className="vz-title" style={{ color:"#B4262A" }}>⚠ {(db.payFails || []).length} payment problem{(db.payFails || []).length === 1 ? "" : "s"}</div>
+                  <div className="vz-meta">A customer's payment failed, or a link was cancelled/expired — tap to follow up.</div>
+                </div>
+              </div>
+            </button>
+          )}
+          <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fill, minmax(165px, 1fr))", gap:8, marginBottom:12 }}>
+            {menu.map(it => (
+              <button key={it.title} className="vz-card vz-tapcard" style={{ textAlign:"left", display:"flex", flexDirection:"column", gap:4, alignItems:"stretch" }} onClick={it.onClick}>
+                <div className="vz-row" style={{ alignItems:"center", gap:8 }}>
+                  <div className="vz-title" style={{ fontSize:14 }}>{it.title}</div>
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flex:"0 0 auto", color:"#9aa4b2" }}><path d="M9 6l6 6-6 6" /></svg>
+                </div>
+                <div className="vz-meta">{it.sub}</div>
+              </button>
+            ))}
+          </div>
+        </>
+      );
+    })();
+
     return (
       <>
+        {finView !== "overview" ? financeMenu : (
+          <>
+            <button className="vz-btn alt" style={{ marginBottom:10 }} onClick={() => setFinView("menu")}>← Back to Finance</button>
         <div className="vz-eyebrow" style={{ marginTop:0 }}>Finance Dashboard</div>
         <button className="vz-btn alt" style={{ marginBottom:10 }} onClick={openArchive}>📄 Issued document archive</button>
         <F label="Period">
@@ -13161,58 +13221,6 @@ function VibeCRM() {
           </div>
         )}
 
-        {(db.payFails || []).length > 0 && (
-          <button className="vz-card vz-tapcard" style={{ width:"100%", textAlign:"left", background:"#FDECEC", borderColor:"#F3C0C0", marginBottom:10 }}
-            onClick={() => setSheet({ type:"payissues" })}>
-            <div className="vz-row">
-              <div style={{ minWidth:0 }}>
-                <div className="vz-title" style={{ color:"#B4262A" }}>⚠ {(db.payFails || []).length} payment problem{(db.payFails || []).length === 1 ? "" : "s"}</div>
-                <div className="vz-meta">A customer's payment failed, or a link was cancelled/expired — tap to follow up.</div>
-              </div>
-            </div>
-          </button>
-        )}
-
-        <div className="vz-eyebrow">Finance areas</div>
-        <div className="vz-meta" style={{ marginTop:-4, marginBottom:10 }}>
-          Every finance tool is here — tap one to open its own page.
-        </div>
-        {(() => {
-          const pay = payables(db);
-          const nCards = (db.fuelCards || []).length;
-          const menu = [
-            { title:"Daily ledger",          sub:"Every rupee in and out, with the running total.", onClick:() => setSheet({ type:"ledger" }) },
-            { title:"Day book",              sub: pendingVouchers > 0 ? pendingVouchers + " entr" + (pendingVouchers === 1 ? "y" : "ies") + " still to post." : "All posted for this month.", onClick:() => setSheet({ type:"daybook" }) },
-            { title:"Money out · Expenses",  sub: thisMonthSpend > 0 ? inr(thisMonthSpend) + " recorded this month." : "Diesel, flex, tolls, EMIs.", onClick:() => setSheet({ type:"expenses" }) },
-            { title:"Pending from customers", sub: rec.rows.length === 0 ? "Every invoice settled." : inr(rec.total) + " · " + rec.rows.length + " invoice" + (rec.rows.length === 1 ? "" : "s") + (rec.overdue > 0 ? " · " + inr(rec.overdue) + " overdue" : ""), onClick:() => setSheet({ type:"receivables" }) },
-            { title:"Owed to suppliers",     sub: pay.rows.length === 0 ? "No supplier bills outstanding." : inr(pay.total) + " · " + pay.rows.length + " bill" + (pay.rows.length === 1 ? "" : "s"), onClick:() => setSheet({ type:"payables" }) },
-            { title:"Forecast",              sub:"Next four months — dues vs payroll and GST.", onClick:() => setSheet({ type:"forecast" }) },
-            { title:"Campaign profit",       sub:"Revenue against the vans that carried it.", onClick:() => setSheet({ type:"pnl" }) },
-            { title:"Campaign profitability", sub:"Estimated vs actual, with drill-down.", onClick:() => setSheet({ type:"profitability" }) },
-            { title:"Petty cash",            sub: inr(pettyCashBalance(db)) + " in the tin.", onClick:() => setSheet({ type:"pettycash" }) },
-            { title:"Bank reconciliation",   sub: inr(bankBookBalance(db)) + " per the books.", onClick:() => setSheet({ type:"bankrecon" }) },
-            { title:"Petrol cards",          sub: nCards === 0 ? "Add one per van." : nCards + " card" + (nCards === 1 ? "" : "s") + " · " + inr((db.fuelCards || []).reduce((s, c) => s + cardBalance(c), 0)) + (lowCards.length ? " · " + lowCards.length + " low" : ""), onClick:() => setSheet({ type:"fuel" }) },
-            { title:"GST",                   sub:"Tax invoices, with a file for the accountant.", onClick:() => setSheet({ type:"gst" }) },
-            { title:"Payroll",               sub:"Week to " + dmy(curWeekEnd) + " · " + inr(driverPayroll + staffPayroll) + ".", onClick:() => setSheet({ type:"attendance" }) },
-            { title:"Credit notes",          sub:"Undo or part-credit an invoice already sent.", onClick:() => setSheet({ type:"creditnote" }) },
-            { title:"Debit notes",           sub:"Add a charge after an invoice has gone out.", onClick:() => setSheet({ type:"debitnote" }) },
-            { title:"Vendors",               sub: (db.suppliers || []).length > 0 ? (db.suppliers || []).length + " vendor" + ((db.suppliers || []).length === 1 ? "" : "s") + " on file." : "Who we buy from.", onClick:() => setTab("suppliers") },
-          ];
-          return (
-            <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fill, minmax(165px, 1fr))", gap:8, marginBottom:12 }}>
-              {menu.map(it => (
-                <button key={it.title} className="vz-card vz-tapcard" style={{ textAlign:"left", display:"flex", flexDirection:"column", gap:4, alignItems:"stretch" }} onClick={it.onClick}>
-                  <div className="vz-row" style={{ alignItems:"center", gap:8 }}>
-                    <div className="vz-title" style={{ fontSize:14 }}>{it.title}</div>
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flex:"0 0 auto", color:"#9aa4b2" }}><path d="M9 6l6 6-6 6" /></svg>
-                  </div>
-                  <div className="vz-meta">{it.sub}</div>
-                </button>
-              ))}
-            </div>
-          );
-        })()}
-
         <div className="vz-eyebrow">All campaigns — documents &amp; payment</div>
         {db.orders.map(o => {
           const v = vendorOf(o.vendorId), m = orderMath(o), paid = paidOn(o.id);
@@ -13290,6 +13298,8 @@ function VibeCRM() {
             );
           })}
         </>}
+          </>
+        )}
       </>
     );
   };
