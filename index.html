@@ -4210,14 +4210,20 @@ function DaySheet({ db, put, drop, onOpenExpense, onOpenLedger, onOpenKm }) {
       put("kmLogs", { ...base, out: true });
     }
   };
-  const setClient = (v, clientId) => {
+  const setField = (v, patch) => {
     const base = logsByVeh[v.id] || { id: v.id + "_" + date, vehicleId: v.id, date };
-    put("kmLogs", { ...base, out: true, clientId });
+    put("kmLogs", { ...base, out: true, ...patch });
   };
+  const setClient = (v, clientId) => setField(v, { clientId });
+  const drivers = (db.drivers || []).filter(d => String(d.active) !== "0");
 
   const outVans = vehicles.filter(isOut);
   const driversToday = new Set((db.attendance || []).filter(a => a.date === date && a.driverId).map(a => a.driverId));
-  outVans.forEach(v => { const att = attFor(v); if (att && att.driverId) driversToday.add(att.driverId); else if (v.driverId) driversToday.add(v.driverId); });
+  outVans.forEach(v => {
+    const l = logsByVeh[v.id] || {};
+    if (l.driverId) { driversToday.add(l.driverId); return; }   // picked on the day sheet
+    const att = attFor(v); if (att && att.driverId) driversToday.add(att.driverId); else if (v.driverId) driversToday.add(v.driverId);
+  });
 
   const todayExp = (db.expenses || []).filter(e => String(e.date || "").slice(0, 10) === date);
   const expTotal = todayExp.reduce((s, e) => s + (+e.amount || 0), 0);
@@ -4262,9 +4268,33 @@ function DaySheet({ db, put, drop, onOpenExpense, onOpenLedger, onOpenKm }) {
                     {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
                   </select>
                 </F>
-                <div className="vz-meta">
-                  {driverFor(v) ? "Driver: " + driverFor(v) : "No driver punched in"}{km != null ? " · " + km + " km" : ""}
+                <F label="Driver">
+                  <select value={l.driverId || ""} onChange={e => {
+                    const d = drvById(e.target.value);
+                    const patch = { driverId: e.target.value };
+                    // pre-fill the day's pay from the driver's roster rate when it's blank
+                    if (d && (l.driverPay == null || l.driverPay === "") && +d.wage > 0) patch.driverPay = +d.wage;
+                    setField(v, patch);
+                  }}>
+                    <option value="">{drivers.length ? "— pick a driver —" : "— no drivers added yet —"}</option>
+                    {drivers.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
+                  </select>
+                </F>
+                <F label="Location today">
+                  <input value={l.location || ""} placeholder="where it ran — area / route"
+                    onChange={e => setField(v, { location: e.target.value })} />
+                </F>
+                <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:8 }}>
+                  <F label="Driver pay / day ₹">
+                    <input type="number" inputMode="numeric" value={l.driverPay ?? ""} placeholder="0"
+                      onChange={e => setField(v, { driverPay: e.target.value === "" ? "" : +e.target.value })} />
+                  </F>
+                  <F label="Km today">
+                    <input type="number" inputMode="numeric" value={l.kmToday ?? ""} placeholder="0"
+                      onChange={e => setField(v, { kmToday: e.target.value === "" ? "" : +e.target.value })} />
+                  </F>
                 </div>
+                {!l.driverId && driverFor(v) && <div className="vz-meta">Punched in: {driverFor(v)} &mdash; pick to confirm.</div>}
               </div>
             )}
           </div>
@@ -4295,8 +4325,8 @@ function DaySheet({ db, put, drop, onOpenExpense, onOpenLedger, onOpenKm }) {
       </div>
 
       <div className="vz-meta" style={{ marginTop:8 }}>
-        Tick a van to mark it out today and pick the client it&rsquo;s running for &mdash; that&rsquo;s saved against the day.
-        Drivers come from the day&rsquo;s punch-ins. Expenses and the ledger open their own screens so nothing is entered twice.
+        Tick a van to mark it out today, then set the client, driver, location, the driver&rsquo;s pay for the day and the km it covered &mdash; all saved against the day.
+        The driver list comes from <b>Fleet &rsaquo; Drivers</b> (use <b>+ Add driver</b> to add names). Expenses and the ledger open their own screens so nothing is entered twice.
       </div>
     </>
   );
