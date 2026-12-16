@@ -3676,11 +3676,11 @@ function SupplierForm({ init, onSave, onDelete, onClose }) {
   );
 }
 
-function SuppliersSheet({ suppliers, onAdd, onEdit, onClose }) {
+function SuppliersSheet({ suppliers, onAdd, onEdit }) {
   const [q, setQ] = useState("");
   const list = (suppliers || []).filter(s => !q.trim() || s.name.toLowerCase().includes(q.trim().toLowerCase()));
   return (
-    <Sheet title="Vendors" onClose={onClose}>
+    <>
       <div className="vz-meta" style={{ marginTop:0, marginBottom:10 }}>
         Who Vibe Marketing pays — flex printers, fabricators, fuel stations, landlords and the like.
         Pick one when recording an expense so the amount and GST land against the right party.
@@ -3694,7 +3694,7 @@ function SuppliersSheet({ suppliers, onAdd, onEdit, onClose }) {
           {(s.address || s.gst) && <div className="vz-meta">{[s.address, s.gst].filter(Boolean).join(" · ")}</div>}
         </button>
       ))}
-    </Sheet>
+    </>
   );
 }
 
@@ -10862,7 +10862,7 @@ function VibeCRM() {
   }, [db]);
 
   useEffect(() => {
-    if (mode === "manager" && !(tab === "daysheet" && perm.money) && !perm.tabs.includes(tab)) setTab(perm.tabs[0]);
+    if (mode === "manager" && !((tab === "daysheet" || tab === "suppliers") && perm.money) && !perm.tabs.includes(tab)) setTab(perm.tabs[0]);
   }, [mode, db.userId, tab]);
 
   /* Numbers for the pipeline's documents, one series each per financial year:
@@ -13179,7 +13179,7 @@ function VibeCRM() {
 
         <div className="vz-eyebrow">
           Vendors
-          <button onClick={() => setSheet({ type:"suppliers" })}>Who we buy from</button>
+          <button onClick={() => setTab("suppliers")}>Who we buy from</button>
         </div>
         <div className="vz-meta" style={{ marginTop:-4, marginBottom:10 }}>
           {(db.suppliers || []).length > 0
@@ -14110,7 +14110,7 @@ function VibeCRM() {
   );
 
   /* ------------------------- chrome ------------------------- */
-  const TITLES = { home:"Control room", leads:"Leads & follow-ups", vendors:"Clients", orders:"Campaigns", field:"Field proof", fleet:"Fleet & drivers", money:"Finance", daysheet:"Day sheet" };
+  const TITLES = { home:"Control room", leads:"Leads & follow-ups", vendors:"Clients", orders:"Campaigns", field:"Field proof", fleet:"Fleet & drivers", money:"Finance", daysheet:"Day sheet", suppliers:"Vendors" };
   const needServerAuth = mode === "manager" && !db.adminToken;   // must log in on the server before the app opens
   const adminLocked = mode === "manager" && locked && !!db.adminToken;
   const adminGated = needServerAuth || adminLocked;
@@ -14218,6 +14218,11 @@ function VibeCRM() {
             onOpenLedger={() => setSheet({ type:"ledger" })}
             onOpenKm={() => setSheet({ type:"kmlog" })} />
         )}
+        {mode === "manager" && tab === "suppliers" && (
+          <SuppliersSheet suppliers={db.suppliers}
+            onAdd={() => setSheet({ type:"supplier" })}
+            onEdit={(s) => setSheet({ type:"supplier", data:s })} />
+        )}
         <div className="vz-fabgap" style={{ height: fabFor ? 68 : 0 }} />
       </main>
 
@@ -14245,7 +14250,7 @@ function VibeCRM() {
             </button>
           )}
           {perm.money && (
-            <button data-on={(sheet?.type === "suppliers" || sheet?.type === "supplier") ? "1" : "0"} onClick={() => setSheet({ type:"suppliers" })}>
+            <button data-on={tab === "suppliers" ? "1" : "0"} onClick={() => { setTab("suppliers"); setQ(""); }}>
               <Icon d={ICONS.supplier} /><span>Vendors</span>
             </button>
           )}
@@ -14549,15 +14554,10 @@ function VibeCRM() {
           onSave={(x, rates) => { put("staff", x); saveRates(x.id, rates); setSheet(null); }}
           onDelete={(id) => { if (window.confirm("Remove this person from staff? Past weeks stay in the record.")) { drop("staff", id); setSheet(null); } }} />
       )}
-      {sheet?.type === "suppliers" && (
-        <SuppliersSheet suppliers={db.suppliers} onClose={() => setSheet(null)}
-          onAdd={() => setSheet({ type:"supplier" })}
-          onEdit={(s) => setSheet({ type:"supplier", data:s })} />
-      )}
       {sheet?.type === "supplier" && (
-        <SupplierForm init={sheet.data} onClose={() => setSheet({ type:"suppliers" })}
-          onSave={(x) => { put("suppliers", x); setSheet({ type:"suppliers" }); }}
-          onDelete={(id) => { if (window.confirm("Delete this vendor?")) { drop("suppliers", id); setSheet({ type:"suppliers" }); } }} />
+        <SupplierForm init={sheet.data} onClose={() => setSheet(null)}
+          onSave={(x) => { put("suppliers", x); setSheet(null); }}
+          onDelete={(id) => { if (window.confirm("Delete this vendor?")) { drop("suppliers", id); setSheet(null); } }} />
       )}
       {sheet?.type === "reminders" && (
         <RemindersSheet db={db} onSend={sendCustomerReminder} onManage={() => setSheet({ type:"occasions" })} onClose={() => setSheet(null)} />
