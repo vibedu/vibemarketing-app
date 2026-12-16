@@ -14323,7 +14323,7 @@ function VibeCRM() {
       )}
       {mode === "manager" && !adminGated && (
         <nav className="vz-nav">
-          {[["home","Home"],["leads","Leads"],["vendors","Clients"],["orders","Orders"],["field","Field"],["fleet","Fleet"],["money","Money"]]
+          {[["home","Home"],["leads","Leads"],["vendors","Clients"],["orders","Orders"],["field","Field"],["fleet","Fleet"],["money","Finance"]]
             .filter(([k]) => perm.tabs.includes(k)).map(([k, l]) => (
             <button key={k} data-on={tab === k ? "1" : "0"} onClick={() => { setTab(k); setQ(""); }}>
               <Icon d={ICONS[k === "vendors" ? "vendor" : k === "orders" ? "order" : k === "leads" ? "user" : k]} /><span>{l}</span>
