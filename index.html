@@ -3306,6 +3306,7 @@ const ICONS = {
   home: "M3 10.5 12 3l9 7.5V21H3z",
   vendor: "M3 9h18M5 9V5h14v4M6 21V9m12 12V9M9 21v-6h6v6",
   supplier: "M6 7h12l1 13H5zM9 7V5a3 3 0 0 1 6 0v2",
+  reports: "M4 19V11M10 19V5M16 19v-5M3 21h18",
   daysheet: "M8 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M8 5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2M8 5a2 2 0 0 0 2 2h4a2 2 0 0 0 2-2m-6 7h4m-4 4h4",
   order: "M8 3h8l3 4v14H5V7zM9 12h6M9 16h4",
   field: "M4 8h3l1.5-2h7L17 8h3v11H4zM12 16a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z",
@@ -8828,7 +8829,7 @@ function ReportsSheet({ db, paidOn, vendorOf, vehOf, drvOf, put, drop, who, onCl
   );
 
   return (
-    <Sheet title="Reports" onClose={onClose}>
+    <>
       <div className="vz-mode" style={{ margin:"0 auto 12px", width:"fit-content", flexWrap:"wrap" }}>
         {[["day","Day"],["week","Week"],["month","Month"],["quarter","Quarter"],["year","Year"],["custom","Range"]].map(([k, lbl]) =>
           <button key={k} data-on={mode === k ? "1" : "0"} onClick={() => setMode(k)}>{lbl}</button>)}
@@ -8976,7 +8977,7 @@ function ReportsSheet({ db, paidOn, vendorOf, vehOf, drvOf, put, drop, who, onCl
         Every file covers {range.label} and opens in Excel. The rupee sign and Tamil names come through
         correctly.
       </div>
-    </Sheet>
+    </>
   );
 }
 
@@ -10952,7 +10953,7 @@ function VibeCRM() {
   }, [db]);
 
   useEffect(() => {
-    if (mode === "manager" && !((tab === "daysheet" || tab === "suppliers") && perm.money) && !perm.tabs.includes(tab)) setTab(perm.tabs[0]);
+    if (mode === "manager" && !((tab === "daysheet" || tab === "suppliers") && perm.money) && !(tab === "reports" && perm.users) && !perm.tabs.includes(tab)) setTab(perm.tabs[0]);
   }, [mode, db.userId, tab]);
 
   /* Numbers for the pipeline's documents, one series each per financial year:
@@ -13161,15 +13162,6 @@ function VibeCRM() {
         )}
 
         <div className="vz-eyebrow">
-          Reports
-          <button onClick={() => setSheet({ type:"reports" })}>Day, month, quarter, year</button>
-        </div>
-        <div className="vz-meta" style={{ marginTop:-4, marginBottom:10 }}>
-          Profit &amp; loss, GST return, sales, collections, ageing, customer ledgers, payroll and
-          the day book — over any period, as files that open in Excel.
-        </div>
-
-        <div className="vz-eyebrow">
           Campaign profitability
           <button onClick={() => setSheet({ type:"profitability" })}>Estimated vs actual</button>
         </div>
@@ -14200,7 +14192,7 @@ function VibeCRM() {
   );
 
   /* ------------------------- chrome ------------------------- */
-  const TITLES = { home:"Control room", leads:"Leads & follow-ups", vendors:"Clients", orders:"Campaigns", field:"Field proof", fleet:"Fleet & drivers", money:"Finance", daysheet:"Day sheet", suppliers:"Vendors" };
+  const TITLES = { home:"Control room", leads:"Leads & follow-ups", vendors:"Clients", orders:"Campaigns", field:"Field proof", fleet:"Fleet & drivers", money:"Finance", daysheet:"Day sheet", suppliers:"Vendors", reports:"Reports" };
   const needServerAuth = mode === "manager" && !db.adminToken;   // must log in on the server before the app opens
   const adminLocked = mode === "manager" && locked && !!db.adminToken;
   const adminGated = needServerAuth || adminLocked;
@@ -14313,6 +14305,9 @@ function VibeCRM() {
             onAdd={() => setSheet({ type:"supplier" })}
             onEdit={(s) => setSheet({ type:"supplier", data:s })} />
         )}
+        {mode === "manager" && tab === "reports" && perm.users && (
+          <ReportsSheet db={db} paidOn={paidOn} vendorOf={vendorOf} vehOf={vehOf} drvOf={drvOf} put={put} drop={drop} who={db.adminName || "office"} onClose={() => setTab("money")} />
+        )}
         <div className="vz-fabgap" style={{ height: fabFor ? 68 : 0 }} />
       </main>
 
@@ -14342,6 +14337,11 @@ function VibeCRM() {
           {perm.money && (
             <button data-on={tab === "suppliers" ? "1" : "0"} onClick={() => { setTab("suppliers"); setQ(""); }}>
               <Icon d={ICONS.supplier} /><span>Vendors</span>
+            </button>
+          )}
+          {perm.users && (
+            <button data-on={tab === "reports" ? "1" : "0"} onClick={() => { setTab("reports"); setQ(""); }}>
+              <Icon d={ICONS.reports} /><span>Reports</span>
             </button>
           )}
         </nav>
