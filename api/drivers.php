@@ -25,19 +25,47 @@ function dr_save($dataUrl) {
 
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 
-/* Say plainly when a column hasn't been added yet, rather than dying with an
-   empty 500 that reaches the app as "could not save driver". */
+/* Self-heal the schema. Older live databases predate the driver-file (payroll)
+   columns and the updated_at stamp. Rather than 503 the whole endpoint — which
+   also blocks the plain roster read other screens need — add any missing column
+   here. Only an admin reaches this (require_admin above); each ALTER runs only
+   when its guard SELECT fails, and a column that already exists is skipped, so
+   it is a one-time, idempotent fix that costs nothing once the table is sound. */
+function dr_add_col($ddl) {
+  try { db()->exec("ALTER TABLE drivers ADD COLUMN $ddl"); }
+  catch (Throwable $e) {
+    // "Duplicate column" just means it is already there; anything else is real.
+    if (stripos($e->getMessage(), 'Duplicate column') === false) throw $e;
+  }
+}
 try { db()->query('SELECT wage, bank_account FROM drivers LIMIT 1'); }
 catch (Throwable $e) {
-  http_response_code(503);
-  echo json_encode(['error' => 'Run db/db-drivers-financials.sql in phpMyAdmin first.']);
-  exit;
+  try {
+    foreach ([
+      "wage INT NOT NULL DEFAULT 0",
+      "batta INT NOT NULL DEFAULT 0",
+      "joined DATE NULL",
+      "aadhaar VARCHAR(32) NOT NULL DEFAULT ''",
+      "pan VARCHAR(16) NOT NULL DEFAULT ''",
+      "address VARCHAR(255) NOT NULL DEFAULT ''",
+      "bank_account VARCHAR(32) NOT NULL DEFAULT ''",
+      "ifsc VARCHAR(16) NOT NULL DEFAULT ''",
+      "bank_name VARCHAR(64) NOT NULL DEFAULT ''",
+    ] as $col) dr_add_col($col);
+  } catch (Throwable $e2) {
+    http_response_code(503);
+    echo json_encode(['error' => 'Could not add the driver financial columns automatically: ' . $e2->getMessage()]);
+    exit;
+  }
 }
 try { db()->query('SELECT updated_at FROM drivers LIMIT 1'); }
 catch (Throwable $e) {
-  http_response_code(503);
-  echo json_encode(['error' => 'Run db/db-drivers-updated-at.sql in phpMyAdmin first.']);
-  exit;
+  try { dr_add_col("updated_at DATETIME NULL"); }
+  catch (Throwable $e2) {
+    http_response_code(503);
+    echo json_encode(['error' => 'Could not add the drivers.updated_at column automatically: ' . $e2->getMessage()]);
+    exit;
+  }
 }
 
 if ($method === 'GET') {
