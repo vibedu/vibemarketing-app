@@ -3306,6 +3306,7 @@ const ICONS = {
   home: "M3 10.5 12 3l9 7.5V21H3z",
   vendor: "M3 9h18M5 9V5h14v4M6 21V9m12 12V9M9 21v-6h6v6",
   supplier: "M6 7h12l1 13H5zM9 7V5a3 3 0 0 1 6 0v2",
+  daysheet: "M8 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M8 5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2M8 5a2 2 0 0 0 2 2h4a2 2 0 0 0 2-2m-6 7h4m-4 4h4",
   order: "M8 3h8l3 4v14H5V7zM9 12h6M9 16h4",
   field: "M4 8h3l1.5-2h7L17 8h3v11H4zM12 16a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z",
   fleet: "M3 16V9h11v7M14 11h4l3 4v1h-7M6.5 19a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3zm11 0a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z",
@@ -4165,6 +4166,137 @@ function KmLogSheet({ db, put, drop, onAdd, onPdf, pdfBusy, onClose }) {
       <div className="vz-meta">
         Type the starting and closing km on each date — Running is worked out for you. A blank starting km
         uses the previous day's closing. Salary is that driver's daily wage (plus batta on an outstation day).
+      </div>
+    </Sheet>
+  );
+}
+
+/* The finance person's daily cockpit — one screen for the day: which vans went
+   out and for which client, who drove, the day's expenses and the cash in/out.
+   It READS fleet / attendance / clients, and WRITES the per-van "out + client"
+   onto the very same kmLogs record the Daily-kilometres screen already uses, so
+   there is no new synced kind. Money entries open the existing expense / ledger
+   forms (returnTo brings us back here) so nothing is typed twice. */
+function DaySheet({ db, put, drop, onOpenExpense, onOpenLedger, onOpenKm, onClose }) {
+  const [date, setDate] = useState(today());
+  const vehicles = db.vehicles || [];
+  const clients = db.vendors || [];
+  const logsByVeh = {};
+  (db.kmLogs || []).filter(x => x.date === date).forEach(x => { logsByVeh[x.vehicleId] = x; });
+
+  const drvById = (id) => (db.drivers || []).find(d => d.id === id);
+  const attFor = (v) => (db.attendance || []).find(a => a.vehicleId === v.id && a.date === date);
+  const driverFor = (v) => {
+    const att = attFor(v);
+    const drv = (att && att.driverId && drvById(att.driverId)) || (v.driverId && drvById(v.driverId)) || null;
+    return (att && att.driverName) || (drv && drv.name) || v.driverName || "";
+  };
+  const kmFor = (v) => { const l = logsByVeh[v.id]; return (l && l.openKm != null && l.closeKm != null) ? Math.max(0, l.closeKm - l.openKm) : null; };
+
+  const isOut = (v) => {
+    const l = logsByVeh[v.id];
+    if (!l) return false;
+    if (typeof l.out === "boolean") return l.out;        // set by this screen
+    return !!l.clientId || l.openKm != null || l.closeKm != null;  // legacy km-only record
+  };
+  const toggleOut = (v) => {
+    const l = logsByVeh[v.id];
+    if (isOut(v)) {
+      if (l && l.openKm == null && l.closeKm == null) {
+        if ((db.kmLogs || []).some(x => x.id === l.id)) drop("kmLogs", l.id);
+      } else if (l) put("kmLogs", { ...l, out: false });
+    } else {
+      const base = l || { id: v.id + "_" + date, vehicleId: v.id, date };
+      put("kmLogs", { ...base, out: true });
+    }
+  };
+  const setClient = (v, clientId) => {
+    const base = logsByVeh[v.id] || { id: v.id + "_" + date, vehicleId: v.id, date };
+    put("kmLogs", { ...base, out: true, clientId });
+  };
+
+  const outVans = vehicles.filter(isOut);
+  const driversToday = new Set((db.attendance || []).filter(a => a.date === date && a.driverId).map(a => a.driverId));
+  outVans.forEach(v => { const att = attFor(v); if (att && att.driverId) driversToday.add(att.driverId); else if (v.driverId) driversToday.add(v.driverId); });
+
+  const todayExp = (db.expenses || []).filter(e => String(e.date || "").slice(0, 10) === date);
+  const expTotal = todayExp.reduce((s, e) => s + (+e.amount || 0), 0);
+  const cashIn = (db.payments || []).filter(p => String(p.date || "").slice(0, 10) === date).reduce((s, p) => s + (+p.amount || 0), 0);
+  const payrunOut = (db.payruns || []).filter(p => p.status === "paid" && String(p.paidOn || "").slice(0, 10) === date).reduce((s, p) => s + (+p.total || 0), 0);
+  const cashOut = expTotal + payrunOut;
+  const net = cashIn - cashOut;
+
+  const clientName = (id) => (clients.find(c => c.id === id) || {}).name || "";
+
+  return (
+    <Sheet title="Day sheet" onClose={onClose}>
+      <F label="Day"><input type="date" value={date} max={today()} onChange={e => setDate(e.target.value)} /></F>
+
+      <div className="vz-grid" style={{ margin:"4px 0 8px" }}>
+        <div className="vz-stat"><i>Vans out</i><b style={{ fontSize:18 }}>{outVans.length}</b><small>of {vehicles.length}</small></div>
+        <div className="vz-stat"><i>Drivers active</i><b style={{ fontSize:18 }}>{driversToday.size}</b><small>on duty</small></div>
+        <div className="vz-stat"><i>Expenses</i><b style={{ fontSize:18 }}>{inr(expTotal)}</b><small>{todayExp.length} today</small></div>
+        <div className="vz-stat"><i>Net cash</i><b style={{ fontSize:18, color: net >= 0 ? "#178951" : "#E5484D" }}>{inr(net)}</b><small>in &minus; out</small></div>
+      </div>
+
+      <div className="vz-eyebrow">Vehicles out &middot; {dmy(date)}</div>
+      {vehicles.length === 0 && <div className="vz-card"><div className="vz-meta">No vehicles in the fleet yet.</div></div>}
+      {vehicles.map(v => {
+        const out = isOut(v);
+        const l = logsByVeh[v.id] || {};
+        const km = kmFor(v);
+        return (
+          <div className="vz-card" key={v.id} style={{ marginBottom:6 }}>
+            <div className="vz-row">
+              <label className="vz-check" style={{ margin:0 }}>
+                <input type="checkbox" checked={out} onChange={() => toggleOut(v)} />
+                <b>{v.plate}</b>
+              </label>
+              <Chip c={v.status === "On road" ? "c-green" : v.status === "Workshop" ? "c-red" : "c-grey"}>{v.status}</Chip>
+            </div>
+            {out && (
+              <div style={{ marginTop:8 }}>
+                <F label="Running for (client)">
+                  <select value={l.clientId || ""} onChange={e => setClient(v, e.target.value)}>
+                    <option value="">&mdash; pick a client &mdash;</option>
+                    {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                  </select>
+                </F>
+                <div className="vz-meta">
+                  {driverFor(v) ? "Driver: " + driverFor(v) : "No driver punched in"}{km != null ? " · " + km + " km" : ""}
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })}
+      {vehicles.length > 0 && <button className="vz-btn alt" onClick={onOpenKm}>Open daily kilometres</button>}
+
+      <div className="vz-eyebrow" style={{ marginTop:12 }}>
+        Expenses today
+        <button onClick={onOpenExpense}>+ Add expense</button>
+      </div>
+      {todayExp.length === 0 && <div className="vz-meta">Nothing logged yet for {dmy(date)}.</div>}
+      {todayExp.map(e => (
+        <div className="vz-card" key={e.id} style={{ marginBottom:6 }}>
+          <div className="vz-row"><div className="vz-title" style={{ fontSize:15 }}>{e.cat || "Expense"}</div><b className="vz-money">{inr(+e.amount || 0)}</b></div>
+          {e.note && <div className="vz-meta">{e.note}</div>}
+        </div>
+      ))}
+
+      <div className="vz-eyebrow" style={{ marginTop:12 }}>
+        Bank &amp; cash today
+        <button onClick={onOpenLedger}>Record / view ledger</button>
+      </div>
+      <div className="vz-card">
+        <div className="vz-kv"><span>Money in</span><b className="vz-money" style={{ color:"#178951" }}>{inr(cashIn)}</b></div>
+        <div className="vz-kv"><span>Money out</span><b className="vz-money" style={{ color:"#E5484D" }}>{inr(cashOut)}</b></div>
+        <div className="vz-kv" style={{ borderTop:"1px solid var(--ink)" }}><span style={{ fontWeight:800 }}>Net</span><b className="vz-money" style={{ fontSize:15 }}>{inr(net)}</b></div>
+      </div>
+
+      <div className="vz-meta" style={{ marginTop:8 }}>
+        Tick a van to mark it out today and pick the client it&rsquo;s running for &mdash; that&rsquo;s saved against the day.
+        Drivers come from the day&rsquo;s punch-ins. Expenses and the ledger open their own screens so nothing is entered twice.
       </div>
     </Sheet>
   );
@@ -11590,6 +11722,21 @@ function VibeCRM() {
         );
       })()}
 
+      {perm.money && (() => {
+        const outToday = (db.kmLogs || []).filter(x => x.date === today() && (x.out || x.clientId)).length;
+        return (
+          <button className="vz-card vz-tapcard" onClick={() => setSheet({ type:"daysheet" })}>
+            <div className="vz-row">
+              <div style={{ minWidth:0 }}>
+                <div className="vz-title">📋 Day sheet{outToday > 0 ? " · " + outToday + " out" : ""}</div>
+                <div className="vz-meta">Today&rsquo;s vans, clients, drivers, expenses and cash — in one place</div>
+              </div>
+              <span className="vz-chip c-blue">Open</span>
+            </div>
+          </button>
+        );
+      })()}
+
       {(perm.money || perm.fleetEdit) && (() => {
         const todaysLogs = (db.kmLogs || []).filter(x => x.date === today());
         const todaysKm = todaysLogs.reduce((s, x) => s + ((x.openKm != null && x.closeKm != null) ? Math.max(0, x.closeKm - x.openKm) : 0), 0);
@@ -14087,6 +14234,11 @@ function VibeCRM() {
             </button>
           ))}
           {perm.money && (
+            <button data-on={sheet?.type === "daysheet" ? "1" : "0"} onClick={() => setSheet({ type:"daysheet" })}>
+              <Icon d={ICONS.daysheet} /><span>Day sheet</span>
+            </button>
+          )}
+          {perm.money && (
             <button data-on={(sheet?.type === "suppliers" || sheet?.type === "supplier") ? "1" : "0"} onClick={() => setSheet({ type:"suppliers" })}>
               <Icon d={ICONS.supplier} /><span>Vendors</span>
             </button>
@@ -14627,6 +14779,12 @@ function VibeCRM() {
           }}
           onRemove={(coll, id) => { drop(coll, id); setToast("Entry removed"); }}
           onOpenOrder={(id) => { setSheet(null); setOpenOrder(id); }} />
+      )}
+      {sheet?.type === "daysheet" && (
+        <DaySheet db={db} put={put} drop={drop} onClose={() => setSheet(null)}
+          onOpenExpense={() => setSheet({ type:"expense", returnTo:"daysheet" })}
+          onOpenLedger={() => setSheet({ type:"ledger" })}
+          onOpenKm={() => setSheet({ type:"kmlog" })} />
       )}
       {sheet?.type === "job" && <JobForm vehicles={db.vehicles} onClose={() => setSheet(null)} onSave={saveFleetJob} />}
       {sheet?.type === "stockitem" && <StockItemForm init={sheet.data} settings={db.settings} onClose={() => setSheet(null)} onSave={saveStockItem} onDelete={deleteStockItem} />}
