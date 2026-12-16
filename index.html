@@ -3306,6 +3306,7 @@ const ICONS = {
   home: "M3 10.5 12 3l9 7.5V21H3z",
   vendor: "M3 9h18M5 9V5h14v4M6 21V9m12 12V9M9 21v-6h6v6",
   supplier: "M6 7h12l1 13H5zM9 7V5a3 3 0 0 1 6 0v2",
+  daysheet: "M8 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M8 5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2M8 5a2 2 0 0 0 2 2h4a2 2 0 0 0 2-2m-6 7h4m-4 4h4",
   order: "M8 3h8l3 4v14H5V7zM9 12h6M9 16h4",
   field: "M4 8h3l1.5-2h7L17 8h3v11H4zM12 16a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z",
   fleet: "M3 16V9h11v7M14 11h4l3 4v1h-7M6.5 19a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3zm11 0a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z",
@@ -14232,6 +14233,11 @@ function VibeCRM() {
               <Icon d={ICONS[k === "vendors" ? "vendor" : k === "orders" ? "order" : k === "leads" ? "user" : k]} /><span>{l}</span>
             </button>
           ))}
+          {perm.money && (
+            <button data-on={sheet?.type === "daysheet" ? "1" : "0"} onClick={() => setSheet({ type:"daysheet" })}>
+              <Icon d={ICONS.daysheet} /><span>Day sheet</span>
+            </button>
+          )}
           {perm.money && (
             <button data-on={(sheet?.type === "suppliers" || sheet?.type === "supplier") ? "1" : "0"} onClick={() => setSheet({ type:"suppliers" })}>
               <Icon d={ICONS.supplier} /><span>Vendors</span>
