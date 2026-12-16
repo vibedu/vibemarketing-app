@@ -4179,7 +4179,6 @@ function KmLogSheet({ db, put, drop, onAdd, onPdf, pdfBusy, onClose }) {
    forms (returnTo brings us back here) so nothing is typed twice. */
 function DaySheet({ db, put, drop, onOpenExpense, onOpenLedger, onOpenKm }) {
   const [date, setDate] = useState(today());
-  const [showHist, setShowHist] = useState(false);
   const vehicles = db.vehicles || [];
   const clients = db.vendors || [];
   const logsByVeh = {};
@@ -4236,62 +4235,9 @@ function DaySheet({ db, put, drop, onOpenExpense, onOpenLedger, onOpenKm }) {
 
   const clientName = (id) => (clients.find(c => c.id === id) || {}).name || "";
 
-  /* Per-day summary for any date — powers the "Past days" history list. */
-  const summaryFor = (d) => {
-    const byVeh = {};
-    (db.kmLogs || []).filter(x => x.date === d).forEach(x => { byVeh[x.vehicleId] = x; });
-    const outs = vehicles.filter(v => { const l = byVeh[v.id]; if (!l) return false; return (typeof l.out === "boolean") ? l.out : (!!l.clientId || l.openKm != null || l.closeKm != null); });
-    const drv = new Set();
-    outs.forEach(v => {
-      const l = byVeh[v.id] || {};
-      if (l.driverId) { drv.add(l.driverId); return; }
-      const att = (db.attendance || []).find(a => a.vehicleId === v.id && a.date === d);
-      if (att && att.driverId) drv.add(att.driverId); else if (v.driverId) drv.add(v.driverId);
-    });
-    const km = outs.reduce((s, v) => { const l = byVeh[v.id] || {}; return s + (+l.kmToday || ((l.openKm != null && l.closeKm != null) ? Math.max(0, l.closeKm - l.openKm) : 0)); }, 0);
-    const exp = (db.expenses || []).filter(e => String(e.date || "").slice(0, 10) === d).reduce((s, e) => s + (+e.amount || 0), 0);
-    const dpay = outs.reduce((s, v) => s + (+((byVeh[v.id] || {}).driverPay) || 0), 0);
-    const cin = (db.payments || []).filter(p => String(p.date || "").slice(0, 10) === d).reduce((s, p) => s + (+p.amount || 0), 0);
-    const prun = (db.payruns || []).filter(p => p.status === "paid" && String(p.paidOn || "").slice(0, 10) === d).reduce((s, p) => s + (+p.total || 0), 0);
-    return { vansOut: outs.length, drivers: drv.size, km, cout: exp + prun + dpay, net: cin - (exp + prun + dpay) };
-  };
-  const activeDays = (() => {
-    const s = new Set();
-    (db.kmLogs || []).forEach(x => { if (x.date && (x.out === true || x.clientId || x.driverId || x.openKm != null || x.closeKm != null)) s.add(x.date); });
-    (db.expenses || []).forEach(e => { const d = String(e.date || "").slice(0, 10); if (d) s.add(d); });
-    (db.payments || []).forEach(p => { const d = String(p.date || "").slice(0, 10); if (d) s.add(d); });
-    s.add(today());
-    return [...s].filter(d => d <= today()).sort().reverse().slice(0, 60);
-  })();
-
   return (
     <>
       <F label="Day"><input type="date" value={date} max={today()} onChange={e => setDate(e.target.value)} /></F>
-
-      <div className="vz-eyebrow" style={{ marginTop:0 }}>
-        Past days
-        <button onClick={() => setShowHist(h => !h)}>{showHist ? "Hide" : "Show"}</button>
-      </div>
-      {showHist && (
-        <div style={{ marginBottom:8 }}>
-          {activeDays.length === 0 && <div className="vz-meta">No days recorded yet.</div>}
-          {activeDays.map(d => {
-            const s = summaryFor(d);
-            const sel = d === date;
-            return (
-              <button className="vz-card vz-tapcard" key={d}
-                onClick={() => { setDate(d); setShowHist(false); }}
-                style={{ marginBottom:6, textAlign:"left", width:"100%", boxShadow: sel ? "inset 0 0 0 2px #178951" : undefined }}>
-                <div className="vz-row">
-                  <div className="vz-title" style={{ fontSize:14 }}>{dmy(d)}{d === today() ? " · today" : ""}{sel ? " · viewing" : ""}</div>
-                  <b className="vz-money" style={{ color: s.net >= 0 ? "#178951" : "#E5484D" }}>{inr(s.net)}</b>
-                </div>
-                <div className="vz-meta">{s.vansOut} out &middot; {s.drivers} driver{s.drivers === 1 ? "" : "s"} &middot; {s.km} km &middot; out {inr(s.cout)}</div>
-              </button>
-            );
-          })}
-        </div>
-      )}
 
       <div className="vz-grid" style={{ margin:"4px 0 8px" }}>
         <div className="vz-stat"><i>Vans out</i><b style={{ fontSize:18 }}>{outVans.length}</b><small>of {vehicles.length}</small></div>
@@ -8351,8 +8297,13 @@ function ReportsSheet({ db, paidOn, vendorOf, vehOf, drvOf, put, drop, who, onCl
   const [fy, setFy] = useState(fyOf(today()));
   const [q, setQ] = useState(Math.floor(((+today().slice(5, 7) - FY_START_MONTH + 12) % 12) / 3) + 1);
   const [custom, setCustom] = useState({ from: addDays(today(), -30), to: today() });
+  const [weekOff, setWeekOff] = useState(0);
+
+  const weekDow = (new Date(today() + "T12:00:00").getDay() + 6) % 7;   // 0 = Monday
+  const weekRange = (off) => { const from = addDays(today(), -weekDow - off * 7); return { from, to: addDays(from, 6), label: dmy(from) + " – " + dmy(addDays(from, 6)) }; };
 
   const range = mode === "day" ? { from: day, to: day, label: dmy(day) }
+    : mode === "week" ? weekRange(weekOff)
     : mode === "month" ? monthRange(month)
     : mode === "quarter" ? quarterRange(fy, q)
     : mode === "year" ? fyRange(fy)
@@ -8360,6 +8311,33 @@ function ReportsSheet({ db, paidOn, vendorOf, vehOf, drvOf, put, drop, who, onCl
 
   const f = periodFigures(db, range.from, range.to, paidOn);
   const stamp = range.from + "_to_" + range.to;
+
+  /* Day sheet (daily operations) — the day-by-day van / driver / cash history
+     the Day sheet records, summarised for the chosen period. */
+  const rangeDays = (() => { const out = []; let d = range.from, g = 0; while (d <= range.to && g < 420) { out.push(d); d = addDays(d, 1); g++; } return out; })();
+  const daySummary = (d) => {
+    const byVeh = {};
+    (db.kmLogs || []).filter(x => x.date === d).forEach(x => { byVeh[x.vehicleId] = x; });
+    const outs = (db.vehicles || []).filter(v => { const l = byVeh[v.id]; if (!l) return false; return (typeof l.out === "boolean") ? l.out : (!!l.clientId || l.openKm != null || l.closeKm != null); });
+    const drv = new Set();
+    outs.forEach(v => { const l = byVeh[v.id] || {}; if (l.driverId) { drv.add(l.driverId); return; } const att = (db.attendance || []).find(a => a.vehicleId === v.id && a.date === d); if (att && att.driverId) drv.add(att.driverId); else if (v.driverId) drv.add(v.driverId); });
+    const km = outs.reduce((s, v) => { const l = byVeh[v.id] || {}; return s + (+l.kmToday || ((l.openKm != null && l.closeKm != null) ? Math.max(0, l.closeKm - l.openKm) : 0)); }, 0);
+    const exp = (db.expenses || []).filter(e => String(e.date || "").slice(0, 10) === d).reduce((s, e) => s + (+e.amount || 0), 0);
+    const dpay = outs.reduce((s, v) => s + (+((byVeh[v.id] || {}).driverPay) || 0), 0);
+    const cin = (db.payments || []).filter(p => String(p.date || "").slice(0, 10) === d).reduce((s, p) => s + (+p.amount || 0), 0);
+    const prun = (db.payruns || []).filter(p => p.status === "paid" && String(p.paidOn || "").slice(0, 10) === d).reduce((s, p) => s + (+p.total || 0), 0);
+    const cout = exp + dpay + prun;
+    return { d, vansOut: outs.length, drivers: drv.size, km, exp, dpay, cin, cout, net: cin - cout };
+  };
+  const daySheetRows = rangeDays.map(daySummary).filter(x => x.vansOut || x.exp || x.dpay || x.cin);
+  const dsTot = daySheetRows.reduce((t, x) => ({ vansOut: t.vansOut + x.vansOut, km: t.km + x.km, dpay: t.dpay + x.dpay, exp: t.exp + x.exp, cin: t.cin + x.cin, cout: t.cout + x.cout, net: t.net + x.net }), { vansOut: 0, km: 0, dpay: 0, exp: 0, cin: 0, cout: 0, net: 0 });
+  const repDaySheet = () => {
+    const rows = head("Day sheet — daily operations").concat([["Date", "Vans out", "Drivers", "KM", "Driver wages", "Expenses", "Money in", "Money out", "Net"]]);
+    daySheetRows.forEach(x => rows.push([dmy(x.d), x.vansOut, x.drivers, x.km, x.dpay, x.exp, x.cin, x.cout, x.net]));
+    rows.push([]);
+    rows.push(["TOTAL", dsTot.vansOut, "", dsTot.km, dsTot.dpay, dsTot.exp, dsTot.cin, dsTot.cout, dsTot.net]);
+    downloadCsv("day-sheet-" + stamp + ".csv", rows);
+  };
 
   // Same fleet slice the on-screen card and the download both read, so the
   // two can never disagree.
@@ -8831,6 +8809,7 @@ function ReportsSheet({ db, paidOn, vendorOf, vehOf, drvOf, put, drop, who, onCl
     ["Expenses", "Everything paid out, by category.", repExpenses],
     ["Payroll register", "Every week paid, name by name.", repPayroll],
     ["Fleet & driver activity", "Which vehicles ran, who drove, km and location — day by day.", repFleet],
+    ["Day sheet (daily operations)", "Vans out, drivers, km, wages and cash — day by day.", repDaySheet],
     ["Campaign profitability", "What each campaign made after its own costs.", repCampaigns],
     ["Day book", "Every voucher, both sides, ticked or not.", repDayBook],
     ["General ledger", "Every account, every posting, with a running balance.", repGeneralLedger],
@@ -8851,11 +8830,18 @@ function ReportsSheet({ db, paidOn, vendorOf, vehOf, drvOf, put, drop, who, onCl
   return (
     <Sheet title="Reports" onClose={onClose}>
       <div className="vz-mode" style={{ margin:"0 auto 12px", width:"fit-content", flexWrap:"wrap" }}>
-        {[["day","Day"],["month","Month"],["quarter","Quarter"],["year","Year"],["custom","Range"]].map(([k, lbl]) =>
+        {[["day","Day"],["week","Week"],["month","Month"],["quarter","Quarter"],["year","Year"],["custom","Range"]].map(([k, lbl]) =>
           <button key={k} data-on={mode === k ? "1" : "0"} onClick={() => setMode(k)}>{lbl}</button>)}
       </div>
 
       {mode === "day" && <F label="Which day"><input type="date" value={day} onChange={e => setDay(e.target.value)} /></F>}
+      {mode === "week" && (
+        <F label="Which week">
+          <select value={weekOff} onChange={e => setWeekOff(+e.target.value)}>
+            {[0, 1, 2, 3, 4, 5, 6, 7].map(o => <option key={o} value={o}>{(o === 0 ? "This week" : o === 1 ? "Last week" : o + " weeks ago") + " · " + weekRange(o).label}</option>)}
+          </select>
+        </F>
+      )}
       {mode === "month" && (
         <F label="Which month">
           <select value={month} onChange={e => setMonth(e.target.value)}>
@@ -8905,6 +8891,22 @@ function ReportsSheet({ db, paidOn, vendorOf, vehOf, drvOf, put, drop, who, onCl
           ? (fleetInP.length ? fleetVehicles + " vehicle" + (fleetVehicles === 1 ? " was" : "s were") + " active on " + range.label + "." : "No vehicle was on duty on " + range.label + ".")
           : "\"Fleet & driver activity\" below breaks this down day by day — vehicles active, drivers, and km run for each date, plus every duty with its driver, km and punch-in location."}
       </div>
+
+      <div className="vz-eyebrow">Day sheet · {range.label}<button onClick={repDaySheet}>Download</button></div>
+      {daySheetRows.length === 0 && <div className="vz-meta" style={{ marginTop:-2 }}>No vans were marked out on the day sheet in this period.</div>}
+      {daySheetRows.length > 0 && (
+        <div className="vz-card" style={{ background:"#F6F8FB", marginBottom:6 }}>
+          <div className="vz-row"><div className="vz-title" style={{ fontSize:14 }}>Total &middot; {daySheetRows.length} day{daySheetRows.length === 1 ? "" : "s"} with activity</div><b className="vz-money" style={{ color: dsTot.net >= 0 ? "#178951" : "#E5484D" }}>{inr(dsTot.net)}</b></div>
+          <div className="vz-meta">{dsTot.vansOut} van-day{dsTot.vansOut === 1 ? "" : "s"} &middot; {dsTot.km.toLocaleString("en-IN")} km &middot; wages {inr(dsTot.dpay)} &middot; expenses {inr(dsTot.exp)} &middot; in {inr(dsTot.cin)} &middot; out {inr(dsTot.cout)}</div>
+        </div>
+      )}
+      {daySheetRows.slice().reverse().slice(0, 62).map(x => (
+        <div className="vz-card" key={x.d} style={{ marginBottom:6 }}>
+          <div className="vz-row"><div className="vz-title" style={{ fontSize:14 }}>{dmy(x.d)}</div><b className="vz-money" style={{ color: x.net >= 0 ? "#178951" : "#E5484D" }}>{inr(x.net)}</b></div>
+          <div className="vz-meta">{x.vansOut} van{x.vansOut === 1 ? "" : "s"} out &middot; {x.drivers} driver{x.drivers === 1 ? "" : "s"} &middot; {x.km} km &middot; wages {inr(x.dpay)} &middot; expenses {inr(x.exp)}</div>
+        </div>
+      ))}
+      {daySheetRows.length > 62 && <div className="vz-meta" style={{ marginTop:-2 }}>Showing the latest 62 days &mdash; download for the full period.</div>}
 
       <div className="vz-eyebrow">Profit &amp; loss · {range.label}</div>
       <div className="vz-card">
