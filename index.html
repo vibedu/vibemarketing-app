@@ -13161,36 +13161,6 @@ function VibeCRM() {
           </div>
         )}
 
-        <div className="vz-eyebrow">
-          Campaign profitability
-          <button onClick={() => setSheet({ type:"profitability" })}>Estimated vs actual</button>
-        </div>
-        <div className="vz-meta" style={{ marginTop:-4, marginBottom:10 }}>
-          What each campaign really made after its driver, workshop, fabrication and tagged running costs — with drill-down to the source lines.
-        </div>
-
-        <div className="vz-eyebrow">
-          Petrol cards
-          <button onClick={() => setSheet({ type:"fuel" })}>Balances &amp; recharge</button>
-        </div>
-        <div className="vz-meta" style={{ marginTop:-4, marginBottom:10 }}>
-          {(db.fuelCards || []).length === 0
-            ? "No cards yet — add one per van and the balance is checked from here every morning."
-            : (db.fuelCards || []).length + " card" + ((db.fuelCards || []).length === 1 ? "" : "s")
-              + " · " + inr((db.fuelCards || []).reduce((s, c) => s + cardBalance(c), 0)) + " on them"
-              + (lowCards.length ? " · " + lowCards.length + " running low." : " · none running low.")}
-        </div>
-
-        <div className="vz-eyebrow">
-          Day book
-          <button onClick={() => setSheet({ type:"daybook" })}>Entries for the books</button>
-        </div>
-        <div className="vz-meta" style={{ marginTop:-4, marginBottom:10 }}>
-          {pendingVouchers > 0
-            ? pendingVouchers + " entr" + (pendingVouchers === 1 ? "y" : "ies") + " this month still to go into the books."
-            : "Everything this month is in the books."}
-        </div>
-
         {(db.payFails || []).length > 0 && (
           <button className="vz-card vz-tapcard" style={{ width:"100%", textAlign:"left", background:"#FDECEC", borderColor:"#F3C0C0", marginBottom:10 }}
             onClick={() => setSheet({ type:"payissues" })}>
@@ -13203,152 +13173,45 @@ function VibeCRM() {
           </button>
         )}
 
-        <div className="vz-eyebrow">
-          Daily ledger
-          <button onClick={() => setSheet({ type:"ledger" })}>Record &amp; view entries</button>
-        </div>
+        <div className="vz-eyebrow">Finance areas</div>
         <div className="vz-meta" style={{ marginTop:-4, marginBottom:10 }}>
-          Every rupee in and out, day by day — type a money-in or money-out entry and see the running total. Campaign receipts and payroll show here too.
+          Every finance tool is here — tap one to open its own page.
         </div>
-
-        <div className="vz-eyebrow">
-          Pending from customers
-          <button onClick={() => setSheet({ type:"receivables" })}>Who owes what</button>
-        </div>
-        <div className="vz-meta" style={{ marginTop:-4, marginBottom:10 }}>
-          {rec.rows.length === 0
-            ? "Every invoice raised has been settled."
-            : inr(rec.total) + " across " + rec.rows.length + " invoice" + (rec.rows.length === 1 ? "" : "s")
-              + (rec.overdue > 0 ? " — " + inr(rec.overdue) + " is past the agreed date." : " — none past the agreed date yet.")}
-        </div>
-
-        <div className="vz-eyebrow">
-          Owed to suppliers
-          <button onClick={() => setSheet({ type:"payables" })}>What we owe</button>
-        </div>
-        <div className="vz-meta" style={{ marginTop:-4, marginBottom:10 }}>
-          {(() => { const pay = payables(db); return pay.rows.length === 0
-            ? "No supplier bills outstanding."
-            : inr(pay.total) + " across " + pay.rows.length + " bill" + (pay.rows.length === 1 ? "" : "s")
-              + (pay.overdue > 0 ? " — " + inr(pay.overdue) + " past the due date." : " — none past the due date yet."); })()}
-        </div>
-
-        <div className="vz-eyebrow">
-          Forecast
-          <button onClick={() => setSheet({ type:"forecast" })}>Next four months</button>
-        </div>
-        <div className="vz-meta" style={{ marginTop:-4, marginBottom:10 }}>
-          What is due in on the agreed dates, against payroll and the GST that leaves on the 20th.
-        </div>
-
-        <div className="vz-eyebrow">
-          Campaign profit
-          <button onClick={() => setSheet({ type:"pnl" })}>What each campaign made</button>
-        </div>
-        <div className="vz-meta" style={{ marginTop:-4, marginBottom:10 }}>
-          Revenue against the wages of the vans that actually carried it.
-        </div>
-
-        <div className="vz-eyebrow">
-          Money out
-          <button onClick={() => setSheet({ type:"expenses" })}>Expenses</button>
-        </div>
-        <div className="vz-meta" style={{ marginTop:-4, marginBottom:10 }}>
-          {thisMonthSpend > 0
-            ? inr(thisMonthSpend) + " recorded this month" + (thisMonthInputGst > 0 ? ", carrying " + inr(thisMonthInputGst) + " of input GST." : ".")
-            : "Nothing recorded this month — diesel, flex, tolls, EMIs. Without these the forecast is only half the picture."}
-        </div>
-
-        <div className="vz-eyebrow">
-          Vendors
-          <button onClick={() => setTab("suppliers")}>Who we buy from</button>
-        </div>
-        <div className="vz-meta" style={{ marginTop:-4, marginBottom:10 }}>
-          {(db.suppliers || []).length > 0
-            ? (db.suppliers || []).length + " vendor" + ((db.suppliers || []).length === 1 ? "" : "s") + " on file."
-            : "Flex printers, fabricators, fuel stations, landlords — add them here to pick from when recording an expense."}
-        </div>
-
-        <div className="vz-eyebrow">
-          Petty cash
-          <button onClick={() => setSheet({ type:"pettycash" })}>{inr(pettyCashBalance(db))} in the tin</button>
-        </div>
-        <div className="vz-meta" style={{ marginTop:-4, marginBottom:10 }}>
-          A small cash float, topped up from the bank now and then — kept separate from the running balance above.
-        </div>
-
-        <div className="vz-eyebrow">
-          Bank reconciliation
-          <button onClick={() => setSheet({ type:"bankrecon" })}>{inr(bankBookBalance(db))} per the books</button>
-        </div>
-        <div className="vz-meta" style={{ marginTop:-4, marginBottom:10 }}>
-          Type in the bank statement's closing balance for a month and tick off what's actually cleared.
-        </div>
-
-        <div className="vz-eyebrow">
-          Payroll
-          <button onClick={() => setSheet({ type:"attendance" })}>Attendance &amp; payroll</button>
-        </div>
-        <div className="vz-meta" style={{ marginTop:-4, marginBottom:10 }}>
-          Week ending {dmy(curWeekEnd)} (paid Saturday): {inr(driverPayroll + staffPayroll)}
-          {" "}— drivers {inr(driverPayroll)}, staff {inr(staffPayroll)}.
-        </div>
-
-        <div className="vz-eyebrow">
-          Credit notes
-          <button onClick={() => setSheet({ type:"creditnote" })}>Raise one</button>
-        </div>
-        <div className="vz-meta" style={{ marginTop:-4, marginBottom:10 }}>
-          The way to undo an invoice that has already gone out — cancel it in full, or credit part of it.
-          The invoice itself stays exactly as it was sent.
-        </div>
-        {(db.creditNotes || []).slice(0, 4).map(c => {
-          const o = orderOf(c.orderId), v = o ? vendorOf(o.vendorId) : null;
+        {(() => {
+          const pay = payables(db);
+          const nCards = (db.fuelCards || []).length;
+          const menu = [
+            { title:"Daily ledger",          sub:"Every rupee in and out, with the running total.", onClick:() => setSheet({ type:"ledger" }) },
+            { title:"Day book",              sub: pendingVouchers > 0 ? pendingVouchers + " entr" + (pendingVouchers === 1 ? "y" : "ies") + " still to post." : "All posted for this month.", onClick:() => setSheet({ type:"daybook" }) },
+            { title:"Money out · Expenses",  sub: thisMonthSpend > 0 ? inr(thisMonthSpend) + " recorded this month." : "Diesel, flex, tolls, EMIs.", onClick:() => setSheet({ type:"expenses" }) },
+            { title:"Pending from customers", sub: rec.rows.length === 0 ? "Every invoice settled." : inr(rec.total) + " · " + rec.rows.length + " invoice" + (rec.rows.length === 1 ? "" : "s") + (rec.overdue > 0 ? " · " + inr(rec.overdue) + " overdue" : ""), onClick:() => setSheet({ type:"receivables" }) },
+            { title:"Owed to suppliers",     sub: pay.rows.length === 0 ? "No supplier bills outstanding." : inr(pay.total) + " · " + pay.rows.length + " bill" + (pay.rows.length === 1 ? "" : "s"), onClick:() => setSheet({ type:"payables" }) },
+            { title:"Forecast",              sub:"Next four months — dues vs payroll and GST.", onClick:() => setSheet({ type:"forecast" }) },
+            { title:"Campaign profit",       sub:"Revenue against the vans that carried it.", onClick:() => setSheet({ type:"pnl" }) },
+            { title:"Campaign profitability", sub:"Estimated vs actual, with drill-down.", onClick:() => setSheet({ type:"profitability" }) },
+            { title:"Petty cash",            sub: inr(pettyCashBalance(db)) + " in the tin.", onClick:() => setSheet({ type:"pettycash" }) },
+            { title:"Bank reconciliation",   sub: inr(bankBookBalance(db)) + " per the books.", onClick:() => setSheet({ type:"bankrecon" }) },
+            { title:"Petrol cards",          sub: nCards === 0 ? "Add one per van." : nCards + " card" + (nCards === 1 ? "" : "s") + " · " + inr((db.fuelCards || []).reduce((s, c) => s + cardBalance(c), 0)) + (lowCards.length ? " · " + lowCards.length + " low" : ""), onClick:() => setSheet({ type:"fuel" }) },
+            { title:"GST",                   sub:"Tax invoices, with a file for the accountant.", onClick:() => setSheet({ type:"gst" }) },
+            { title:"Payroll",               sub:"Week to " + dmy(curWeekEnd) + " · " + inr(driverPayroll + staffPayroll) + ".", onClick:() => setSheet({ type:"attendance" }) },
+            { title:"Credit notes",          sub:"Undo or part-credit an invoice already sent.", onClick:() => setSheet({ type:"creditnote" }) },
+            { title:"Debit notes",           sub:"Add a charge after an invoice has gone out.", onClick:() => setSheet({ type:"debitnote" }) },
+            { title:"Vendors",               sub: (db.suppliers || []).length > 0 ? (db.suppliers || []).length + " vendor" + ((db.suppliers || []).length === 1 ? "" : "s") + " on file." : "Who we buy from.", onClick:() => setTab("suppliers") },
+          ];
           return (
-            <div className="vz-card" key={c.id} style={{ background:"#FFF6F6", borderColor:"#F2C9C9" }}>
-              <div className="vz-row">
-                <div style={{ minWidth:0 }}>
-                  <div className="vz-title">{c.no} · {v ? v.name : "—"}</div>
-                  <div className="vz-meta">{dmy(c.date)} · against #{c.againstInv} · {c.reason}</div>
-                </div>
-                <b className="vz-money" style={{ color:"#B4262A" }}>− {inr(c.total)}</b>
-              </div>
-              <button className="vz-chip c-blue" style={{ marginTop:9 }} onClick={() => openCreditNote(c)}>Open the note</button>
+            <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fill, minmax(165px, 1fr))", gap:8, marginBottom:12 }}>
+              {menu.map(it => (
+                <button key={it.title} className="vz-card vz-tapcard" style={{ textAlign:"left", display:"flex", flexDirection:"column", gap:4, alignItems:"stretch" }} onClick={it.onClick}>
+                  <div className="vz-row" style={{ alignItems:"center", gap:8 }}>
+                    <div className="vz-title" style={{ fontSize:14 }}>{it.title}</div>
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flex:"0 0 auto", color:"#9aa4b2" }}><path d="M9 6l6 6-6 6" /></svg>
+                  </div>
+                  <div className="vz-meta">{it.sub}</div>
+                </button>
+              ))}
             </div>
           );
-        })}
-
-        <div className="vz-eyebrow">
-          Debit notes
-          <button onClick={() => setSheet({ type:"debitnote" })}>Raise one</button>
-        </div>
-        <div className="vz-meta" style={{ marginTop:-4, marginBottom:10 }}>
-          An extra charge after an invoice has gone out — a late addition, more days, or a rate corrected
-          upward. The invoice itself stays exactly as it was sent; this adds to what the customer owes.
-        </div>
-        {(db.debitNotes || []).slice(0, 4).map(c => {
-          const o = orderOf(c.orderId), v = o ? vendorOf(o.vendorId) : null;
-          return (
-            <div className="vz-card" key={c.id} style={{ background:"#F3FBF6", borderColor:"#BEE6CC" }}>
-              <div className="vz-row">
-                <div style={{ minWidth:0 }}>
-                  <div className="vz-title">{c.no} · {v ? v.name : "—"}</div>
-                  <div className="vz-meta">{dmy(c.date)} · against #{c.againstInv} · {c.reason}</div>
-                </div>
-                <b className="vz-money" style={{ color:"#178951" }}>+ {inr(c.total)}</b>
-              </div>
-              <button className="vz-chip c-blue" style={{ marginTop:9 }} onClick={() => openDebitNote(c)}>Open the note</button>
-            </div>
-          );
-        })}
-
-        <div className="vz-eyebrow">
-          GST
-          <button onClick={() => setSheet({ type:"gst" })}>GST &amp; filing</button>
-        </div>
-        <div className="vz-meta" style={{ marginTop:-4, marginBottom:10 }}>
-          Every tax invoice raised, month by month, with the tax split out and a file for the accountant.
-        </div>
+        })()}
 
         <div className="vz-eyebrow">All campaigns — documents &amp; payment</div>
         {db.orders.map(o => {
