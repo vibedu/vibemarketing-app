@@ -4179,6 +4179,7 @@ function KmLogSheet({ db, put, drop, onAdd, onPdf, pdfBusy, onClose }) {
    forms (returnTo brings us back here) so nothing is typed twice. */
 function DaySheet({ db, put, drop, onOpenExpense, onOpenLedger, onOpenKm }) {
   const [date, setDate] = useState(today());
+  const [showHist, setShowHist] = useState(false);
   const vehicles = db.vehicles || [];
   const clients = db.vendors || [];
   const logsByVeh = {};
@@ -4235,9 +4236,62 @@ function DaySheet({ db, put, drop, onOpenExpense, onOpenLedger, onOpenKm }) {
 
   const clientName = (id) => (clients.find(c => c.id === id) || {}).name || "";
 
+  /* Per-day summary for any date — powers the "Past days" history list. */
+  const summaryFor = (d) => {
+    const byVeh = {};
+    (db.kmLogs || []).filter(x => x.date === d).forEach(x => { byVeh[x.vehicleId] = x; });
+    const outs = vehicles.filter(v => { const l = byVeh[v.id]; if (!l) return false; return (typeof l.out === "boolean") ? l.out : (!!l.clientId || l.openKm != null || l.closeKm != null); });
+    const drv = new Set();
+    outs.forEach(v => {
+      const l = byVeh[v.id] || {};
+      if (l.driverId) { drv.add(l.driverId); return; }
+      const att = (db.attendance || []).find(a => a.vehicleId === v.id && a.date === d);
+      if (att && att.driverId) drv.add(att.driverId); else if (v.driverId) drv.add(v.driverId);
+    });
+    const km = outs.reduce((s, v) => { const l = byVeh[v.id] || {}; return s + (+l.kmToday || ((l.openKm != null && l.closeKm != null) ? Math.max(0, l.closeKm - l.openKm) : 0)); }, 0);
+    const exp = (db.expenses || []).filter(e => String(e.date || "").slice(0, 10) === d).reduce((s, e) => s + (+e.amount || 0), 0);
+    const dpay = outs.reduce((s, v) => s + (+((byVeh[v.id] || {}).driverPay) || 0), 0);
+    const cin = (db.payments || []).filter(p => String(p.date || "").slice(0, 10) === d).reduce((s, p) => s + (+p.amount || 0), 0);
+    const prun = (db.payruns || []).filter(p => p.status === "paid" && String(p.paidOn || "").slice(0, 10) === d).reduce((s, p) => s + (+p.total || 0), 0);
+    return { vansOut: outs.length, drivers: drv.size, km, cout: exp + prun + dpay, net: cin - (exp + prun + dpay) };
+  };
+  const activeDays = (() => {
+    const s = new Set();
+    (db.kmLogs || []).forEach(x => { if (x.date && (x.out === true || x.clientId || x.driverId || x.openKm != null || x.closeKm != null)) s.add(x.date); });
+    (db.expenses || []).forEach(e => { const d = String(e.date || "").slice(0, 10); if (d) s.add(d); });
+    (db.payments || []).forEach(p => { const d = String(p.date || "").slice(0, 10); if (d) s.add(d); });
+    s.add(today());
+    return [...s].filter(d => d <= today()).sort().reverse().slice(0, 60);
+  })();
+
   return (
     <>
       <F label="Day"><input type="date" value={date} max={today()} onChange={e => setDate(e.target.value)} /></F>
+
+      <div className="vz-eyebrow" style={{ marginTop:0 }}>
+        Past days
+        <button onClick={() => setShowHist(h => !h)}>{showHist ? "Hide" : "Show"}</button>
+      </div>
+      {showHist && (
+        <div style={{ marginBottom:8 }}>
+          {activeDays.length === 0 && <div className="vz-meta">No days recorded yet.</div>}
+          {activeDays.map(d => {
+            const s = summaryFor(d);
+            const sel = d === date;
+            return (
+              <button className="vz-card vz-tapcard" key={d}
+                onClick={() => { setDate(d); setShowHist(false); }}
+                style={{ marginBottom:6, textAlign:"left", width:"100%", boxShadow: sel ? "inset 0 0 0 2px #178951" : undefined }}>
+                <div className="vz-row">
+                  <div className="vz-title" style={{ fontSize:14 }}>{dmy(d)}{d === today() ? " · today" : ""}{sel ? " · viewing" : ""}</div>
+                  <b className="vz-money" style={{ color: s.net >= 0 ? "#178951" : "#E5484D" }}>{inr(s.net)}</b>
+                </div>
+                <div className="vz-meta">{s.vansOut} out &middot; {s.drivers} driver{s.drivers === 1 ? "" : "s"} &middot; {s.km} km &middot; out {inr(s.cout)}</div>
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       <div className="vz-grid" style={{ margin:"4px 0 8px" }}>
         <div className="vz-stat"><i>Vans out</i><b style={{ fontSize:18 }}>{outVans.length}</b><small>of {vehicles.length}</small></div>
