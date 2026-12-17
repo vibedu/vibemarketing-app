@@ -301,6 +301,10 @@ const CSS = `
 .vz-sheet h3 { margin:0 0 14px; font-size:17px; letter-spacing:-.3px; }
 .vz-sheethd { position:sticky; top:0; z-index:5; background:#fff; display:flex; align-items:center; gap:10px; margin:0 -16px 12px; padding:2px 12px 10px; border-bottom:1px solid #EEF1F6; }
 .vz-sheethd h3 { margin:0; flex:1; }
+/* Full-screen sheet: fills the content area (keeps the left rail), no popup card. */
+.vz-scrim.full { background:#fff; padding:0; align-items:stretch; left:var(--rail); }
+.vz-sheet.full { max-width:none; width:100%; min-height:100%; max-height:none; border-radius:0; box-shadow:none; padding:16px 16px 44px; }
+.vz-sheet.full .vz-sheethd { margin:0 0 14px; padding:4px 0 12px; }
 .vz-backbtn { flex:none; display:flex; align-items:center; gap:5px; height:34px; padding:0 12px 0 9px; border-radius:17px; border:none; background:#EEF1F6; color:#12192A; font-size:14px; font-weight:700; cursor:pointer; }
 .vz-backbtn:active { background:#E0E5EE; }
 
@@ -2859,9 +2863,9 @@ const seedData = () => {
 };
 
 /* ---------------------------- small UI ---------------------------- */
-const Sheet = ({ title, onClose, children }) => (
-  <div className="vz-scrim" onClick={onClose}>
-    <div className="vz-sheet" onClick={(e) => e.stopPropagation()}>
+const Sheet = ({ title, onClose, children, full }) => (
+  <div className={"vz-scrim" + (full ? " full" : "")} onClick={onClose}>
+    <div className={"vz-sheet" + (full ? " full" : "")} onClick={(e) => e.stopPropagation()}>
       <div className="vz-sheethd">
         <button className="vz-backbtn" onClick={onClose} aria-label="Back">← Back</button>
         <h3>{title}</h3>
@@ -7944,7 +7948,7 @@ function CreditNoteForm({ db, vendorOf, paidOn, nextNo, onSave, onClose, topSlot
   const over = m.total > creditable + 1;
   const ready = o && sub > 0 && !over && f.reason.trim();
   return (
-    <Sheet title="Raise a credit note" onClose={onClose}>
+    <Sheet title="Raise a credit note" full onClose={onClose}>
       {topSlot}
       <F label="Against which invoice">
         <select value={f.orderId} onChange={e => set({ ...f, orderId: e.target.value, amount:"" })}>
@@ -8028,7 +8032,7 @@ function DebitNoteForm({ db, vendorOf, paidOn, nextNo, onSave, onClose, topSlot 
   const m = cnMath(o, sub);
   const ready = o && sub > 0 && f.reason.trim();
   return (
-    <Sheet title="Raise a debit note" onClose={onClose}>
+    <Sheet title="Raise a debit note" full onClose={onClose}>
       {topSlot}
       <F label="Against which invoice">
         <select value={f.orderId} onChange={e => set({ ...f, orderId: e.target.value, amount:"" })}>
