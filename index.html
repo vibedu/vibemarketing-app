@@ -1726,7 +1726,7 @@ const taxInvoicePages = async ({ s, v, o, m }) => {
   const X0 = 50, X1 = PAGE_W - 50, W = X1 - X0;
   const money = (n) => Number(n || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const gstOn = !!o.gst;
-  const rule = (x1, y1, x2, y2, w, c) => { g.strokeStyle = c || DOC_INK; g.lineWidth = w || 1.2; g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.stroke(); };
+  const rule = (x1, y1, x2, y2, w, c) => { g.strokeStyle = c || DOC_LINE; g.lineWidth = w || 1; g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.stroke(); };
   const T = (str, x, y, opt) => {
     const q = opt || {};
     g.font = (q.italic ? "italic " : "") + (q.w || "500") + " " + (q.size || 19) + "px " + DOC_FONT;
@@ -1743,12 +1743,18 @@ const taxInvoicePages = async ({ s, v, o, m }) => {
 
   /* ---- header: logo, title, and the brand bars ---- */
   g.fillStyle = DOC_ORANGE; g.fillRect(0, 0, PAGE_W, 12);
+  // soft letterhead band behind the logo + title
+  g.fillStyle = "#FBF4EE"; g.fillRect(0, 12, PAGE_W, 136);
+  rule(0, 148, PAGE_W, 148, 1);
   if (logo) {
     const lw = 400, lh = Math.round(lw * logo.height / logo.width);
     g.drawImage(logo, X0, 40, lw, lh);
   } else T((s.company || "Vibe Marketing").toUpperCase(), X0, 86, { w:"800", size:34 });
   T(gstOn ? "TAX INVOICE" : "INVOICE", X1, 92, { w:"800", size:46, color:DOC_ORANGE, align:"right" });
-  T("Original for Recipient", X1, 124, { size:18, color:DOC_MUTE, align:"right" });
+  // a small tag pill under the title
+  const pillW = 232, pillH = 28, pillX = X1 - pillW, pillY = 106;
+  g.fillStyle = "#F6DFD0"; g.fillRect(pillX, pillY, pillW, pillH);
+  T("ORIGINAL FOR RECIPIENT", X1 - 12, pillY + 19, { w:"700", size:14, color:DOC_ORANGE, align:"right" });
 
   /* ---- the main box ---- */
   const BY = 160, A_H = 400, LW = 610, RX = X0 + LW, CW = (X1 - RX) / 2;
@@ -1793,6 +1799,7 @@ const taxInvoicePages = async ({ s, v, o, m }) => {
   ];
   const RH = 56;
   cells.forEach((row, ri) => {
+    if (ri === 0) { g.fillStyle = "#FDEFE6"; g.fillRect(RX, BY, X1 - RX, RH); }
     row.forEach((c, ci) => {
       const cx = RX + ci * CW, cy = BY + ri * RH;
       T(c[0], cx + 10, cy + 22, { size:16, color:DOC_MUTE });
@@ -1809,7 +1816,7 @@ const taxInvoicePages = async ({ s, v, o, m }) => {
   const c = [X0, X0 + 62, X0 + 592, X0 + 712, X0 + 832, X0 + 932, X0 + 992, X1];
   const HY = BY + A_H, HH = 44;
   rule(X0, HY, X1, HY);
-  g.fillStyle = DOC_INK; g.fillRect(X0, HY, W, HH);
+  g.fillStyle = DOC_ORANGE; g.fillRect(X0, HY, W, HH);
   const th = (str, x, al) => T(str, x, HY + 29, { w:"700", size:18, color:"#fff", align:al || "center" });
   th("Sl", (c[0] + c[1]) / 2); th("Particulars", (c[1] + c[2]) / 2); th("HSN/SAC", (c[2] + c[3]) / 2);
   th("Quantity", (c[3] + c[4]) / 2); th("Rate", (c[4] + c[5]) / 2); th("per", (c[5] + c[6]) / 2); th("Amount", (c[6] + c[7]) / 2);
@@ -1895,7 +1902,7 @@ const taxInvoicePages = async ({ s, v, o, m }) => {
   for (let i = 1; i < 7; i++) rule(c[i], HY + HH, c[i], Ttop);
   rule(X0, Ttop, X1, Ttop);
   g.fillStyle = "#FFF6EC"; g.fillRect(X0, Ttop, W, 62);
-  rule(X0, Ttop, X1, Ttop); rule(X0, Ttop + 62, X1, Ttop + 62);
+  rule(X0, Ttop, X1, Ttop, 2.4, DOC_ORANGE); rule(X0, Ttop + 62, X1, Ttop + 62);
   T("Total", c[2] - 16, Ttop + 40, { w:"600", size:21, align:"right" });
   T("₹ " + money(m.total), c[7] - 12, Ttop + 44, { w:"800", size:32, color:DOC_ORANGE, align:"right" });
 
@@ -1981,7 +1988,7 @@ const taxInvoicePages = async ({ s, v, o, m }) => {
   T("Authorised Signatory", X1 - 14, BOT - 14, { size:18, color:DOC_MUTE, align:"right" });
 
   // outer frame, footer and the bottom brand bar
-  g.strokeStyle = DOC_INK; g.lineWidth = 1.8; g.strokeRect(X0, BY, W, BOT - BY);
+  g.strokeStyle = "#AEB4BE"; g.lineWidth = 1.4; g.strokeRect(X0, BY, W, BOT - BY);
   T("This is a Computer Generated Invoice", PAGE_W / 2, BOT + 34, { size:18, color:DOC_MUTE, align:"center" });
   g.fillStyle = DOC_ORANGE; g.fillRect(0, PAGE_H - 12, PAGE_W, 12);
 
