@@ -4709,6 +4709,35 @@ const cellToAmt = (v) => {
   if (isNaN(n)) return 0;
   return neg ? -Math.abs(n) : n;
 };
+// Keyword → category rules used to auto-sort imported rows by their narration.
+// Each canonical name only wins if it actually exists in the user's category
+// list (categories are admin-editable); otherwise the row keeps the default.
+const CAT_RULES_OUT = [
+  [/diesel|petrol|fuel|hpcl|iocl|bpcl|bharat petroleum|indian oil|gas\b/i, "Diesel"],
+  [/flex|vinyl|print|banner|poster|hoarding|sticker|wrap|branding/i, "Flex printing"],
+  [/fabricat|wel/i, "Fabrication"],
+  [/toll|fastag|fast tag|parking/i, "Tolls & parking"],
+  [/permit|\brto\b|fitness|road tax|challan|pollution|puc\b/i, "Permit & RTO"],
+  [/insuran|policy|premium/i, "Insurance"],
+  [/\bemi\b|vehicle loan|car loan|truck loan/i, "Vehicle EMI"],
+  [/\brent\b|lease/i, "Rent"],
+  [/phone|mobile|airtel|\bjio\b|\bvi\b|vodafone|internet|broadband|wifi|electric|\beb\b|current bill|water bill|stationery|office|printer ink|courier/i, "Office & phone"],
+];
+const CAT_RULES_IN = [
+  [/advance/i, "Advance from customer"],
+  [/refund|reversal|reversed/i, "Refund received"],
+  [/interest|int\.|int cr/i, "Interest received"],
+  [/capital|owner|proprietor|partner contrib/i, "Capital introduced"],
+];
+const pickCategory = (kind, narration, available, fallback) => {
+  const text = String(narration || "");
+  if (!text.trim()) return fallback;
+  const rules = kind === "in" ? CAT_RULES_IN : CAT_RULES_OUT;
+  for (const [re, name] of rules) {
+    if (re.test(text) && available.includes(name)) return name;
+  }
+  return fallback;
+};
 
 function LedgerImport({ incomeCats, outCats, onAddIncome, onAddExpense, onDone }) {
   const [rows, setRows] = useState(null);       // all rows (array of arrays)
@@ -4722,6 +4751,7 @@ function LedgerImport({ incomeCats, outCats, onAddIncome, onAddExpense, onDone }
   const [inCat, setInCat] = useState(incomeCats[0] || "Other income");
   const [outCat, setOutCat] = useState("Other");
   const [acct, setAcct] = useState("Bank transfer");
+  const [autoCat, setAutoCat] = useState(true);   // guess each row's category from its narration
   const fileRef = useRef(null);
 
   const header = rows ? (rows[headerIdx] || []) : [];
@@ -4789,20 +4819,22 @@ function LedgerImport({ incomeCats, outCats, onAddIncome, onAddExpense, onDone }
       }
       const narration = map.narr >= 0 ? String(r[map.narr] == null ? "" : r[map.narr]).trim() : "";
       if (!date || !(amount > 0)) { skipped++; return; }
-      ok.push({ date, kind, amount: Math.round(amount), narration });
+      const fallback = kind === "in" ? inCat : outCat;
+      const cat = autoCat ? pickCategory(kind, narration, kind === "in" ? incomeCats : outCats, fallback) : fallback;
+      ok.push({ date, kind, amount: Math.round(amount), narration, cat });
     });
     return { ok, skipped };
-  }, [rows, headerIdx, map, split]);
+  }, [rows, headerIdx, map, split, autoCat, inCat, outCat, incomeCats, outCats]);
 
   const doImport = () => {
     setBusy(true);
     let inN = 0, outN = 0, blocked = 0;
     built.ok.forEach(e => {
       if (e.kind === "in") {
-        const r = onAddIncome({ id: uid(), orderId: null, ledgerIncome: true, date: e.date, amount: e.amount, mode: acct, cat: inCat, note: e.narration, ref: "", tds: 0 });
+        const r = onAddIncome({ id: uid(), orderId: null, ledgerIncome: true, date: e.date, amount: e.amount, mode: acct, cat: e.cat || inCat, note: e.narration, ref: "", tds: 0 });
         r === false ? blocked++ : inN++;
       } else {
-        const r = onAddExpense({ id: uid(), date: e.date, amount: e.amount, mode: acct, cat: outCat, note: e.narration, gstPaid: 0, vehicleId: "", orderId: "", supplierId: "" });
+        const r = onAddExpense({ id: uid(), date: e.date, amount: e.amount, mode: acct, cat: e.cat || outCat, note: e.narration, gstPaid: 0, vehicleId: "", orderId: "", supplierId: "" });
         r === false ? blocked++ : outN++;
       }
     });
@@ -4871,9 +4903,18 @@ function LedgerImport({ incomeCats, outCats, onAddIncome, onAddExpense, onDone }
                 <div className="vz-meta">A positive amount is treated as money in, a negative amount as money out.</div>
               </>
             )}
-            <div className="vz-2" style={{ marginTop: 6 }}>
-              <F label="Put money-in under category"><select value={inCat} onChange={e => setInCat(e.target.value)}>{incomeCats.map(c => <option key={c}>{c}</option>)}</select></F>
-              <F label="Put money-out under category"><select value={outCat} onChange={e => setOutCat(e.target.value)}>{outCats.map(c => <option key={c}>{c}</option>)}</select></F>
+            <label className="vz-inline" style={{ gap: 8, alignItems: "center", margin: "8px 0 2px", cursor: "pointer" }}>
+              <input type="checkbox" checked={autoCat} onChange={e => setAutoCat(e.target.checked)} style={{ width: 16, height: 16 }} />
+              <span style={{ fontSize: 13, fontWeight: 600, color: "#1F2A44" }}>Auto-pick each row's category from its narration</span>
+            </label>
+            <div className="vz-meta" style={{ marginBottom: 6 }}>
+              {autoCat
+                ? "e.g. “Diesel”, “Fastag”, “Flex” are sorted to the right category; anything it can't tell falls back to the categories below."
+                : "Every row goes under the categories you choose below."}
+            </div>
+            <div className="vz-2">
+              <F label={autoCat ? "Money-in fallback category" : "Put money-in under category"}><select value={inCat} onChange={e => setInCat(e.target.value)}>{incomeCats.map(c => <option key={c}>{c}</option>)}</select></F>
+              <F label={autoCat ? "Money-out fallback category" : "Put money-out under category"}><select value={outCat} onChange={e => setOutCat(e.target.value)}>{outCats.map(c => <option key={c}>{c}</option>)}</select></F>
             </div>
             <F label="Account these came through"><select value={acct} onChange={e => setAcct(e.target.value)}>{["Bank transfer", "UPI", "Cash", "Cheque", "Card"].map(m => <option key={m}>{m}</option>)}</select></F>
           </div>
@@ -4884,13 +4925,14 @@ function LedgerImport({ incomeCats, outCats, onAddIncome, onAddExpense, onDone }
           </div>
           <div className="vz-card" style={{ padding: 0, overflowX: "auto", maxWidth: 640 }}>
             <table className="vz-ltable">
-              <thead><tr><th>Date</th><th>Type</th><th className="num">Amount</th><th>Narration</th></tr></thead>
+              <thead><tr><th>Date</th><th>Type</th><th className="num">Amount</th><th>Category</th><th>Narration</th></tr></thead>
               <tbody>
                 {built.ok.slice(0, 15).map((e, i) => (
                   <tr key={i}>
                     <td style={{ whiteSpace: "nowrap", color: "#5A6579" }}>{dmy(e.date)}</td>
                     <td><span className={"vz-chip " + (e.kind === "in" ? "c-green" : "c-red")}>{e.kind === "in" ? "In" : "Out"}</span></td>
                     <td className="num" style={{ color: e.kind === "in" ? "#178951" : "#E5484D", fontWeight: 700 }}>{e.kind === "in" ? "+" : "−"}{inr(e.amount)}</td>
+                    <td style={{ whiteSpace: "nowrap", color: "#1F2A44" }}>{e.cat || "—"}</td>
                     <td style={{ color: "#5A6579", minWidth: 160 }}>{e.narration || "—"}</td>
                   </tr>
                 ))}
