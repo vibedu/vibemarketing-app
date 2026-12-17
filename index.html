@@ -7925,7 +7925,7 @@ function BankReconSheet({ db, put, drop, onClose }) {
 /* ---------------------------- credit notes ----------------------------
    Raised against an invoice that has already gone out. Full cancels it, part
    reduces it — either way the original invoice stays exactly as it was sent. */
-function CreditNoteForm({ db, vendorOf, paidOn, nextNo, onSave, onClose }) {
+function CreditNoteForm({ db, vendorOf, paidOn, nextNo, onSave, onClose, topSlot }) {
   const billed = (db.orders || [])
     .filter(o => o.invNo || (o.parts || []).length)
     .sort((a, b) => (String(a.invDate || a.created) < String(b.invDate || b.created) ? 1 : -1));
@@ -7945,6 +7945,7 @@ function CreditNoteForm({ db, vendorOf, paidOn, nextNo, onSave, onClose }) {
   const ready = o && sub > 0 && !over && f.reason.trim();
   return (
     <Sheet title="Raise a credit note" onClose={onClose}>
+      {topSlot}
       <F label="Against which invoice">
         <select value={f.orderId} onChange={e => set({ ...f, orderId: e.target.value, amount:"" })}>
           {billed.map(x => {
@@ -8014,7 +8015,7 @@ function CreditNoteForm({ db, vendorOf, paidOn, nextNo, onSave, onClose }) {
 /* A debit note mirrors the credit note: a controlled charge raised AFTER the
    invoice (extra vehicle, more days, an upward rate correction). It leaves the
    original invoice untouched and ADDS to the customer's balance and output GST. */
-function DebitNoteForm({ db, vendorOf, paidOn, nextNo, onSave, onClose }) {
+function DebitNoteForm({ db, vendorOf, paidOn, nextNo, onSave, onClose, topSlot }) {
   const billed = (db.orders || [])
     .filter(o => o.invNo || (o.parts || []).length)
     .sort((a, b) => (String(a.invDate || a.created) < String(b.invDate || b.created) ? 1 : -1));
@@ -8028,6 +8029,7 @@ function DebitNoteForm({ db, vendorOf, paidOn, nextNo, onSave, onClose }) {
   const ready = o && sub > 0 && f.reason.trim();
   return (
     <Sheet title="Raise a debit note" onClose={onClose}>
+      {topSlot}
       <F label="Against which invoice">
         <select value={f.orderId} onChange={e => set({ ...f, orderId: e.target.value, amount:"" })}>
           {billed.map(x => {
@@ -13037,22 +13039,17 @@ function VibeCRM() {
       const pay = payables(db);
       const nCards = (db.fuelCards || []).length;
       const menu = [
-        { title:"Overview",              tint:"#2B6CB0", icon:"M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z", sub:"Balances, invoicing pipeline and charts.", onClick:() => setFinView("overview") },
-        { title:"Daily ledger",          tint:"#2F855A", icon:"M4 5a2 2 0 0 1 2-2h12v18H6a2 2 0 0 1-2-2zM8 7h8M8 11h8M8 15h5", sub:"Every rupee in and out, with the running total.", onClick:() => setSheet({ type:"ledger" }) },
+        { title:"Overview",              tint:"#2B6CB0", icon:"M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z", sub:"Balances, charts, campaign profit & forecast.", onClick:() => setFinView("overview") },
+        { title:"Daily ledger",          tint:"#2F855A", icon:"M4 5a2 2 0 0 1 2-2h12v18H6a2 2 0 0 1-2-2zM8 7h8M8 11h8M8 15h5", sub:"Money in & out / expenses, with the running total.", onClick:() => setSheet({ type:"ledger" }) },
         { title:"Day book",              tint:"#2C7A7B", icon:"M12 6c-1.5-1-4-1.5-6-1v12c2-.5 4.5 0 6 1 1.5-1 4-1.5 6-1V5c-2-.5-4.5 0-6 1zM12 6v12", sub: pendingVouchers > 0 ? pendingVouchers + " entr" + (pendingVouchers === 1 ? "y" : "ies") + " still to post." : "All posted for this month.", onClick:() => setSheet({ type:"daybook" }) },
-        { title:"Money out · Expenses",  tint:"#C53030", icon:"M12 3v13m0 0l-4-4m4 4l4-4M5 21h14", sub: thisMonthSpend > 0 ? inr(thisMonthSpend) + " recorded this month." : "Diesel, flex, tolls, EMIs.", onClick:() => setSheet({ type:"expenses" }) },
         { title:"Pending from customers", tint:"#B7791F", icon:"M12 8v4l3 2M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z", sub: rec.rows.length === 0 ? "Every invoice settled." : inr(rec.total) + " · " + rec.rows.length + " invoice" + (rec.rows.length === 1 ? "" : "s") + (rec.overdue > 0 ? " · " + inr(rec.overdue) + " overdue" : ""), onClick:() => setSheet({ type:"receivables" }) },
         { title:"Owed to suppliers",     tint:"#975A16", icon:"M3 7l9-4 9 4-9 4zM3 7v10l9 4M21 7v10l-9 4M12 11v10", sub: pay.rows.length === 0 ? "No supplier bills outstanding." : inr(pay.total) + " · " + pay.rows.length + " bill" + (pay.rows.length === 1 ? "" : "s"), onClick:() => setSheet({ type:"payables" }) },
-        { title:"Forecast",              tint:"#6B46C1", icon:"M3 17l6-6 4 4 7-7M14 8h5v5", sub:"Next four months — dues vs payroll and GST.", onClick:() => setSheet({ type:"forecast" }) },
-        { title:"Campaign profit",       tint:"#2B6CB0", icon:"M4 19V11M10 19V5M16 19v-5M3 21h18", sub:"Revenue against the vans that carried it.", onClick:() => setSheet({ type:"pnl" }) },
-        { title:"Campaign profitability", tint:"#2F855A", icon:"M21 12a9 9 0 1 1-9-9v9z", sub:"Estimated vs actual, with drill-down.", onClick:() => setSheet({ type:"profitability" }) },
         { title:"Petty cash",            tint:"#B7791F", icon:"M3 8a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v2h-4a3 3 0 0 0 0 6h4v2a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM16 11h2", sub: inr(pettyCashBalance(db)) + " in the tin.", onClick:() => setSheet({ type:"pettycash" }) },
         { title:"Bank reconciliation",   tint:"#2C7A7B", icon:"M3 10l9-6 9 6M5 10v8m14-8v8M9 10v8m6-8v8M3 20h18", sub: inr(bankBookBalance(db)) + " per the books.", onClick:() => setSheet({ type:"bankrecon" }) },
         { title:"Petrol cards",          tint:"#C53030", icon:"M3 7h18v10H3zM3 11h18M7 15h4", sub: nCards === 0 ? "Add one per van." : nCards + " card" + (nCards === 1 ? "" : "s") + " · " + inr((db.fuelCards || []).reduce((s, c) => s + cardBalance(c), 0)) + (lowCards.length ? " · " + lowCards.length + " low" : ""), onClick:() => setSheet({ type:"fuel" }) },
         { title:"GST",                   tint:"#6B46C1", icon:"M8 3h8l3 4v14H5V7zM9 12h6M9 16h4M15 3v4h4", sub:"Tax invoices, with a file for the accountant.", onClick:() => setSheet({ type:"gst" }) },
         { title:"Payroll",               tint:"#2B6CB0", icon:"M16 11a4 4 0 1 0-8 0M3 21v-1a6 6 0 0 1 12 0v1M18 8l2 2 3-3", sub:"Week to " + dmy(curWeekEnd) + " · " + inr(driverPayroll + staffPayroll) + ".", onClick:() => setSheet({ type:"attendance" }) },
-        { title:"Credit notes",          tint:"#2F855A", icon:"M8 3h8l3 4v14H5V7zM9 13h6M15 3v4h4", sub:"Undo or part-credit an invoice already sent.", onClick:() => setSheet({ type:"creditnote" }) },
-        { title:"Debit notes",           tint:"#C53030", icon:"M8 3h8l3 4v14H5V7zM12 11v6M9 14h6M15 3v4h4", sub:"Add a charge after an invoice has gone out.", onClick:() => setSheet({ type:"debitnote" }) },
+        { title:"Credit & debit notes",  tint:"#2F855A", icon:"M8 3h8l3 4v14H5V7zM9 13h6M15 3v4h4", sub:"Credit back, or add a charge to, an invoice.", onClick:() => setSheet({ type:"creditnote" }) },
         { title:"Vendors",               tint:"#975A16", icon:"M3 9h18M5 9V5h14v4M6 21V9m12 12V9M9 21v-6h6v6", sub: (db.suppliers || []).length > 0 ? (db.suppliers || []).length + " vendor" + ((db.suppliers || []).length === 1 ? "" : "s") + " on file." : "Who we buy from.", onClick:() => setTab("suppliers") },
       ];
       return (
@@ -13088,7 +13085,12 @@ function VibeCRM() {
           <>
             <button className="vz-btn alt" style={{ marginBottom:10 }} onClick={() => setFinView("menu")}>← Back to Finance</button>
         <div className="vz-eyebrow" style={{ marginTop:0 }}>Finance Dashboard</div>
-        <button className="vz-btn alt" style={{ marginBottom:10 }} onClick={openArchive}>📄 Issued document archive</button>
+        <div style={{ display:"flex", gap:8, flexWrap:"wrap", marginBottom:10 }}>
+          <button className="vz-btn alt" style={{ flex:"1 1 auto", minWidth:150 }} onClick={() => setSheet({ type:"pnl" })}>📊 Campaign profit</button>
+          <button className="vz-btn alt" style={{ flex:"1 1 auto", minWidth:150 }} onClick={() => setSheet({ type:"profitability" })}>🎯 Campaign profitability</button>
+          <button className="vz-btn alt" style={{ flex:"1 1 auto", minWidth:150 }} onClick={() => setSheet({ type:"forecast" })}>📈 Forecast</button>
+          <button className="vz-btn alt" style={{ flex:"1 1 auto", minWidth:150 }} onClick={openArchive}>📄 Issued document archive</button>
+        </div>
         <F label="Period">
           <select value={dashPeriod} onChange={e => setDashPeriod(e.target.value)}>
             <option value="today">Today</option>
@@ -14217,19 +14219,14 @@ function VibeCRM() {
                   { label:"Overview",               on: finView === "overview" && !sheet, go:() => { setFinView("overview"); setSheet(null); } },
                   { label:"Daily ledger",           on: sheet?.type === "ledger",        go:() => setSheet({ type:"ledger" }) },
                   { label:"Day book",               on: sheet?.type === "daybook",       go:() => setSheet({ type:"daybook" }) },
-                  { label:"Money out · Expenses",   on: sheet?.type === "expenses",      go:() => setSheet({ type:"expenses" }) },
                   { label:"Pending from customers", on: sheet?.type === "receivables",   go:() => setSheet({ type:"receivables" }) },
                   { label:"Owed to suppliers",      on: sheet?.type === "payables",      go:() => setSheet({ type:"payables" }) },
-                  { label:"Forecast",               on: sheet?.type === "forecast",      go:() => setSheet({ type:"forecast" }) },
-                  { label:"Campaign profit",        on: sheet?.type === "pnl",           go:() => setSheet({ type:"pnl" }) },
-                  { label:"Campaign profitability", on: sheet?.type === "profitability", go:() => setSheet({ type:"profitability" }) },
                   { label:"Petty cash",             on: sheet?.type === "pettycash",     go:() => setSheet({ type:"pettycash" }) },
                   { label:"Bank reconciliation",    on: sheet?.type === "bankrecon",     go:() => setSheet({ type:"bankrecon" }) },
                   { label:"Petrol cards",           on: sheet?.type === "fuel",          go:() => setSheet({ type:"fuel" }) },
                   { label:"GST",                    on: sheet?.type === "gst",           go:() => setSheet({ type:"gst" }) },
                   { label:"Payroll",                on: sheet?.type === "attendance",    go:() => setSheet({ type:"attendance" }) },
-                  { label:"Credit notes",           on: sheet?.type === "creditnote",    go:() => setSheet({ type:"creditnote" }) },
-                  { label:"Debit notes",            on: sheet?.type === "debitnote",     go:() => setSheet({ type:"debitnote" }) },
+                  { label:"Credit & debit notes",   on: sheet?.type === "creditnote" || sheet?.type === "debitnote", go:() => setSheet({ type:"creditnote" }) },
                 ].map(it => (
                   <button key={it.label} data-on={it.on ? "1" : "0"} onClick={() => { it.go(); setQ(""); }}><span>{it.label}</span></button>
                 ))}
@@ -14411,6 +14408,12 @@ function VibeCRM() {
       {sheet?.type === "creditnote" && (
         <CreditNoteForm db={db} vendorOf={vendorOf} paidOn={paidOn}
           nextNo={"CN/" + new Date().getFullYear() + "/" + String(db.settings.nextCnNo || 1).padStart(3, "0")}
+          topSlot={(
+            <div style={{ display:"flex", gap:6, marginBottom:14 }}>
+              <button className="vz-btn" style={{ flex:1 }} onClick={() => setSheet({ type:"creditnote" })}>Credit note</button>
+              <button className="vz-btn alt" style={{ flex:1 }} onClick={() => setSheet({ type:"debitnote" })}>Debit note</button>
+            </div>
+          )}
           onClose={() => setSheet(null)}
           onSave={(cn) => {
             const locked = filingCovering(db, "gstr1", cn.date);
@@ -14424,6 +14427,12 @@ function VibeCRM() {
       {sheet?.type === "debitnote" && (
         <DebitNoteForm db={db} vendorOf={vendorOf} paidOn={paidOn}
           nextNo={"DN/" + new Date().getFullYear() + "/" + String(db.settings.nextDnNo || 1).padStart(3, "0")}
+          topSlot={(
+            <div style={{ display:"flex", gap:6, marginBottom:14 }}>
+              <button className="vz-btn alt" style={{ flex:1 }} onClick={() => setSheet({ type:"creditnote" })}>Credit note</button>
+              <button className="vz-btn" style={{ flex:1 }} onClick={() => setSheet({ type:"debitnote" })}>Debit note</button>
+            </div>
+          )}
           onClose={() => setSheet(null)}
           onSave={(dn) => {
             const locked = filingCovering(db, "gstr1", dn.date);
