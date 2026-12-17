@@ -810,6 +810,19 @@ const orderMath = (o) => {
     : (spanDays(o.start, o.end) || (+o.days || 0) || ((+o.months || 0) * 30));
   const base = Math.round((+o.vehicles || 0) * (+o.rate || 0) * days);
   const extras = (+o.fabrication || 0) + (+o.flex || 0);
+  /* Free-form extra particulars added to this campaign (toll, promoter charges,
+     flyers, hoardings, extra services, …). Each line is qty × rate when both
+     are given, otherwise a flat amount. They are taxable and join the subtotal,
+     so every total, the GST split and all three documents pick them up. */
+  const extraList = (Array.isArray(o.extraItems) ? o.extraItems : [])
+    .map(it => {
+      const q = +it.qty || 0, rt = +it.rate || 0;
+      const amt = Math.round(q > 0 && rt > 0 ? q * rt : (+it.amount || 0));
+      return { desc: String(it.desc || "").trim(), location: String(it.location || "").trim(),
+               hsn: String(it.hsn || "").trim(), qty: q, rate: rt, amt };
+    })
+    .filter(it => it.amt > 0);
+  const extrasAdd = extraList.reduce((a, it) => a + it.amt, 0);
   /* Outstation running is quoted as a rate but not charged up front: at quoting
      time nobody knows how far the vans will actually go. The kilometres are
      filled in once the campaign has run, and only then does it join the bill —
@@ -822,8 +835,8 @@ const orderMath = (o) => {
   const outstation = Math.round(outRate * outKm);
   // An agreed discount comes off the taxable amount (so GST is charged on the
   // net), never below zero. Existing campaigns have no discount → unchanged.
-  const discount = Math.max(0, Math.min(base + extras + outstation, +o.discount || 0));
-  const sub = base + extras + outstation - discount;
+  const discount = Math.max(0, Math.min(base + extras + outstation + extrasAdd, +o.discount || 0));
+  const sub = base + extras + outstation + extrasAdd - discount;
   /* Out-of-state customers are charged the same 18%, but as one IGST line
      instead of the CGST/SGST pair. `igst` is stamped on the campaign from the
      customer's state when it is saved, so every screen that only has the
@@ -844,7 +857,7 @@ const orderMath = (o) => {
   const total = Math.round(gross);
   const roundOff = r2(total - gross);
   const pct = advanceRate(o);
-  return { base, extras, discount, sub, gst, cgst, sgst, igst, inter, total, roundOff, days, outRate, outKm, outstation,
+  return { base, extras, extrasAdd, extraList, discount, sub, gst, cgst, sgst, igst, inter, total, roundOff, days, outRate, outKm, outstation,
            advance: Math.round((total * pct) / 100) };
 };
 
@@ -1492,6 +1505,14 @@ const docPages = async ({ kind, s, v, o, m }) => {
     sub: [m.outKm + " km × " + inr(m.outRate) + " per kilometre"],
     sac: s.sac || "998365", qty: "1", amt: m.outstation,
   });
+  /* Any extra particulars the user added (toll, promoter charges, flyers, …). */
+  (m.extraList || []).forEach(it => items.push({
+    name: it.desc || "Additional charge",
+    sub: [it.location ? "Location: " + it.location : "",
+          it.qty > 0 && it.rate > 0 ? numTrim(it.qty) + " × " + inr(it.rate) : ""].filter(Boolean),
+    sac: it.hsn || s.sac || "998365",
+    qty: it.qty > 0 && it.rate > 0 ? numTrim(it.qty) : "1", amt: it.amt,
+  }));
   /* One GST figure decides the total (m.gst / cgst+sgst / igst) — the same
      rounding-disagreement bug fixed once already in this app (splitting tax
      independently per line and re-adding could land a rupee off the number
@@ -1818,6 +1839,14 @@ const taxInvoicePages = async ({ s, v, o, m }) => {
     title: "Transport Charges" + (gstOn ? " - GST" : ""),
     lines: ["Outstation running - " + m.outKm + " KM", "Total - " + m.outKm + " × " + numTrim(m.outRate)],
     sac: hsnMain, qty: m.outKm + " KM", rate: numTrim(m.outRate), per: "KM", amt: m.outstation });
+  /* Any extra particulars the user added (toll, promoter charges, flyers, …). */
+  (m.extraList || []).forEach(it => items.push({
+    title: it.desc || "Additional charge",
+    lines: [it.location ? "Location: " + it.location : ""].filter(Boolean),
+    sac: it.hsn || hsnMain,
+    qty: it.qty > 0 && it.rate > 0 ? numTrim(it.qty) + " Nos" : "",
+    rate: it.qty > 0 && it.rate > 0 ? numTrim(it.rate) : "",
+    per: it.qty > 0 && it.rate > 0 ? "Nos" : "", amt: it.amt }));
 
   // Everything below the items is anchored to the foot of the page, so the
   // total, the words, the HSN table and the signature always land in the same
@@ -2331,6 +2360,7 @@ const _proformaLines = (o, v, m, k, head) =>
    o.fabrication ? "Fabrication work: " + inr(o.fabrication) : "",
    o.flex ? "Flex printing: " + inr(o.flex) : "",
    m.outstation ? "Extra kilometres run (outstation): " + m.outKm + " km x " + inr(m.outRate) + " = " + inr(m.outstation) : "",
+   ...(m.extraList || []).map(it => (it.desc || "Additional charge") + (it.location ? " (" + it.location + ")" : "") + ": " + inr(it.amt)),
    o.gst ? "GST 18%: " + inr(m.gst) : "",
    "TOTAL: " + inr(m.total),
    // Say it here too — the same warning that is boxed on the quotation.
@@ -3146,7 +3176,7 @@ const pricingCfg = (settings) => {
 };
 /* The pre-tax subtotal a discount is measured against (rental + fabrication +
    flex + outstation, before the discount itself). Mirrors orderMath. */
-const preDiscountSub = (o) => { const m = orderMath({ ...o, discount: 0 }); return m.base + m.extras + m.outstation; };
+const preDiscountSub = (o) => { const m = orderMath({ ...o, discount: 0 }); return m.base + m.extras + m.outstation + (m.extrasAdd || 0); };
 const discountPct = (o) => { const s = preDiscountSub(o); return s > 0 ? ((+o.discount || 0) / s) * 100 : 0; };
 
 /* What, if anything, about a campaign's pricing needs sign-off:
@@ -3758,6 +3788,22 @@ function HistoryLog({ entries, title = "Change history" }) {
   );
 }
 
+/* Quick-add presets for the extra-particulars editor. Picking one pre-fills the
+   description and a sensible HSN/SAC; both stay fully editable afterwards. */
+const EXTRA_PRESETS = [
+  { label: "Toll charges",        desc: "Toll charges",             hsn: "998365" },
+  { label: "Promoter charges",    desc: "Promoter charges",         hsn: "998365" },
+  { label: "Flyers distribution", desc: "Flyers distribution",      hsn: "998365" },
+  { label: "Promotion",           desc: "Promotional activity",     hsn: "998365" },
+  { label: "Additional service",  desc: "Additional service",       hsn: "998365" },
+  { label: "Flex",                desc: "Flex printing",            hsn: "998912" },
+  { label: "Hoardings",           desc: "Hoardings",                hsn: "998912" },
+  { label: "Sunpack",             desc: "Sunpack board",            hsn: "998912" },
+  { label: "Temporary board",     desc: "Temporary board",          hsn: "998912" },
+  { label: "Barricade",           desc: "Barricade branding",       hsn: "998912" },
+  { label: "Excess km",           desc: "Excess kilometres run",    hsn: "998365" },
+];
+
 function OrderForm({ init, vendors, settings = {}, onSave, onClose, presetVendorId }) {
   const [f, set] = useState(init || {
     title:"", vendorId: presetVendorId || vendors[0]?.id || "", vehicles:1, rate:(+settings.rateLocal || 2000), months:0,
@@ -3777,6 +3823,11 @@ function OrderForm({ init, vendors, settings = {}, onSave, onClose, presetVendor
     set({ ...f, [k]: n });
   };
   const m = orderMath(f);
+  /* Extra particulars (toll, promoter, flex, hoardings …) — any number of rows. */
+  const extraItems = Array.isArray(f.extraItems) ? f.extraItems : [];
+  const setExtra = (i, k, val) => { const arr = extraItems.slice(); arr[i] = { ...arr[i], [k]: val }; set({ ...f, extraItems: arr }); };
+  const addExtra = (p) => set({ ...f, extraItems: [...extraItems, { id: uid(), desc: p ? p.desc : "", hsn: p ? p.hsn : "", location: "", qty: "", rate: "", amount: "" }] });
+  const delExtra = (i) => set({ ...f, extraItems: extraItems.filter((_, j) => j !== i) });
   const cfg = pricingCfg(settings);
   const pex = pricingExceptions(f, cfg);
   const belowMin = pex.some(e => e.type === "belowmin");
@@ -3896,11 +3947,71 @@ function OrderForm({ init, vendors, settings = {}, onSave, onClose, presetVendor
         Every quotation states {inr(stdOutRate)} per km for outstation running. Fill the
         left box only to quote this customer a different rate.
       </div>
+      {/* ---- extra particulars: any number of lines, with quick-add presets ---- */}
+      <div className="vz-eyebrow" style={{ marginTop:12 }}>Additional particulars</div>
+      <div className="vz-meta" style={{ marginTop:0 }}>
+        Add any number of extra lines — toll, promoter charges, flyers, hoardings and the rest.
+        They print on the quotation, proforma and tax invoice, and are taxed with the campaign.
+      </div>
+      {extraItems.map((it, i) => {
+        const q = +it.qty || 0, rt = +it.rate || 0, computed = q > 0 && rt > 0;
+        return (
+          <div className="vz-card" key={it.id || i} style={{ marginBottom:8 }}>
+            <div className="vz-row" style={{ alignItems:"flex-start", gap:8 }}>
+              <div style={{ flex:1, minWidth:0 }}>
+                <F label={"Particular #" + (i + 1) + " — description"}>
+                  <input value={it.desc || ""} onChange={e => setExtra(i, "desc", e.target.value)} placeholder="e.g. Toll charges" />
+                </F>
+              </div>
+              <button type="button" className="vz-chip c-red" style={{ marginTop:24 }} onClick={() => delExtra(i)}>Remove</button>
+            </div>
+            <div className="vz-2">
+              <F label="Location"><input value={it.location || ""} onChange={e => setExtra(i, "location", e.target.value)} placeholder="Area / site (optional)" /></F>
+              <F label="HSN / SAC"><input value={it.hsn || ""} onChange={e => setExtra(i, "hsn", e.target.value)} placeholder="998365" /></F>
+            </div>
+            <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr 1fr", gap:10, alignItems:"start" }}>
+              <F label="Qty"><input type="number" inputMode="numeric" value={it.qty ?? ""} placeholder="—"
+                onChange={e => setExtra(i, "qty", e.target.value.replace(/[^\d.]/g, ""))} /></F>
+              <F label="Rate ₹"><input type="number" inputMode="numeric" value={it.rate ?? ""} placeholder="—"
+                onChange={e => setExtra(i, "rate", e.target.value.replace(/[^\d.]/g, ""))} /></F>
+              <F label="Amount ₹">
+                <input type="number" inputMode="numeric" disabled={computed}
+                  value={computed ? Math.round(q * rt) : (it.amount ?? "")}
+                  onChange={e => setExtra(i, "amount", e.target.value.replace(/[^\d.]/g, ""))}
+                  placeholder="flat amount"
+                  style={computed ? { background:"#EEF1F6", color:"#12192A", fontWeight:700 } : undefined} />
+              </F>
+            </div>
+            <div className="vz-meta" style={{ marginTop:2 }}>
+              {computed ? "Qty × Rate = " + inr(Math.round(q * rt)) : "Leave Qty/Rate blank and just type a flat amount."}
+            </div>
+          </div>
+        );
+      })}
+      <div className="vz-inline" style={{ flexWrap:"wrap", gap:6, marginBottom:10 }}>
+        <button type="button" className="vz-chip c-blue" onClick={() => addExtra()}>+ Blank line</button>
+        {EXTRA_PRESETS.map(p => <button type="button" key={p.label} className="vz-chip" onClick={() => addExtra(p)}>+ {p.label}</button>)}
+      </div>
+
+      {/* ---- document numbers: editable overrides (only when editing a campaign) ---- */}
+      {init && (
+        <>
+          <div className="vz-eyebrow" style={{ marginTop:4 }}>Document numbers</div>
+          <div className="vz-meta" style={{ marginTop:0 }}>Leave blank to use the automatic running number. Type a value to override it on the printed document.</div>
+          <div className="vz-2">
+            <F label="Quotation No."><input value={f.qtNo || ""} onChange={u("qtNo")} placeholder="auto" /></F>
+            <F label="Proforma No."><input value={f.piNo || ""} onChange={u("piNo")} placeholder="auto" /></F>
+          </div>
+          <F label="Tax invoice No."><input value={f.invNo || ""} onChange={u("invNo")} placeholder="auto (set when raised)" /></F>
+        </>
+      )}
+
       <label className="vz-check"><input type="checkbox" checked={!!f.gst} onChange={(e) => set({ ...f, gst: e.target.checked })} />Add GST @ 18%</label>
       <div className="vz-card" style={{ background:"#FAFBFC" }}>
         <div className="vz-kv"><span>Duration</span><b>{m.days ? m.days + " days" : "—"}</b></div>
         <div className="vz-kv"><span>Display charges</span><b className="vz-money">{inr(m.base)}</b></div>
         <div className="vz-kv"><span>Fabrication + flex</span><b className="vz-money">{inr(m.extras)}</b></div>
+        {m.extrasAdd > 0 && <div className="vz-kv"><span>Additional particulars</span><b className="vz-money">{inr(m.extrasAdd)}</b></div>}
         {m.discount > 0 && <div className="vz-kv"><span>Discount</span><b className="vz-money" style={{ color:"#B4262A" }}>−{inr(m.discount)}</b></div>}
         {m.outRate > 0 && (
           <div className="vz-kv">
@@ -6220,7 +6331,8 @@ const nextSlice = (o, v) => {
   const base = Math.round((+o.vehicles || 0) * (+o.rate || 0) * days);
   const extras = first ? (+o.fabrication || 0) + (+o.flex || 0) : 0;
   const outstation = last ? m.outstation : 0;
-  return { from: start, to, days, sub: base + extras + outstation, first, last };
+  const extrasAdd = first ? (m.extrasAdd || 0) : 0;
+  return { from: start, to, days, sub: base + extras + outstation + extrasAdd, first, last };
 };
 
 /* ---------------------------- finance maths ----------------------------
@@ -12453,7 +12565,8 @@ function VibeCRM() {
     const piIssued = !!o.piNo || (legacy && confirmed);
     const partDoc = (part) => ({ ...o, invNo: part.invNo, invDate: part.date, dueDate: part.dueDate,
       start: part.from, end: part.to, dayWise: true, days: part.days,
-      fabrication: part.first ? o.fabrication : 0, flex: part.first ? o.flex : 0, outKm: part.last ? (o.outKm || 0) : 0 });
+      fabrication: part.first ? o.fabrication : 0, flex: part.first ? o.flex : 0, outKm: part.last ? (o.outKm || 0) : 0,
+      extraItems: part.first ? o.extraItems : [] });
     const Step = ({ n, title, chip, tone, children }) => (
       <div className="vz-card" style={{ marginBottom:8 }}>
         <div className="vz-row" style={{ alignItems:"center", marginBottom:4 }}>
@@ -12896,7 +13009,7 @@ function VibeCRM() {
       openDoc({ ...ord, invNo: part.invNo, invDate: part.date, dueDate: part.dueDate,
                 start: part.from, end: part.to, dayWise: true, days: part.days,
                 fabrication: part.first ? ord.fabrication : 0, flex: part.first ? ord.flex : 0,
-                outKm: part.last ? (km || 0) : 0 }, "invoice");
+                outKm: part.last ? (km || 0) : 0, extraItems: part.first ? ord.extraItems : [] }, "invoice");
       return;
     }
 
