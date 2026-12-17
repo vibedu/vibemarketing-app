@@ -13431,13 +13431,19 @@ function VibeCRM() {
       <>
         {(finView !== "overview" || !perm.users) ? financeMenu : (
           <>
-            <button className="vz-btn alt" style={{ marginBottom:10 }} onClick={() => setFinView("menu")}>← Back to Finance</button>
+            <button className="vz-btn alt" style={{ marginBottom:12, width:"auto", display:"inline-flex", alignItems:"center", gap:6, padding:"9px 14px" }} onClick={() => setFinView("menu")}>← Back to Finance</button>
         <div className="vz-eyebrow" style={{ marginTop:0 }}>Finance Dashboard</div>
-        <div style={{ display:"flex", gap:8, flexWrap:"wrap", marginBottom:10 }}>
-          <button className="vz-btn alt" style={{ flex:"1 1 auto", minWidth:150 }} onClick={() => setSheet({ type:"pnl" })}>📊 Campaign profit</button>
-          <button className="vz-btn alt" style={{ flex:"1 1 auto", minWidth:150 }} onClick={() => setSheet({ type:"profitability" })}>🎯 Campaign profitability</button>
-          <button className="vz-btn alt" style={{ flex:"1 1 auto", minWidth:150 }} onClick={() => setSheet({ type:"forecast" })}>📈 Forecast</button>
-          <button className="vz-btn alt" style={{ flex:"1 1 auto", minWidth:150 }} onClick={openArchive}>📄 Issued document archive</button>
+        <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fit, minmax(230px, 1fr))", gap:8, marginBottom:12 }}>
+          {[
+            ["📊", "Campaign profit", () => setSheet({ type:"pnl" })],
+            ["🎯", "Campaign profitability", () => setSheet({ type:"profitability" })],
+            ["📈", "Forecast", () => setSheet({ type:"forecast" })],
+            ["📄", "Issued document archive", openArchive],
+          ].map(([ic, label, go]) => (
+            <button key={label} className="vz-btn alt" style={{ display:"flex", alignItems:"center", gap:10, justifyContent:"flex-start", textAlign:"left", marginTop:0 }} onClick={go}>
+              <span style={{ fontSize:17, lineHeight:1 }}>{ic}</span><span>{label}</span>
+            </button>
+          ))}
         </div>
         <F label="Period">
           <select value={dashPeriod} onChange={e => setDashPeriod(e.target.value)}>
