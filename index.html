@@ -305,6 +305,12 @@ const CSS = `
 .vz-scrim.full { background:#fff; padding:0; align-items:stretch; left:var(--rail); }
 .vz-sheet.full { max-width:none; width:100%; min-height:100%; max-height:none; border-radius:0; box-shadow:none; padding:16px 16px 44px; }
 .vz-sheet.full .vz-sheethd { margin:0 0 14px; padding:4px 0 12px; }
+/* Spreadsheet-style ledger table */
+.vz-ltable { width:100%; border-collapse:collapse; font-size:13px; }
+.vz-ltable th { text-align:left; font-size:10px; letter-spacing:.5px; text-transform:uppercase; color:#8593AE; font-weight:700; padding:8px 10px; border-bottom:2px solid #E3E9F2; white-space:nowrap; background:#F7F9FC; position:sticky; top:0; z-index:1; }
+.vz-ltable td { padding:8px 10px; border-bottom:1px solid #EEF1F6; vertical-align:top; }
+.vz-ltable tbody tr:hover td { background:#F7F9FC; }
+.vz-ltable .num { text-align:right; white-space:nowrap; font-variant-numeric:tabular-nums; }
 .vz-backbtn { flex:none; display:flex; align-items:center; gap:5px; height:34px; padding:0 12px 0 9px; border-radius:17px; border:none; background:#EEF1F6; color:#12192A; font-size:14px; font-weight:700; cursor:pointer; }
 .vz-backbtn:active { background:#E0E5EE; }
 
@@ -4776,29 +4782,48 @@ function LedgerSheet({ db, onClose, onAddIncome, onAddExpense, onRemove, onOpenO
         <div className="vz-stat"><i>Net</i><b style={{ fontSize: 16, color: net < 0 ? "#E5484D" : "#178951" }}>{inr(net)}</b><small>in − out</small></div>
       </div>
 
-      <div className="vz-eyebrow">Entries</div>
-      {rows.length === 0 && <div className="vz-card"><div className="vz-meta">Nothing in this period yet. Add an entry above, or widen the dates.</div></div>}
-      {rows.map(r => (
-        <div className="vz-card" key={r.id} style={{ marginBottom: 6 }}>
-          <div className="vz-row" style={{ alignItems: "flex-start" }}>
-            <div style={{ minWidth: 0 }}>
-              <div className="vz-title">
-                <span className={"vz-chip " + (r.kind === "in" ? "c-green" : "c-red")} style={{ marginRight: 6 }}>{r.kind === "in" ? "In" : "Out"}</span>
-                {r.category}{r.auto && <span className="vz-chip c-grey" style={{ marginLeft: 6 }}>auto</span>}
-              </div>
-              <div className="vz-meta">{dmy(r.date)} · {r.account}{r.narration ? " · " + r.narration : ""}{r.tds > 0 ? " · TDS " + inr(r.tds) : ""}{r.gst > 0 ? " · GST " + inr(r.gst) : ""}</div>
-            </div>
-            <div style={{ textAlign: "right", whiteSpace: "nowrap" }}>
-              <div className="vz-money" style={{ color: r.kind === "in" ? "#178951" : "#E5484D" }}>{r.kind === "in" ? "+" : "−"}{inr(r.amount)}</div>
-              {r.source === "campaign" && r.orderId && <button className="vz-chip c-blue" style={{ marginTop: 4 }} onClick={() => onOpenOrder(r.orderId)}>Open campaign</button>}
-              {r.source === "payroll" && <div className="vz-meta" style={{ marginTop: 4 }}>from payroll</div>}
-              {!r.auto && (confirmId === r.id
-                ? <button className="vz-chip c-red" style={{ marginTop: 4 }} onClick={() => { onRemove(r.coll, r.recId); setConfirmId(""); }}>Tap to confirm</button>
-                : <button className="vz-chip c-grey" style={{ marginTop: 4 }} onClick={() => setConfirmId(r.id)}>Remove</button>)}
-            </div>
-          </div>
+      <div className="vz-inline" style={{ justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+        <div className="vz-eyebrow" style={{ margin: 0 }}>Entries <span className="vz-chip c-grey" style={{ marginLeft: 4 }}>{rows.length} entr{rows.length === 1 ? "y" : "ies"}</span></div>
+        {rows.length > 0 && (
+          <button className="vz-chip c-blue" onClick={() => {
+            const head = ["Date", "Type", "Category", "Amount", "GST / TDS", "Account", "Narration", "Source"];
+            const body = rows.map(r => [r.date, r.kind === "in" ? "In" : "Out", r.category, r.amount,
+              r.gst > 0 ? r.gst : r.tds > 0 ? r.tds : "", r.account, r.narration, r.auto ? "auto" : "manual"]);
+            downloadCsv("daily-ledger_" + bounds.from + "_to_" + bounds.to + ".csv", [head, ...body]);
+          }}>⬇ Export Excel</button>
+        )}
+      </div>
+      {rows.length === 0
+        ? <div className="vz-card"><div className="vz-meta">Nothing in this period yet. Add an entry above, or widen the dates.</div></div>
+        : (
+        <div className="vz-card" style={{ padding: 0, overflowX: "auto" }}>
+          <table className="vz-ltable">
+            <thead><tr>
+              <th>Date</th><th>Type</th><th>Category</th><th className="num">Amount</th>
+              <th className="num">GST / TDS</th><th>Account</th><th>Narration</th><th></th>
+            </tr></thead>
+            <tbody>
+              {rows.map(r => (
+                <tr key={r.id}>
+                  <td style={{ whiteSpace: "nowrap", color: "#5A6579" }}>{dmy(r.date)}</td>
+                  <td><span className={"vz-chip " + (r.kind === "in" ? "c-green" : "c-red")}>{r.kind === "in" ? "In" : "Out"}</span></td>
+                  <td>{r.category}{r.auto && <span className="vz-chip c-grey" style={{ marginLeft: 6 }}>auto</span>}</td>
+                  <td className="num" style={{ color: r.kind === "in" ? "#178951" : "#E5484D", fontWeight: 700 }}>{r.kind === "in" ? "+" : "−"}{inr(r.amount)}</td>
+                  <td className="num" style={{ color: "#8593AE" }}>{r.gst > 0 ? inr(r.gst) : r.tds > 0 ? inr(r.tds) : "—"}</td>
+                  <td style={{ whiteSpace: "nowrap", color: "#5A6579" }}>{r.account}</td>
+                  <td style={{ color: "#5A6579", minWidth: 160 }}>{r.narration || "—"}</td>
+                  <td className="num">
+                    {r.source === "campaign" && r.orderId && <button className="vz-chip c-blue" onClick={() => onOpenOrder(r.orderId)}>Open</button>}
+                    {!r.auto && (confirmId === r.id
+                      ? <button className="vz-chip c-red" onClick={() => { onRemove(r.coll, r.recId); setConfirmId(""); }}>Confirm</button>
+                      : <button className="vz-chip c-grey" onClick={() => setConfirmId(r.id)}>Remove</button>)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
-      ))}
+      )}
     </Sheet>
   );
 }
