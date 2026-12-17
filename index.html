@@ -10983,8 +10983,8 @@ function VibeCRM() {
     if (mode === "manager" && !((tab === "daysheet" || tab === "suppliers") && perm.money) && !(tab === "reports" && perm.users) && !perm.tabs.includes(tab)) setTab(perm.tabs[0]);
   }, [mode, db.userId, tab]);
 
-  // Entering Finance always lands on its menu, not whatever sub-view was last open.
-  useEffect(() => { if (tab === "money") setFinView("menu"); }, [tab]);
+  // Entering Finance lands on the Daily ledger screen (sidebar sub-menu switches from there).
+  useEffect(() => { if (tab === "money") { setFinView("menu"); setSheet({ type:"ledger" }); } }, [tab]);
 
   /* Numbers for the pipeline's documents, one series each per financial year:
      campaign CMP/26-27/012, quotation QT/26-27/012, proforma PI/26-27/012.
@@ -14222,7 +14222,7 @@ function VibeCRM() {
           {[["home","Home"],["leads","Leads"],["vendors","Clients"],["orders","Orders"],["field","Field"],["fleet","Fleet"],["money","Finance"]]
             .filter(([k]) => perm.tabs.includes(k)).map(([k, l]) => (
             <React.Fragment key={k}>
-            <button data-on={tab === k ? "1" : "0"} onClick={() => { setTab(k); setQ(""); }}>
+            <button data-on={tab === k ? "1" : "0"} onClick={() => { setTab(k); if (k === "money") setSheet({ type:"ledger" }); setQ(""); }}>
               <Icon d={ICONS[k === "vendors" ? "vendor" : k === "orders" ? "order" : k === "leads" ? "user" : k]} /><span>{l}</span>
             </button>
             {k === "money" && tab === "money" && (
