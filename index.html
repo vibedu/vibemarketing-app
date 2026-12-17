@@ -3800,7 +3800,7 @@ function HistoryLog({ entries, title = "Change history" }) {
    description and a sensible HSN/SAC; both stay fully editable afterwards. */
 const EXTRA_PRESETS = [
   { label: "Toll charges",        desc: "Toll charges",             hsn: "998365" },
-  { label: "Promoter charges",    desc: "Promoter charges",         hsn: "998365" },
+  { label: "Promoter charges",    desc: "Promoter charges",         hsn: "998365", qty: 1, rate: 800 },
   { label: "Flyers distribution", desc: "Flyers distribution",      hsn: "998365" },
   { label: "Promotion",           desc: "Promotional activity",     hsn: "998365" },
   { label: "Additional service",  desc: "Additional service",       hsn: "998365" },
@@ -3834,7 +3834,7 @@ function OrderForm({ init, vendors, settings = {}, onSave, onClose, presetVendor
   /* Extra particulars (toll, promoter, flex, hoardings …) — any number of rows. */
   const extraItems = Array.isArray(f.extraItems) ? f.extraItems : [];
   const setExtra = (i, k, val) => { const arr = extraItems.slice(); arr[i] = { ...arr[i], [k]: val }; set({ ...f, extraItems: arr }); };
-  const addExtra = (p) => set({ ...f, extraItems: [...extraItems, { id: uid(), desc: p ? p.desc : "", hsn: p ? p.hsn : "", location: "", qty: "", rate: "", amount: "" }] });
+  const addExtra = (p) => set({ ...f, extraItems: [...extraItems, { id: uid(), desc: p ? p.desc : "", hsn: p ? p.hsn : "", location: "", qty: p && p.qty != null ? String(p.qty) : "", rate: p && p.rate != null ? String(p.rate) : "", amount: "" }] });
   const delExtra = (i) => set({ ...f, extraItems: extraItems.filter((_, j) => j !== i) });
   const cfg = pricingCfg(settings);
   const pex = pricingExceptions(f, cfg);
