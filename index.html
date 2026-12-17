@@ -1378,6 +1378,7 @@ const docPages = async ({ kind, s, v, o, m }) => {
   /* ============================ page 1 — the quote ============================ */
   const P1 = newDocPage(), g = P1.g, F = P1.F, wrap = P1.wrap;
   let y = 64;
+  g.fillStyle = DOC_ORANGE; g.fillRect(0, 0, PAGE_W, 12);
 
   if (logo) {
     const lw = 580, lh = Math.round(lw * logo.height / logo.width);
@@ -1456,7 +1457,7 @@ const docPages = async ({ kind, s, v, o, m }) => {
     ["Period", (o.dayWise || !o.start || !o.end) ? "Not specified" : dmy(o.start) + " to " + dmy(o.end)],
   ];
   const cw = (RIGHT - M) / 4;
-  g.fillStyle = "#F2F3F5"; g.fillRect(M, y, RIGHT - M, 44);
+  g.fillStyle = "#FDEFE6"; g.fillRect(M, y, RIGHT - M, 44);
   g.strokeStyle = DOC_LINE; g.lineWidth = 1;
   g.strokeRect(M, y, RIGHT - M, 92);
   g.beginPath(); g.moveTo(M, y + 44); g.lineTo(RIGHT, y + 44); g.stroke();
@@ -1477,7 +1478,7 @@ const docPages = async ({ kind, s, v, o, m }) => {
      is a GST return's shape, not an internal work-order. */
   const cx = [M, M + 50, M + 480, M + 590, M + 680, M + 830, M + 950, RIGHT];
   const TH = 50;
-  g.fillStyle = "#3A3A3A"; g.fillRect(M, y, RIGHT - M, TH);
+  g.fillStyle = DOC_ORANGE; g.fillRect(M, y, RIGHT - M, TH);
   g.fillStyle = "#fff"; F("700", 19);
   g.textAlign = "left";   g.fillText("S.No", cx[0] + 14, y + 32); g.fillText("Particulars", cx[1] + 14, y + 32);
   g.textAlign = "center"; g.fillText("HSN",     (cx[2] + cx[3]) / 2, y + 32);
@@ -1575,7 +1576,7 @@ const docPages = async ({ kind, s, v, o, m }) => {
     const lines = wrap(note, inner);
     const bh = lines.length * 28 + 26;
     g.fillStyle = "#FFF6EC"; g.fillRect(M, y, RIGHT - M, bh);
-    g.strokeStyle = DOC_INK; g.lineWidth = 2; g.strokeRect(M, y, RIGHT - M, bh);
+    g.strokeStyle = DOC_ORANGE; g.lineWidth = 1.5; g.strokeRect(M, y, RIGHT - M, bh);
     g.fillStyle = DOC_INK; F("700", 20); g.textAlign = "left";
     lines.forEach((l, i) => g.fillText(l, M + 14, y + 32 + i * 28));
     y += bh + 26;
@@ -1599,8 +1600,8 @@ const docPages = async ({ kind, s, v, o, m }) => {
   }
   // The payable total is a whole rupee; the paise it rounds off are shown, not hidden.
   if (m.roundOff) totRow("Round Off", (m.roundOff > 0 ? "" : "-") + money(Math.abs(m.roundOff)));
-  totRow(isInvoice ? "Total" : "Grand Total", money(m.total),
-    { fill: "#3A3A3A", fg: "#fff", bold: true, h: 54, size: 23 });
+  totRow(isInvoice ? "Total" : "Grand Total", "₹ " + money(m.total),
+    { fill: "#FFF6EC", fg: DOC_ORANGE, bold: true, h: 56, size: 25 });
   if (m.advance > 0) {
     totRow("Advance to start (" + advanceRate(o) + "%)", money(m.advance), { fill: "#FFF6EC" });
     totRow("Balance on completion", money(m.total - m.advance), { fill: "#FFF6EC" });
