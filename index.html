@@ -4362,6 +4362,12 @@ function DaySheet({ db, put, drop, onOpenExpense, onOpenLedger, onOpenKm }) {
                   const st = licenceStatus(drvById(l.driverId));
                   return st ? <div style={{ marginTop: -4, marginBottom: 8 }}><Chip c={st.c}>{st.t}</Chip></div> : null;
                 })()}
+                <F label="Petrol card">
+                  <select value={l.fuelCardId || ""} onChange={e => setField(v, { fuelCardId: e.target.value })}>
+                    <option value="">{(db.fuelCards || []).length ? "— pick a card —" : "— no cards added yet —"}</option>
+                    {(db.fuelCards || []).map(c => <option key={c.id} value={c.id}>{(c.number ? "Card " + c.number : "card") + (c.label ? " · " + c.label : "") + " · " + inr(cardBalance(c))}</option>)}
+                  </select>
+                </F>
                 <F label="Location today">
                   <input value={l.location || ""} placeholder="where it ran — area / route"
                     onChange={e => setField(v, { location: e.target.value })} />
@@ -7820,7 +7826,7 @@ function FuelCardsSheet({ db, vehOf, perm, onAddCard, onEditCard, onRecharge, on
 
       {cards.length === 0 && (
         <div className="vz-card"><div className="vz-meta">
-          No cards yet. Add one for each van — the card number and what is on it today.
+          No cards yet. Add each petrol card — its number and what is on it today.
         </div></div>
       )}
 
@@ -7835,8 +7841,8 @@ function FuelCardsSheet({ db, vehOf, perm, onAddCard, onEditCard, onRecharge, on
             style={isLow ? { background:"#FFF6F6", borderColor:"#F2C9C9" } : null}>
             <div className="vz-row">
               <div style={{ minWidth:0 }}>
-                <div className="vz-title" style={{ fontFamily:"var(--mono)" }}>{veh ? veh.plate : "— no van —"}</div>
-                <div className="vz-meta">{c.number ? "Card " + c.number : "no card number"}{c.label ? " · " + c.label : ""}</div>
+                <div className="vz-title" style={{ fontFamily:"var(--mono)" }}>{c.number ? "Card " + c.number : (veh ? veh.plate : "— card —")}</div>
+                <div className="vz-meta">{c.label ? c.label : "no company"}{veh ? " · usual van " + veh.plate : ""}</div>
                 <div className="vz-meta">
                   {checked ? "Balance read " + (staleDays === 0 ? "today" : staleDays + " day" + (staleDays === 1 ? "" : "s") + " ago") : "never checked"}
                   {last ? " · last recharge " + dmy(last.date) + " " + inr(last.amount) : " · never recharged"}
@@ -7884,27 +7890,28 @@ function FuelCardsSheet({ db, vehOf, perm, onAddCard, onEditCard, onRecharge, on
 
 function FuelCardForm({ init, db, vehOf, onSave, onDelete, onClose }) {
   const [f, set] = useState(init || { vehicleId:"", number:"", label:"", balance:"", balanceAt: today() });
-  const taken = new Set((db.fuelCards || []).filter(c => c.id !== (init || {}).id).map(c => c.vehicleId));
   const u = (k) => (e) => set({ ...f, [k]: e.target.value });
+  const numOk = String(f.number || "").trim().length > 0;
   return (
     <Sheet title={init ? "Edit card" : "Add a petrol card"} onClose={onClose}>
-      <F label="Which van">
-        <select value={f.vehicleId} onChange={u("vehicleId")}>
-          <option value="">— choose the van —</option>
-          {(db.vehicles || []).map(v => (
-            <option key={v.id} value={v.id} disabled={taken.has(v.id)}>
-              {v.plate}{taken.has(v.id) ? " — already has a card" : ""}
-            </option>
-          ))}
-        </select>
-      </F>
       <div className="vz-2">
-        <F label="Card number (last digits)"><input value={f.number} onChange={u("number")} inputMode="numeric" placeholder="4471" /></F>
-        <F label="Balance on it today ₹"><input type="number" value={f.balance} onChange={u("balance")} inputMode="numeric" /></F>
+        <F label="Card number (last digits) *"><input value={f.number} onChange={u("number")} inputMode="numeric" placeholder="4471" /></F>
+        <F label="Company (optional)"><input value={f.label} onChange={u("label")} placeholder="Indian Oil, HP…" /></F>
       </div>
-      <F label="Which company (optional)"><input value={f.label} onChange={u("label")} placeholder="Indian Oil, HP…" /></F>
-      <button className="vz-btn" disabled={!f.vehicleId}
-        onClick={() => onSave({ ...f, id: f.id || uid(), balance: +f.balance || 0, balanceAt: today() })}>
+      <div className="vz-2">
+        <F label="Balance on it today ₹"><input type="number" value={f.balance} onChange={u("balance")} inputMode="numeric" /></F>
+        <F label="Usual van (optional)">
+          <select value={f.vehicleId} onChange={u("vehicleId")}>
+            <option value="">— not tied to a van —</option>
+            {(db.vehicles || []).map(v => <option key={v.id} value={v.id}>{v.plate}</option>)}
+          </select>
+        </F>
+      </div>
+      <div className="vz-meta" style={{ marginTop:-4 }}>
+        Cards are a shared pool — on the day sheet you pick which card a van is using that day. "Usual van" is just an optional default.
+      </div>
+      <button className="vz-btn" disabled={!numOk}
+        onClick={() => onSave({ ...f, id: f.id || uid(), number: String(f.number).trim(), balance: +f.balance || 0, balanceAt: today() })}>
         Save card
       </button>
       {init && <button className="vz-btn warn" onClick={() => { if (window.confirm("Remove this card? The recharges already recorded stay.")) onDelete(init.id); }}>Remove card</button>}
@@ -12912,10 +12919,58 @@ function VibeCRM() {
     return (
       <>
         <div className="vz-seg" style={{ marginBottom:10 }}>
-          <button data-on={fieldView !== "inventory" ? "1" : "0"} onClick={() => setFieldView("photos")}>Photo evidence</button>
+          <button data-on={(fieldView !== "inventory" && fieldView !== "ops") ? "1" : "0"} onClick={() => setFieldView("photos")}>Photo evidence</button>
           <button data-on={fieldView === "inventory" ? "1" : "0"} onClick={() => setFieldView("inventory")}>Materials &amp; stock</button>
+          <button data-on={fieldView === "ops" ? "1" : "0"} onClick={() => setFieldView("ops")}>Cards &amp; drivers</button>
         </div>
-        {fieldView === "inventory" ? <InventoryView /> : <>
+        {fieldView === "ops" ? (
+          <>
+            <div className="vz-eyebrow">Petrol cards</div>
+            <div className="vz-meta" style={{ marginTop:0 }}>A shared pool of fuel cards. On the day sheet you pick which card a van is using.</div>
+            {(db.fuelCards || []).length === 0 && <Empty head="No petrol cards yet" sub="Add each card — its number and what is on it." />}
+            {(db.fuelCards || []).map(c => {
+              const veh = vehOf(c.vehicleId);
+              return (
+                <div className="vz-card" key={c.id} style={{ marginBottom:6, cursor:"pointer" }}
+                  onClick={() => setSheet({ type:"fuelcard", data:c, returnTo:"field" })}>
+                  <div className="vz-row">
+                    <div style={{ minWidth:0 }}>
+                      <div className="vz-title" style={{ fontFamily:"var(--mono)" }}>{c.number ? "Card " + c.number : "no number"}</div>
+                      <div className="vz-meta">{c.label || "no company"}{veh ? " · usual van " + veh.plate : ""}</div>
+                    </div>
+                    <div className="vz-money" style={{ fontSize:15 }}>{inr(cardBalance(c))}</div>
+                  </div>
+                </div>
+              );
+            })}
+            <button className="vz-btn alt" onClick={() => setSheet({ type:"fuelcard", returnTo:"field" })}>+ Add petrol card</button>
+
+            <div className="vz-eyebrow" style={{ marginTop:14 }}>Drivers &amp; licences</div>
+            <div className="vz-meta" style={{ marginTop:0 }}>Each driver with their licence front &amp; back. On the day sheet you pick the driver and see their licence status.</div>
+            {(db.drivers || []).filter(d => String(d.active) !== "0").length === 0 && <Empty head="No drivers yet" sub="Add each driver with their licence front &amp; back." />}
+            {(db.drivers || []).filter(d => String(d.active) !== "0").map(d => {
+              const hasPhotos = (d.dlFrontId || d.dlFrontUrl) && (d.dlBackId || d.dlBackUrl);
+              const left = daysTo(d.dlExpiry);
+              const st = (!d.dl || !d.dlExpiry || !hasPhotos) ? { c:"c-red", t:"licence incomplete" }
+                : left < 0 ? { c:"c-red", t:"licence expired" }
+                : left <= 30 ? { c:"c-yellow", t:"expires " + dmy(d.dlExpiry) }
+                : { c:"c-green", t:"valid · " + dmy(d.dlExpiry) };
+              return (
+                <div className="vz-card" key={d.id} style={{ marginBottom:6, cursor:"pointer" }}
+                  onClick={() => setSheet({ type:"driver", data:d })}>
+                  <div className="vz-row">
+                    <div style={{ minWidth:0 }}>
+                      <div className="vz-title">{d.name}</div>
+                      <div className="vz-meta">{d.dl ? "DL " + d.dl : "no licence no."}{d.phone ? " · " + d.phone : ""}</div>
+                    </div>
+                    <Chip c={st.c}>{st.t}</Chip>
+                  </div>
+                </div>
+              );
+            })}
+            <button className="vz-btn alt" onClick={() => setSheet({ type:"driver" })}>+ Add driver</button>
+          </>
+        ) : fieldView === "inventory" ? <InventoryView /> : <>
         {db.proofs.length > 0 && (
           <div className="vz-grid" style={{ marginBottom:10 }}>
             <IconStat icon="camera" label="Photos on file" value={db.proofs.length} sub="geo-stamped" />
@@ -14935,11 +14990,14 @@ function VibeCRM() {
           onBalance={(c) => setSheet({ type:"fueltxn", data:c, kind:"reading" })}
           onSetThreshold={(n) => { setSetting("fuelLow", n); setToast("Low-balance threshold saved"); }} />
       )}
-      {sheet?.type === "fuelcard" && (
-        <FuelCardForm init={sheet.data} db={db} vehOf={vehOf} onClose={() => setSheet({ type:"fuel" })}
-          onSave={(x) => { put("fuelCards", x); setSheet({ type:"fuel" }); setToast("Card saved"); }}
-          onDelete={(id) => { drop("fuelCards", id); setSheet({ type:"fuel" }); setToast("Card removed"); }} />
-      )}
+      {sheet?.type === "fuelcard" && (() => {
+        const back = () => setSheet(sheet.returnTo === "field" ? null : { type:"fuel" });
+        return (
+        <FuelCardForm init={sheet.data} db={db} vehOf={vehOf} onClose={back}
+          onSave={(x) => { put("fuelCards", x); back(); setToast("Card saved"); }}
+          onDelete={(id) => { drop("fuelCards", id); back(); setToast("Card removed"); }} />
+        );
+      })()}
       {sheet?.type === "fueltxn" && (
         <FuelTxnForm card={sheet.data} vehOf={vehOf} kind={sheet.kind} onClose={() => setSheet({ type:"fuel" })}
           onSave={(t) => { rechargeCard(sheet.data, t); setSheet({ type:"fuel" }); }} />
