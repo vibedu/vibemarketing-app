@@ -4247,6 +4247,24 @@ function DaySheet({ db, put, drop, onOpenExpense, onOpenLedger, onOpenKm }) {
   };
   const setClient = (v, clientId) => setField(v, { clientId });
   const drivers = (db.drivers || []).filter(d => String(d.active) !== "0");
+  const orders = db.orders || [];
+  const ACTIVE_STAGES = ["Confirmed", "Advance paid", "Running"];
+  // Campaigns to offer for a van: that client's campaigns if a client is picked,
+  // otherwise the live ones across all clients. Running first, newest first.
+  const campaignsFor = (clientId) => orders
+    .filter(o => (clientId ? o.vendorId === clientId : ACTIVE_STAGES.includes(o.stage)))
+    .sort((a, b) => (a.stage === "Running" ? -1 : b.stage === "Running" ? 1 : 0));
+  // Is this driver's licence on file and in date? Drives the badge on the day sheet.
+  const licenceStatus = (d) => {
+    if (!d) return null;
+    const hasPhotos = (d.dlFrontId || d.dlFrontUrl) && (d.dlBackId || d.dlBackUrl);
+    if (!d.dl || !d.dlExpiry || !hasPhotos) return { c: "c-red", t: "⚠ Licence file incomplete" };
+    const left = daysTo(d.dlExpiry);
+    if (left == null) return { c: "c-grey", t: "Licence on file" };
+    if (left < 0) return { c: "c-red", t: "⚠ Licence expired " + dmy(d.dlExpiry) };
+    if (left <= 30) return { c: "c-yellow", t: "⚠ Licence expires " + dmy(d.dlExpiry) + " · " + left + "d" };
+    return { c: "c-green", t: "✓ Licence valid · exp " + dmy(d.dlExpiry) };
+  };
 
   const outVans = vehicles.filter(isOut);
   const driversToday = new Set((db.attendance || []).filter(a => a.date === date && a.driverId).map(a => a.driverId));
@@ -4300,6 +4318,23 @@ function DaySheet({ db, put, drop, onOpenExpense, onOpenLedger, onOpenKm }) {
                     {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
                   </select>
                 </F>
+                <F label="Campaign">
+                  <select value={l.orderId || ""} onChange={e => {
+                    const o = orders.find(x => x.id === e.target.value);
+                    const patch = { orderId: e.target.value };
+                    if (o && !l.clientId) patch.clientId = o.vendorId;   // fill the client from the campaign
+                    setField(v, patch);
+                  }}>
+                    <option value="">&mdash; none / ad-hoc &mdash;</option>
+                    {campaignsFor(l.clientId).map(o => <option key={o.id} value={o.id}>{(o.title || "Campaign") + " · " + o.stage}</option>)}
+                  </select>
+                </F>
+                {l.orderId && (() => {
+                  const o = orders.find(x => x.id === l.orderId);
+                  if (!o) return null;
+                  const period = (o.dayWise || !o.start || !o.end) ? "day-wise / dates not set" : dmy(o.start) + " → " + dmy(o.end);
+                  return <div className="vz-meta" style={{ marginTop: -4, marginBottom: 8 }}>Campaign period: <b>{period}</b></div>;
+                })()}
                 <F label="Driver">
                   <select value={l.driverId || ""} onChange={e => {
                     const d = drvById(e.target.value);
@@ -4312,6 +4347,10 @@ function DaySheet({ db, put, drop, onOpenExpense, onOpenLedger, onOpenKm }) {
                     {drivers.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
                   </select>
                 </F>
+                {l.driverId && (() => {
+                  const st = licenceStatus(drvById(l.driverId));
+                  return st ? <div style={{ marginTop: -4, marginBottom: 8 }}><Chip c={st.c}>{st.t}</Chip></div> : null;
+                })()}
                 <F label="Location today">
                   <input value={l.location || ""} placeholder="where it ran — area / route"
                     onChange={e => setField(v, { location: e.target.value })} />
