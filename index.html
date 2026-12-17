@@ -13050,7 +13050,7 @@ function VibeCRM() {
       const pay = payables(db);
       const nCards = (db.fuelCards || []).length;
       const menu = [
-        { title:"Overview",              tint:"#2B6CB0", icon:"M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z", sub:"Balances, charts, campaign profit & forecast.", onClick:() => setFinView("overview") },
+        ...(perm.users ? [{ title:"Overview", tint:"#2B6CB0", icon:"M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z", sub:"Balances, charts, campaign profit & forecast.", onClick:() => setFinView("overview") }] : []),
         { title:"Daily ledger",          tint:"#2F855A", icon:"M4 5a2 2 0 0 1 2-2h12v18H6a2 2 0 0 1-2-2zM8 7h8M8 11h8M8 15h5", sub:"Money in & out / expenses, with the running total.", onClick:() => setSheet({ type:"ledger" }) },
         { title:"Day book",              tint:"#2C7A7B", icon:"M12 6c-1.5-1-4-1.5-6-1v12c2-.5 4.5 0 6 1 1.5-1 4-1.5 6-1V5c-2-.5-4.5 0-6 1zM12 6v12", sub: pendingVouchers > 0 ? pendingVouchers + " entr" + (pendingVouchers === 1 ? "y" : "ies") + " still to post." : "All posted for this month.", onClick:() => setSheet({ type:"daybook" }) },
         { title:"Pending from customers", tint:"#B7791F", icon:"M12 8v4l3 2M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z", sub: rec.rows.length === 0 ? "Every invoice settled." : inr(rec.total) + " · " + rec.rows.length + " invoice" + (rec.rows.length === 1 ? "" : "s") + (rec.overdue > 0 ? " · " + inr(rec.overdue) + " overdue" : ""), onClick:() => setSheet({ type:"receivables" }) },
@@ -13092,7 +13092,7 @@ function VibeCRM() {
 
     return (
       <>
-        {finView !== "overview" ? financeMenu : (
+        {(finView !== "overview" || !perm.users) ? financeMenu : (
           <>
             <button className="vz-btn alt" style={{ marginBottom:10 }} onClick={() => setFinView("menu")}>← Back to Finance</button>
         <div className="vz-eyebrow" style={{ marginTop:0 }}>Finance Dashboard</div>
@@ -14228,7 +14228,7 @@ function VibeCRM() {
             {k === "money" && tab === "money" && (
               <div className="vz-subnav">
                 {[
-                  { label:"Overview",               on: finView === "overview" && !sheet, go:() => { setFinView("overview"); setSheet(null); } },
+                  ...(perm.users ? [{ label:"Overview", on: finView === "overview" && !sheet, go:() => { setFinView("overview"); setSheet(null); } }] : []),
                   { label:"Daily ledger",           on: sheet?.type === "ledger",        go:() => setSheet({ type:"ledger" }) },
                   { label:"Day book",               on: sheet?.type === "daybook",       go:() => setSheet({ type:"daybook" }) },
                   { label:"Pending from customers", on: sheet?.type === "receivables",   go:() => setSheet({ type:"receivables" }) },
