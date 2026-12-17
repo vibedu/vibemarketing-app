@@ -4652,6 +4652,262 @@ function PaymentForm({ orders, vendors, paidOn, initOrderId, initKind, onSave, o
    edited at their own source — so this screen shows the whole picture without
    double-booking anything. Totals exclude nothing in range; filters narrow by
    period, direction and cash/bank. */
+
+/* Bank-statement importer for the Daily ledger. Reads an .xlsx/.xls/.csv the
+   user exported from their bank, lets them map which column is the date, the
+   narration and the money in/out, previews the result, then writes each row
+   straight into the ledger as a normal payment (in) or expense (out) — the
+   SAME synced kinds the manual form uses, so no backend change. The Excel
+   reader (SheetJS) is vendored in vendor/ and loaded only when needed. */
+const XLSX_SRC = "vendor/xlsx.full.min.js";
+const loadXlsx = () => new Promise((res, rej) => {
+  if (window.XLSX) return res(window.XLSX);
+  const s = document.createElement("script");
+  s.src = XLSX_SRC;
+  s.onload = () => (window.XLSX ? res(window.XLSX) : rej(new Error("reader")));
+  s.onerror = () => rej(new Error("Could not load the Excel reader. Check your connection, then try again."));
+  document.head.appendChild(s);
+});
+const padN = (n) => String(n).padStart(2, "0");
+// Parse a CSV string into rows, honouring quoted fields with commas / quotes.
+const parseCsvText = (text) => {
+  const rows = []; let row = []; let cur = ""; let q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) { if (c === '"') { if (text[i + 1] === '"') { cur += '"'; i++; } else q = false; } else cur += c; }
+    else if (c === '"') q = true;
+    else if (c === ",") { row.push(cur); cur = ""; }
+    else if (c === "\n") { row.push(cur); rows.push(row); row = []; cur = ""; }
+    else if (c !== "\r") cur += c;
+  }
+  if (cur !== "" || row.length) { row.push(cur); rows.push(row); }
+  return rows;
+};
+// Any messy date cell → YYYY-MM-DD (handles Excel serials, dd/mm/yyyy, yyyy-mm-dd).
+const cellToISO = (v) => {
+  if (v == null || v === "") return "";
+  if (typeof v === "number" && isFinite(v)) {
+    const d = new Date(Math.round((v - 25569) * 86400 * 1000));
+    if (!isNaN(d)) return d.getUTCFullYear() + "-" + padN(d.getUTCMonth() + 1) + "-" + padN(d.getUTCDate());
+  }
+  const s = String(v).trim();
+  let m = s.match(/^(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})/);
+  if (m) return m[1] + "-" + padN(m[2]) + "-" + padN(m[3]);
+  m = s.match(/^(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{2,4})/);
+  if (m) { let y = m[3]; if (y.length === 2) y = "20" + y; return y + "-" + padN(m[2]) + "-" + padN(m[1]); }
+  const d = new Date(s);
+  if (!isNaN(d)) return d.getFullYear() + "-" + padN(d.getMonth() + 1) + "-" + padN(d.getDate());
+  return "";
+};
+// Money cell → positive/negative number, tolerant of ₹, commas, spaces, (brackets)=negative.
+const cellToAmt = (v) => {
+  if (v == null || v === "") return 0;
+  let s = String(v).trim(); let neg = false;
+  if (/^\(.*\)$/.test(s)) { neg = true; s = s.slice(1, -1); }
+  if (/(^|\s)(dr|debit)\b/i.test(s)) neg = true;
+  const n = parseFloat(s.replace(/[^0-9.\-]/g, ""));
+  if (isNaN(n)) return 0;
+  return neg ? -Math.abs(n) : n;
+};
+
+function LedgerImport({ incomeCats, outCats, onAddIncome, onAddExpense, onDone }) {
+  const [rows, setRows] = useState(null);       // all rows (array of arrays)
+  const [headerIdx, setHeaderIdx] = useState(0);
+  const [fileName, setFileName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const [result, setResult] = useState(null);
+  const [split, setSplit] = useState(true);     // true = separate Debit/Credit cols
+  const [map, setMap] = useState({ date: -1, narr: -1, debit: -1, credit: -1, amount: -1 });
+  const [inCat, setInCat] = useState(incomeCats[0] || "Other income");
+  const [outCat, setOutCat] = useState("Other");
+  const [acct, setAcct] = useState("Bank transfer");
+  const fileRef = useRef(null);
+
+  const header = rows ? (rows[headerIdx] || []) : [];
+  const dataRows = rows ? rows.slice(headerIdx + 1) : [];
+
+  const guess = (cells, re) => cells.findIndex(c => re.test(String(c || "")));
+  const ingest = (allRows) => {
+    const clean = allRows.filter(r => r.some(c => String(c == null ? "" : c).trim() !== ""));
+    if (clean.length < 2) { setErr("That file has no rows I can read. Make sure it has a header row and at least one entry."); return; }
+    // Header = first row with 2+ non-empty cells.
+    let hi = clean.findIndex(r => r.filter(c => String(c == null ? "" : c).trim() !== "").length >= 2);
+    if (hi < 0) hi = 0;
+    const h = clean[hi];
+    const dbt = guess(h, /debit|withdraw|dr\b|paid|^out/i);
+    const crt = guess(h, /credit|deposit|cr\b|received|^in\b/i);
+    const amt = guess(h, /amount|value/i);
+    setRows(clean); setHeaderIdx(hi); setErr(""); setResult(null);
+    setSplit(dbt >= 0 && crt >= 0);
+    setMap({
+      date: guess(h, /date/i),
+      narr: guess(h, /narration|description|particular|details|remark|transaction|naration/i),
+      debit: dbt, credit: crt,
+      amount: amt >= 0 ? amt : (dbt < 0 && crt < 0 ? guess(h, /./) : -1),
+    });
+  };
+
+  const onFile = async (e) => {
+    const f = e.target.files && e.target.files[0];
+    if (!f) return;
+    setFileName(f.name); setBusy(true); setErr(""); setRows(null); setResult(null);
+    try {
+      if (/\.csv$/i.test(f.name)) {
+        const text = await f.text();
+        ingest(parseCsvText(text));
+      } else {
+        const XLSX = await loadXlsx();
+        const buf = await f.arrayBuffer();
+        const wb = XLSX.read(buf, { type: "array" });
+        const ws = wb.Sheets[wb.SheetNames[0]];
+        ingest(XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: "" }));
+      }
+    } catch (ex) {
+      setErr(ex && ex.message === "reader" ? "The Excel reader didn't load — try again, or save the file as CSV and import that." : (ex && ex.message) || "Could not read that file.");
+    }
+    setBusy(false);
+  };
+
+  // Build the entries the mapping produces (and count what gets skipped).
+  const built = React.useMemo(() => {
+    if (!rows) return { ok: [], skipped: 0 };
+    const ok = []; let skipped = 0;
+    dataRows.forEach(r => {
+      const date = map.date >= 0 ? cellToISO(r[map.date]) : "";
+      let kind, amount;
+      if (split) {
+        const cr = map.credit >= 0 ? Math.abs(cellToAmt(r[map.credit])) : 0;
+        const dr = map.debit >= 0 ? Math.abs(cellToAmt(r[map.debit])) : 0;
+        if (cr > 0) { kind = "in"; amount = cr; }
+        else if (dr > 0) { kind = "out"; amount = dr; }
+        else { skipped++; return; }
+      } else {
+        const a = map.amount >= 0 ? cellToAmt(r[map.amount]) : 0;
+        if (!a) { skipped++; return; }
+        kind = a > 0 ? "in" : "out"; amount = Math.abs(a);
+      }
+      const narration = map.narr >= 0 ? String(r[map.narr] == null ? "" : r[map.narr]).trim() : "";
+      if (!date || !(amount > 0)) { skipped++; return; }
+      ok.push({ date, kind, amount: Math.round(amount), narration });
+    });
+    return { ok, skipped };
+  }, [rows, headerIdx, map, split]);
+
+  const doImport = () => {
+    setBusy(true);
+    let inN = 0, outN = 0, blocked = 0;
+    built.ok.forEach(e => {
+      if (e.kind === "in") {
+        const r = onAddIncome({ id: uid(), orderId: null, ledgerIncome: true, date: e.date, amount: e.amount, mode: acct, cat: inCat, note: e.narration, ref: "", tds: 0 });
+        r === false ? blocked++ : inN++;
+      } else {
+        const r = onAddExpense({ id: uid(), date: e.date, amount: e.amount, mode: acct, cat: outCat, note: e.narration, gstPaid: 0, vehicleId: "", orderId: "", supplierId: "" });
+        r === false ? blocked++ : outN++;
+      }
+    });
+    setBusy(false);
+    setResult({ inN, outN, blocked });
+  };
+
+  const colOpts = (sel, onPick, allowNone) => (
+    <select value={sel} onChange={e => onPick(+e.target.value)}>
+      {allowNone && <option value={-1}>— none —</option>}
+      {header.map((c, i) => <option key={i} value={i}>{String(c || "").trim() || ("Column " + (i + 1))}</option>)}
+    </select>
+  );
+
+  if (result) {
+    return (
+      <div className="vz-card" style={{ maxWidth: 520 }}>
+        <div className="vz-eyebrow" style={{ marginTop: 0 }}>Import complete</div>
+        <div className="vz-title" style={{ marginBottom: 6 }}>{result.inN + result.outN} entr{result.inN + result.outN === 1 ? "y" : "ies"} added</div>
+        <div className="vz-meta">Money in: {result.inN} · Money out: {result.outN}{result.blocked ? " · " + result.blocked + " skipped (inside a filed GST period)" : ""}</div>
+        <button className="vz-btn" style={{ marginTop: 12 }} onClick={onDone}>Back to the ledger</button>
+      </div>
+    );
+  }
+
+  return (
+    <div>
+      <div className="vz-inline" style={{ justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+        <div className="vz-eyebrow" style={{ margin: 0 }}>Import from bank statement</div>
+        <button className="vz-chip c-grey" onClick={onDone}>← Back to ledger</button>
+      </div>
+
+      <div className="vz-card" style={{ background: "#F7F9FC", borderColor: "#DCE4F0", maxWidth: 640 }}>
+        <div className="vz-meta" style={{ marginTop: 0 }}>
+          Export your bank statement as <b>Excel (.xlsx)</b> or <b>CSV</b>, then choose it here. You'll pick which
+          columns are the date, the narration and the money in/out, see a preview, and import them all in one go.
+        </div>
+        <input ref={fileRef} type="file" accept=".xlsx,.xls,.csv" style={{ display: "none" }} onChange={onFile} />
+        <button className="vz-btn" style={{ marginTop: 10 }} disabled={busy} onClick={() => fileRef.current && fileRef.current.click()}>
+          {busy ? "Reading…" : (fileName ? "Choose a different file" : "Choose Excel / CSV file")}
+        </button>
+        {fileName && <div className="vz-meta" style={{ marginTop: 6 }}>Selected: <b>{fileName}</b></div>}
+        {err && <div className="vz-meta" style={{ marginTop: 6, color: "#B4262A" }}>{err}</div>}
+      </div>
+
+      {rows && (
+        <>
+          <div className="vz-card" style={{ maxWidth: 640 }}>
+            <div className="vz-eyebrow" style={{ marginTop: 0 }}>Match the columns</div>
+            <div className="vz-2">
+              <F label="Date column">{colOpts(map.date, v => setMap({ ...map, date: v }))}</F>
+              <F label="Narration column">{colOpts(map.narr, v => setMap({ ...map, narr: v }), true)}</F>
+            </div>
+            <div className="vz-inline" style={{ gap: 8, margin: "4px 0 8px" }}>
+              <button className={"vz-chip " + (split ? "c-blue" : "c-grey")} onClick={() => setSplit(true)}>Separate Debit &amp; Credit</button>
+              <button className={"vz-chip " + (!split ? "c-blue" : "c-grey")} onClick={() => setSplit(false)}>One Amount column</button>
+            </div>
+            {split ? (
+              <div className="vz-2">
+                <F label="Money OUT (Debit/Withdrawal)">{colOpts(map.debit, v => setMap({ ...map, debit: v }), true)}</F>
+                <F label="Money IN (Credit/Deposit)">{colOpts(map.credit, v => setMap({ ...map, credit: v }), true)}</F>
+              </div>
+            ) : (
+              <>
+                <F label="Amount column">{colOpts(map.amount, v => setMap({ ...map, amount: v }))}</F>
+                <div className="vz-meta">A positive amount is treated as money in, a negative amount as money out.</div>
+              </>
+            )}
+            <div className="vz-2" style={{ marginTop: 6 }}>
+              <F label="Put money-in under category"><select value={inCat} onChange={e => setInCat(e.target.value)}>{incomeCats.map(c => <option key={c}>{c}</option>)}</select></F>
+              <F label="Put money-out under category"><select value={outCat} onChange={e => setOutCat(e.target.value)}>{outCats.map(c => <option key={c}>{c}</option>)}</select></F>
+            </div>
+            <F label="Account these came through"><select value={acct} onChange={e => setAcct(e.target.value)}>{["Bank transfer", "UPI", "Cash", "Cheque", "Card"].map(m => <option key={m}>{m}</option>)}</select></F>
+          </div>
+
+          <div className="vz-inline" style={{ justifyContent: "space-between", alignItems: "center", margin: "4px 0 6px" }}>
+            <div className="vz-eyebrow" style={{ margin: 0 }}>Preview <span className="vz-chip c-grey" style={{ marginLeft: 4 }}>{built.ok.length} to import</span></div>
+            {built.skipped > 0 && <div className="vz-meta" style={{ margin: 0 }}>{built.skipped} row{built.skipped === 1 ? "" : "s"} skipped (no date/amount)</div>}
+          </div>
+          <div className="vz-card" style={{ padding: 0, overflowX: "auto", maxWidth: 640 }}>
+            <table className="vz-ltable">
+              <thead><tr><th>Date</th><th>Type</th><th className="num">Amount</th><th>Narration</th></tr></thead>
+              <tbody>
+                {built.ok.slice(0, 15).map((e, i) => (
+                  <tr key={i}>
+                    <td style={{ whiteSpace: "nowrap", color: "#5A6579" }}>{dmy(e.date)}</td>
+                    <td><span className={"vz-chip " + (e.kind === "in" ? "c-green" : "c-red")}>{e.kind === "in" ? "In" : "Out"}</span></td>
+                    <td className="num" style={{ color: e.kind === "in" ? "#178951" : "#E5484D", fontWeight: 700 }}>{e.kind === "in" ? "+" : "−"}{inr(e.amount)}</td>
+                    <td style={{ color: "#5A6579", minWidth: 160 }}>{e.narration || "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {built.ok.length > 15 && <div className="vz-meta">…and {built.ok.length - 15} more.</div>}
+          <button className="vz-btn" style={{ marginTop: 12, maxWidth: 640 }} disabled={busy || built.ok.length === 0} onClick={doImport}>
+            {busy ? "Importing…" : "Import " + built.ok.length + " entr" + (built.ok.length === 1 ? "y" : "ies") + " into the ledger"}
+          </button>
+          <div className="vz-meta" style={{ marginBottom: 8 }}>Campaign receipts &amp; payroll already appear automatically — don't re-import those rows.</div>
+        </>
+      )}
+    </div>
+  );
+}
+
 function LedgerSheet({ db, onClose, onAddIncome, onAddExpense, onRemove, onOpenOrder }) {
   const INCOME_CATS = ((db.settings && db.settings.ledgerIncomeCats) || [
     "Campaign payment", "Advance from customer", "Other income",
@@ -4663,6 +4919,7 @@ function LedgerSheet({ db, onClose, onAddIncome, onAddExpense, onRemove, onOpenO
   const [acct, setAcct] = useState("all");
   const [dir, setDir] = useState("both");
   const [confirmId, setConfirmId] = useState("");
+  const [importing, setImporting] = useState(false);
 
   const cats = f.type === "in" ? INCOME_CATS : OUT_CATS;
   const modes = f.type === "in" ? ["Cash", "Bank transfer", "UPI", "Cheque"] : ["Cash", "Petty cash", "UPI", "Bank transfer", "Card", "Cheque"];
@@ -4732,10 +4989,23 @@ function LedgerSheet({ db, onClose, onAddIncome, onAddExpense, onRemove, onOpenO
 
   const presetBtns = [["today", "Today"], ["week", "This week"], ["month", "This month"], ["fy", "This FY"], ["lastfy", "Last FY"], ["all", "All time"]];
 
+  if (importing) {
+    return (
+      <Sheet title="Daily ledger" onClose={onClose}>
+        <LedgerImport incomeCats={INCOME_CATS} outCats={OUT_CATS}
+          onAddIncome={onAddIncome} onAddExpense={onAddExpense}
+          onDone={() => setImporting(false)} />
+      </Sheet>
+    );
+  }
+
   return (
     <Sheet title="Daily ledger" onClose={onClose}>
       <div className="vz-card" style={{ background: "#F7F9FC", borderColor: "#DCE4F0" }}>
-        <div className="vz-eyebrow" style={{ marginTop: 0 }}>Add entry</div>
+        <div className="vz-inline" style={{ justifyContent: "space-between", alignItems: "center", marginBottom: 2 }}>
+          <div className="vz-eyebrow" style={{ marginTop: 0 }}>Add entry</div>
+          <button className="vz-chip c-blue" onClick={() => setImporting(true)}>⬆ Import from Excel</button>
+        </div>
         <div className="vz-inline" style={{ gap: 8, marginBottom: 9 }}>
           <button className={"vz-chip " + (f.type === "in" ? "c-green" : "c-grey")} onClick={() => switchType("in")}>Money in</button>
           <button className={"vz-chip " + (f.type === "out" ? "c-red" : "c-grey")} onClick={() => switchType("out")}>Money out</button>
