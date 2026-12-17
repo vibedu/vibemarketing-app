@@ -4332,8 +4332,19 @@ function DaySheet({ db, put, drop, onOpenExpense, onOpenLedger, onOpenKm }) {
                 {l.orderId && (() => {
                   const o = orders.find(x => x.id === l.orderId);
                   if (!o) return null;
-                  const period = (o.dayWise || !o.start || !o.end) ? "day-wise / dates not set" : dmy(o.start) + " → " + dmy(o.end);
-                  return <div className="vz-meta" style={{ marginTop: -4, marginBottom: 8 }}>Campaign period: <b>{period}</b></div>;
+                  if (o.dayWise || !o.start || !o.end)
+                    return <div className="vz-meta" style={{ marginTop: -4, marginBottom: 8 }}>Campaign period: <b>day-wise / dates not set</b></div>;
+                  const left = daysTo(o.end);
+                  const leftTxt = left > 0 ? left + (left === 1 ? " day left" : " days left")
+                    : left === 0 ? "ends today"
+                    : "ended " + (-left) + (left === -1 ? " day ago" : " days ago");
+                  const tone = left < 0 ? "c-red" : left <= 3 ? "c-yellow" : "c-green";
+                  return (
+                    <div className="vz-meta" style={{ marginTop: -4, marginBottom: 8, display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                      <span>Campaign period: <b>{dmy(o.start)} → {dmy(o.end)}</b></span>
+                      <Chip c={tone}>{leftTxt}</Chip>
+                    </div>
+                  );
                 })()}
                 <F label="Driver">
                   <select value={l.driverId || ""} onChange={e => {
