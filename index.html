@@ -12921,32 +12921,12 @@ function VibeCRM() {
         <div className="vz-seg" style={{ marginBottom:10 }}>
           <button data-on={(fieldView !== "inventory" && fieldView !== "ops") ? "1" : "0"} onClick={() => setFieldView("photos")}>Photo evidence</button>
           <button data-on={fieldView === "inventory" ? "1" : "0"} onClick={() => setFieldView("inventory")}>Materials &amp; stock</button>
-          <button data-on={fieldView === "ops" ? "1" : "0"} onClick={() => setFieldView("ops")}>Cards &amp; drivers</button>
+          <button data-on={fieldView === "ops" ? "1" : "0"} onClick={() => setFieldView("ops")}>Drivers</button>
         </div>
         {fieldView === "ops" ? (
           <>
-            <div className="vz-eyebrow">Petrol cards</div>
-            <div className="vz-meta" style={{ marginTop:0 }}>A shared pool of fuel cards. On the day sheet you pick which card a van is using.</div>
-            {(db.fuelCards || []).length === 0 && <Empty head="No petrol cards yet" sub="Add each card — its number and what is on it." />}
-            {(db.fuelCards || []).map(c => {
-              const veh = vehOf(c.vehicleId);
-              return (
-                <div className="vz-card" key={c.id} style={{ marginBottom:6, cursor:"pointer" }}
-                  onClick={() => setSheet({ type:"fuelcard", data:c, returnTo:"field" })}>
-                  <div className="vz-row">
-                    <div style={{ minWidth:0 }}>
-                      <div className="vz-title" style={{ fontFamily:"var(--mono)" }}>{c.number ? "Card " + c.number : "no number"}</div>
-                      <div className="vz-meta">{c.label || "no company"}{veh ? " · usual van " + veh.plate : ""}</div>
-                    </div>
-                    <div className="vz-money" style={{ fontSize:15 }}>{inr(cardBalance(c))}</div>
-                  </div>
-                </div>
-              );
-            })}
-            <button className="vz-btn alt" onClick={() => setSheet({ type:"fuelcard", returnTo:"field" })}>+ Add petrol card</button>
-
-            <div className="vz-eyebrow" style={{ marginTop:14 }}>Drivers &amp; licences</div>
-            <div className="vz-meta" style={{ marginTop:0 }}>Each driver with their licence front &amp; back. On the day sheet you pick the driver and see their licence status.</div>
+            <div className="vz-eyebrow">Drivers &amp; licences</div>
+            <div className="vz-meta" style={{ marginTop:0 }}>Each driver with their licence front &amp; back. On the day sheet you pick the driver and see their licence status. Petrol cards are managed in Finance → Petrol cards.</div>
             {(db.drivers || []).filter(d => String(d.active) !== "0").length === 0 && <Empty head="No drivers yet" sub="Add each driver with their licence front &amp; back." />}
             {(db.drivers || []).filter(d => String(d.active) !== "0").map(d => {
               const hasPhotos = (d.dlFrontId || d.dlFrontUrl) && (d.dlBackId || d.dlBackUrl);
