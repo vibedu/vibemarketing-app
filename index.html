@@ -3492,11 +3492,17 @@ const MiniBarChart = ({ cols, barColor }) => {
 
 /* ---------------------------- forms ---------------------------- */
 const CUSTDOC_TYPES = ["GST certificate", "PAN card", "Agreement / contract", "Purchase order", "Address proof", "Other"];
-/* Sales — new clients this month, and how many came from the sales team.
-   Its own component (own hook scope) because it keeps a month selector; the
-   screen functions called inline (Home/Money/…) must stay hook-free. */
-function SalesSummary({ db, onOpenClient }) {
-  const [mth, setMth] = React.useState(() => localDay().slice(0, 7));
+/* Sales — new clients (month + year), daily client meetings and conversions
+   (read from the lead "Meeting" activity log), and a day planner for visits
+   (lead.visitAt, an existing synced kind — no backend change). Its own
+   component (own hook scope) because it keeps selectors; the screen functions
+   called inline (Home/Money/…) must stay hook-free. */
+function SalesSummary({ db, onOpenClient, onOpenLead, onPlanVisit, onMarkMet }) {
+  const [mth, setMth]   = React.useState(() => localDay().slice(0, 7));
+  const [planDay, setPlanDay] = React.useState(() => today());
+  const [addOpen, setAddOpen] = React.useState(false);
+  const [q, setQ] = React.useState("");
+  const y = mth.slice(0, 4);
   // The sales team is the CRM salespeople; a client counts as "from the team"
   // when whoever added it signs in with one of those emails (name as fallback).
   const teamList = (crmCfgOf(db).team || []).filter(t => t.email || t.name);
@@ -3507,18 +3513,49 @@ function SalesSummary({ db, onOpenClient }) {
     const nm = String(v.addedBy || "").trim().toLowerCase();
     return (!!em && teamEmails.has(em)) || (!!nm && teamNames.has(nm));
   };
+
+  // ---- new clients (month + year) ----
   const all = db.vendors || [];
   const dated = all.filter(v => v.created);
   const monthClients = dated.filter(v => localDay(v.created).slice(0, 7) === mth)
     .sort((a, b) => String(b.created).localeCompare(String(a.created)));
   const salesClients = monthClients.filter(fromSales);
-  const bySales = {};
-  salesClients.forEach(v => { const key = v.addedBy || v.addedByEmail || "—"; bySales[key] = (bySales[key] || 0) + 1; });
-  const salesRows = Object.entries(bySales).sort((a, b) => b[1] - a[1]);
+  const yearClients = dated.filter(v => localDay(v.created).slice(0, 4) === y);
+  const yearSales = yearClients.filter(fromSales);
   const undated = all.length - dated.length;
   const monthLabel = (() => { try { return new Date(mth + "-01T12:00:00Z").toLocaleDateString("en-IN", { month:"long", year:"numeric" }); } catch (e) { return mth; } })();
+
+  // ---- leads, meetings, conversions ----
+  const leads = db.leads || [];
+  const leadById = {}; leads.forEach(l => { leadById[l.id] = l; });
+  const leadName = (l) => (l && (l.company || l.person)) || "—";
+  const ownerOf = (l) => (l && (l.ownerName || "")) || "Unassigned";
+  const isConverted = (l) => !!l && (!!l.vendorId || l.stage === "Converted / booked" || l.stage === "Campaign completed");
+  const meetingActs = (db.leadActs || []).filter(a => a.type === "Meeting");
+  const todayStr = today();
+  const metToday = new Set(meetingActs.filter(a => localDay(a.at) === todayStr).map(a => a.leadId));
+  const monthMeetActs = meetingActs.filter(a => localDay(a.at).slice(0, 7) === mth);
+  const metMonth = new Set(monthMeetActs.map(a => a.leadId));
+  const meetDays = new Set(monthMeetActs.map(a => localDay(a.at)));
+  const avgPerDay = meetDays.size ? (metMonth.size / meetDays.size) : 0;   // distinct clients per active day
+  const convertedMet = [...metMonth].map(id => leadById[id]).filter(l => isConverted(l));
+
+  // ---- day planner (lead.visitAt) ----
+  const plannedForDay = leads.filter(l => l.visitAt && localDay(l.visitAt) === planDay)
+    .sort((a, b) => leadName(a).localeCompare(leadName(b)));
+  const missed = leads.filter(l => l.visitAt && localDay(l.visitAt) < todayStr && !isConverted(l))
+    .sort((a, b) => String(a.visitAt).localeCompare(String(b.visitAt)));
+  const plannedIds = new Set(plannedForDay.map(l => l.id));
+  const qq = q.trim().toLowerCase();
+  const candidates = !addOpen ? [] : leads
+    .filter(l => LEAD_OPEN(l) && !plannedIds.has(l.id))
+    .filter(l => !qq || (leadName(l).toLowerCase().includes(qq) || String(l.phone || "").includes(qq)))
+    .slice(0, 8);
+  const planLabel = (() => { try { return new Date(planDay + "T12:00:00Z").toLocaleDateString("en-IN", { weekday:"short", day:"numeric", month:"short" }); } catch (e) { return planDay; } })();
+
   return (
     <>
+      {/* ---------- New clients ---------- */}
       <div className="vz-inline" style={{ justifyContent:"space-between", alignItems:"center", marginBottom:10, flexWrap:"wrap", gap:8 }}>
         <div className="vz-eyebrow" style={{ marginTop:0 }}>New clients</div>
         <label className="vz-inline" style={{ gap:6, alignItems:"center" }}>
@@ -3530,43 +3567,114 @@ function SalesSummary({ db, onOpenClient }) {
         <IconStat icon="vendor" c="blue" label="New clients this month" value={monthClients.length} sub={monthLabel} />
         <IconStat icon="trendUp" c="green" label="From the sales team" value={salesClients.length}
           sub={monthClients.length ? Math.round(salesClients.length / monthClients.length * 100) + "% of new clients" : "no new clients yet"} />
+        <IconStat icon="calendar" c="orange" label={"New clients in " + y} value={yearClients.length} sub={"year to date"} />
+        <IconStat icon="user" label={"From the team in " + y} value={yearSales.length}
+          sub={yearClients.length ? Math.round(yearSales.length / yearClients.length * 100) + "% this year" : "none yet"} />
       </div>
 
-      {salesRows.length > 0 && (
-        <div className="vz-card" style={{ marginBottom:10 }}>
-          <div className="vz-eyebrow" style={{ marginTop:0 }}>New clients by salesperson · {monthLabel}</div>
-          {salesRows.map(([name, n]) => (
-            <div className="vz-kv" key={name}><span>{name}</span><b>{n}</b></div>
+      {monthClients.length > 0 && (
+        <details className="vz-card" style={{ marginBottom:10 }}>
+          <summary style={{ fontWeight:700, cursor:"pointer" }}>New this month · {monthClients.length}</summary>
+          <div className="vz-cards" style={{ marginTop:8 }}>
+            {monthClients.map(v => (
+              <button className="vz-card vz-tapcard" key={v.id} onClick={() => onOpenClient(v)}>
+                <div style={{ fontWeight:700 }}>{v.name}</div>
+                <div className="vz-meta" style={{ marginTop:2 }}>
+                  {dmy(localDay(v.created))}{v.addedBy ? " · added by " + v.addedBy : ""}{fromSales(v) ? " · sales team" : ""}
+                </div>
+              </button>
+            ))}
+          </div>
+        </details>
+      )}
+      {undated > 0 && (
+        <div className="vz-meta" style={{ marginBottom:14 }}>
+          {undated} older client{undated === 1 ? "" : "s"} added before client dates were recorded — not counted above.
+        </div>
+      )}
+
+      {/* ---------- Meetings & conversions ---------- */}
+      <div className="vz-eyebrow">Client meetings · {monthLabel}</div>
+      <div className="vz-grid" style={{ marginBottom:10 }}>
+        <IconStat icon="user" c="blue" label="Met today" value={metToday.size} sub="clients met today" />
+        <IconStat icon="order" label="Met this month" value={metMonth.size} sub={meetDays.size ? "~" + avgPerDay.toFixed(1) + " a day" : "no meetings yet"} />
+        <IconStat icon="check" c="green" label="Converted" value={convertedMet.length} sub={metMonth.size ? Math.round(convertedMet.length / metMonth.size * 100) + "% of those met" : "—"} />
+      </div>
+      {convertedMet.length > 0 && (
+        <div className="vz-card" style={{ marginBottom:14 }}>
+          <div className="vz-eyebrow" style={{ marginTop:0 }}>Converted after a meeting · {monthLabel}</div>
+          {convertedMet.map(l => (
+            <button className="vz-kv vz-tapcard" key={l.id} style={{ width:"100%", textAlign:"left", background:"none", border:0, padding:"6px 0", cursor:"pointer" }} onClick={() => onOpenLead(l.id)}>
+              <span>{leadName(l)}<span className="vz-meta"> · {ownerOf(l)}</span></span>
+              <b><span className="vz-chip c-green">converted</span></b>
+            </button>
           ))}
         </div>
       )}
+      {meetingActs.length === 0 && (
+        <div className="vz-meta" style={{ marginBottom:14 }}>
+          Meetings come from the "Meeting" activity salespeople log on a lead (Leads → open a lead → log a follow-up). Marking a planned visit "Met" below logs one automatically.
+        </div>
+      )}
 
-      {monthClients.length === 0
-        ? <Empty head={"No new clients in " + monthLabel}
-            sub={undated > 0 ? "Clients added before this update aren't dated, so they're not counted. New clients from now on will show here." : "New clients you add will show up here."} />
-        : (
-          <>
-            <div className="vz-eyebrow">New this month · {monthClients.length}</div>
-            <div className="vz-cards">
-              {monthClients.map(v => (
-                <button className="vz-card vz-tapcard" key={v.id} onClick={() => onOpenClient(v)}>
-                  <div style={{ fontWeight:700 }}>{v.name}</div>
-                  <div className="vz-meta" style={{ marginTop:2 }}>
-                    {dmy(localDay(v.created))}
-                    {v.addedBy ? " · added by " + v.addedBy : ""}
-                    {fromSales(v) ? " · sales team" : ""}
-                  </div>
+      {/* ---------- Day planner ---------- */}
+      <div className="vz-inline" style={{ justifyContent:"space-between", alignItems:"center", marginBottom:10, flexWrap:"wrap", gap:8 }}>
+        <div className="vz-eyebrow" style={{ marginTop:0 }}>Day planner</div>
+        <label className="vz-inline" style={{ gap:6, alignItems:"center" }}>
+          <span className="vz-meta" style={{ marginTop:0 }}>Day</span>
+          <input type="date" value={planDay} onChange={e => setPlanDay(e.target.value || today())} style={{ maxWidth:170 }} />
+        </label>
+      </div>
+
+      {missed.length > 0 && (
+        <div className="vz-card" style={{ marginBottom:10, background:"#FFF6EC" }}>
+          <div className="vz-inline" style={{ justifyContent:"space-between", alignItems:"center" }}>
+            <span style={{ fontWeight:700 }}>{missed.length} missed visit{missed.length === 1 ? "" : "s"}</span>
+            <button className="vz-chip c-blue" onClick={() => missed.forEach(l => onPlanVisit(l, today()))}>Roll all to today</button>
+          </div>
+          <div className="vz-meta" style={{ marginTop:2 }}>Planned before today and not marked met.</div>
+        </div>
+      )}
+
+      <div className="vz-card" style={{ marginBottom:10 }}>
+        <div className="vz-inline" style={{ justifyContent:"space-between", alignItems:"center" }}>
+          <span style={{ fontWeight:700 }}>Visits for {planLabel} · {plannedForDay.length}</span>
+          <button className="vz-chip c-blue" onClick={() => { setAddOpen(o => !o); setQ(""); }}>{addOpen ? "Close" : "+ Add client"}</button>
+        </div>
+
+        {addOpen && (
+          <div style={{ marginTop:8 }}>
+            <input value={q} onChange={e => setQ(e.target.value)} placeholder="Search a lead by name or phone…" style={{ width:"100%" }} />
+            <div className="vz-cards" style={{ marginTop:6 }}>
+              {candidates.length === 0 && <div className="vz-meta">{qq ? "No open leads match." : "Type to find a lead, or create it in Leads first."}</div>}
+              {candidates.map(l => (
+                <button className="vz-card vz-tapcard" key={l.id} onClick={() => { onPlanVisit(l, planDay); setQ(""); }}>
+                  <div style={{ fontWeight:700 }}>{leadName(l)}</div>
+                  <div className="vz-meta" style={{ marginTop:2 }}>{l.phone || ""}{l.phone && ownerOf(l) ? " · " : ""}{ownerOf(l)} · {l.stage}</div>
                 </button>
               ))}
             </div>
-          </>
+          </div>
         )}
 
-      {undated > 0 && monthClients.length > 0 && (
-        <div className="vz-meta" style={{ marginTop:10 }}>
-          {undated} older client{undated === 1 ? "" : "s"} added before client dates were recorded — not counted in the monthly figures above.
-        </div>
-      )}
+        {plannedForDay.length === 0
+          ? <div className="vz-meta" style={{ marginTop:8 }}>No visits planned for {planLabel}. Use “+ Add client” to plan some.</div>
+          : (
+            <div style={{ marginTop:8 }}>
+              {plannedForDay.map(l => (
+                <div className="vz-kv" key={l.id} style={{ alignItems:"center" }}>
+                  <button className="vz-tapcard" style={{ background:"none", border:0, textAlign:"left", padding:0, cursor:"pointer", flex:1 }} onClick={() => onOpenLead(l.id)}>
+                    {leadName(l)}<span className="vz-meta"> · {ownerOf(l)}{l.phone ? " · " + l.phone : ""}</span>
+                  </button>
+                  <span className="vz-inline" style={{ gap:6 }}>
+                    <button className="vz-chip c-green" onClick={() => onMarkMet(l)}>Met</button>
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+      </div>
+      <div className="vz-meta">Marking a visit “Met” logs a Meeting on that lead and clears it from the plan — so it counts in “Met today” above.</div>
     </>
   );
 }
@@ -14970,7 +15078,16 @@ function VibeCRM() {
         {mode === "manager" && tab === "fleet" && Fleet()}
         {mode === "manager" && tab === "money" && Money()}
         {mode === "manager" && tab === "sales" && perm.users && (
-          <SalesSummary db={db} onOpenClient={(v) => { setTab("vendors"); setSheet({ type:"vendor", data:v }); }} />
+          <SalesSummary db={db}
+            onOpenClient={(v) => { setTab("vendors"); setSheet({ type:"vendor", data:v }); }}
+            onOpenLead={(id) => { setTab("leads"); setSheet({ type:"leadview", id }); }}
+            onPlanVisit={(l, day) => { put("leads", { ...l, visitAt: day, lastTouch: new Date().toISOString() }); setToast("Added to the plan"); }}
+            onMarkMet={(l) => {
+              const now = new Date().toISOString();
+              addAct(l, { type:"Meeting", note:"Visited (from day planner)" });
+              put("leads", { ...l, visitAt:"", lastContact: now, lastTouch: now });
+              setToast("Marked met — meeting logged");
+            }} />
         )}
         {mode === "manager" && tab === "daysheet" && (
           <DaySheet db={db} put={put} drop={drop}
