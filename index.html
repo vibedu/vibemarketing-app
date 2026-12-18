@@ -4395,7 +4395,8 @@ function DaySheet({ db, put, drop, onOpenExpense, onOpenLedger, onOpenKm }) {
 
   const todayExp = (db.expenses || []).filter(e => String(e.date || "").slice(0, 10) === date);
   const expTotal = todayExp.reduce((s, e) => s + (+e.amount || 0), 0);
-  const cashIn = (db.payments || []).filter(p => String(p.date || "").slice(0, 10) === date).reduce((s, p) => s + (+p.amount || 0), 0);
+  const rentTotal = outVans.reduce((s, v) => { const rl = logsByVeh[v.id] || {}; return s + (rl.mode === "rent" ? (+rl.rentAmount || 0) : 0); }, 0);
+  const cashIn = (db.payments || []).filter(p => String(p.date || "").slice(0, 10) === date).reduce((s, p) => s + (+p.amount || 0), 0) + rentTotal;
   const payrunOut = (db.payruns || []).filter(p => p.status === "paid" && String(p.paidOn || "").slice(0, 10) === date).reduce((s, p) => s + (+p.total || 0), 0);
   const driverPayTotal = outVans.reduce((s, v) => s + (+((logsByVeh[v.id] || {}).driverPay) || 0), 0);
   const cashOut = expTotal + payrunOut + driverPayTotal;
@@ -4411,6 +4412,7 @@ function DaySheet({ db, put, drop, onOpenExpense, onOpenLedger, onOpenKm }) {
         <div className="vz-stat"><i>Vans out</i><b style={{ fontSize:18 }}>{outVans.length}</b><small>of {vehicles.length}</small></div>
         <div className="vz-stat"><i>Drivers active</i><b style={{ fontSize:18 }}>{driversToday.size}</b><small>on duty</small></div>
         <div className="vz-stat"><i>Expenses</i><b style={{ fontSize:18 }}>{inr(expTotal)}</b><small>{todayExp.length} today</small></div>
+        {rentTotal > 0 && <div className="vz-stat"><i>Rent collected</i><b style={{ fontSize:18 }}>{inr(rentTotal)}</b><small>today</small></div>}
         <div className="vz-stat"><i>Net cash</i><b style={{ fontSize:18, color: net >= 0 ? "#178951" : "#E5484D" }}>{inr(net)}</b><small>in &minus; out</small></div>
       </div>
 
@@ -4436,7 +4438,17 @@ function DaySheet({ db, put, drop, onOpenExpense, onOpenLedger, onOpenKm }) {
                   <button type="button" className={"vz-chip" + (l.mode === "rent" ? " c-blue" : "")} onClick={() => setField(v, { mode: "rent" })}>On rent</button>
                 </div>
                 {l.mode === "rent" ? (
-                  <div className="vz-meta">On rent today &mdash; van hired out, no campaign details needed.</div>
+                  <>
+                    <F label="Rented to (optional)">
+                      <input value={l.rentTo || ""} placeholder="who hired the van"
+                        onChange={e => setField(v, { rentTo: e.target.value })} />
+                    </F>
+                    <F label="Rent ₹ (today)">
+                      <input type="number" inputMode="numeric" value={l.rentAmount ?? ""} placeholder="0"
+                        onChange={e => setField(v, { rentAmount: e.target.value === "" ? "" : +e.target.value })} />
+                    </F>
+                    <div className="vz-meta">Van hired out &mdash; the rent counts in today&rsquo;s money in.</div>
+                  </>
                 ) : (<>
                 <F label="Running for (client)">
                   <select value={l.clientId || ""} onChange={e => setClient(v, e.target.value)}>
@@ -4578,7 +4590,7 @@ function DriverForm({ init, initRates, vehicles, pics, canEdit = true, canDel = 
   const backSrc = pics[f.dlBackId] || f.dlBackUrl;
   const phoneOk = String(f.phone || "").replace(/\D/g, "").length >= 10;
   // Opened from payroll to fix a wage or rate period: KYC gaps must not block that.
-  const ready = relaxed ? !!f.name.trim() : (f.name.trim() && phoneOk && String(f.refPhone || "").trim() && f.dl.trim() && f.dlExpiry && frontSrc && backSrc);
+  const ready = relaxed ? !!f.name.trim() : (f.name.trim() && phoneOk && f.dl.trim() && f.dlExpiry);
   const shot = (src, label) => (
     src ? <img className="vz-thumb" src={src} alt={label} style={{ width:"100%", height:86, objectFit:"cover", borderRadius:8 }} onClick={() => openImg(src, "Licence " + label.toLowerCase())} />
         : <div className="vz-avblank" style={{ width:"100%", height:86, borderRadius:8 }}>{label}</div>
@@ -4599,7 +4611,7 @@ function DriverForm({ init, initRates, vehicles, pics, canEdit = true, canDel = 
         <F label="Name *"><input value={f.name} onChange={u("name")} /></F>
         <F label="Phone *"><input value={f.phone} onChange={u("phone")} inputMode="tel" placeholder="10-digit" /></F>
       </div>
-      <F label="Emergency contact *"><input value={f.refPhone} onChange={u("refPhone")} inputMode="tel" placeholder="Family / emergency number" /></F>
+      <F label="Emergency contact"><input value={f.refPhone} onChange={u("refPhone")} inputMode="tel" placeholder="Family / emergency number" /></F>
       <div className="vz-2">
         <F label="Local wage ₹ per day"><input type="number" value={f.wage} onChange={u("wage")} inputMode="numeric" /></F>
         <F label="Joined on"><input type="date" value={f.joined} onChange={u("joined")} /></F>
@@ -4621,12 +4633,12 @@ function DriverForm({ init, initRates, vehicles, pics, canEdit = true, canDel = 
       <div className="vz-2">
         <div>
           {shot(frontSrc, "Front")}
-          <button className="vz-btn alt" style={{ margin:"6px 0 0" }} onClick={() => frontRef.current && frontRef.current.click()}>{frontSrc ? "Retake front" : "Licence front *"}</button>
+          <button className="vz-btn alt" style={{ margin:"6px 0 0" }} onClick={() => frontRef.current && frontRef.current.click()}>{frontSrc ? "Retake front" : "Licence front"}</button>
           <input ref={frontRef} className="vz-hidden" type="file" accept="image/*" capture="environment" onChange={grabTo("dlFrontId")} />
         </div>
         <div>
           {shot(backSrc, "Back")}
-          <button className="vz-btn alt" style={{ margin:"6px 0 0" }} onClick={() => backRef.current && backRef.current.click()}>{backSrc ? "Retake back" : "Licence back *"}</button>
+          <button className="vz-btn alt" style={{ margin:"6px 0 0" }} onClick={() => backRef.current && backRef.current.click()}>{backSrc ? "Retake back" : "Licence back"}</button>
           <input ref={backRef} className="vz-hidden" type="file" accept="image/*" capture="environment" onChange={grabTo("dlBackId")} />
         </div>
       </div>
@@ -4654,7 +4666,7 @@ function DriverForm({ init, initRates, vehicles, pics, canEdit = true, canDel = 
           const batta = outRate === "" || outRate == null ? 0 : (+outRate || 0) - wage;
           onSave({ ...rest, id: f.id || uid(), name: f.name.trim(), wage, batta }, rates);
         }}>Save driver</button>}
-      {canEdit && !ready && <div className="vz-meta" style={{ color:"#B4262A" }}>Required: name, 10-digit phone, emergency contact, licence number, licence expiry, and licence front &amp; back photos.</div>}
+      {canEdit && !ready && <div className="vz-meta" style={{ color:"#B4262A" }}>Required: name, 10-digit phone, licence number and licence expiry.</div>}
       {canEdit && ready && !ratePeriodsOk(rates) && <div className="vz-meta" style={{ color:"#B4262A" }}>Fix the rate period above — it needs a From date and at least one rate.</div>}
       {!canEdit && <div className="vz-meta">View only — ask an admin to make changes.</div>}
       {init && canDel && <button className="vz-btn warn" onClick={() => onDelete(init.id)}>Delete driver</button>}
