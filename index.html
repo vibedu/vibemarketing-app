@@ -3492,6 +3492,85 @@ const MiniBarChart = ({ cols, barColor }) => {
 
 /* ---------------------------- forms ---------------------------- */
 const CUSTDOC_TYPES = ["GST certificate", "PAN card", "Agreement / contract", "Purchase order", "Address proof", "Other"];
+/* Sales — new clients this month, and how many came from the sales team.
+   Its own component (own hook scope) because it keeps a month selector; the
+   screen functions called inline (Home/Money/…) must stay hook-free. */
+function SalesSummary({ db, onOpenClient }) {
+  const [mth, setMth] = React.useState(() => localDay().slice(0, 7));
+  // The sales team is the CRM salespeople; a client counts as "from the team"
+  // when whoever added it signs in with one of those emails (name as fallback).
+  const teamList = (crmCfgOf(db).team || []).filter(t => t.email || t.name);
+  const teamEmails = new Set(teamList.map(t => String(t.email || "").toLowerCase()).filter(Boolean));
+  const teamNames  = new Set(teamList.map(t => String(t.name || "").trim().toLowerCase()).filter(Boolean));
+  const fromSales = (v) => {
+    const em = String(v.addedByEmail || "").toLowerCase();
+    const nm = String(v.addedBy || "").trim().toLowerCase();
+    return (!!em && teamEmails.has(em)) || (!!nm && teamNames.has(nm));
+  };
+  const all = db.vendors || [];
+  const dated = all.filter(v => v.created);
+  const monthClients = dated.filter(v => localDay(v.created).slice(0, 7) === mth)
+    .sort((a, b) => String(b.created).localeCompare(String(a.created)));
+  const salesClients = monthClients.filter(fromSales);
+  const bySales = {};
+  salesClients.forEach(v => { const key = v.addedBy || v.addedByEmail || "—"; bySales[key] = (bySales[key] || 0) + 1; });
+  const salesRows = Object.entries(bySales).sort((a, b) => b[1] - a[1]);
+  const undated = all.length - dated.length;
+  const monthLabel = (() => { try { return new Date(mth + "-01T12:00:00Z").toLocaleDateString("en-IN", { month:"long", year:"numeric" }); } catch (e) { return mth; } })();
+  return (
+    <>
+      <div className="vz-inline" style={{ justifyContent:"space-between", alignItems:"center", marginBottom:10, flexWrap:"wrap", gap:8 }}>
+        <div className="vz-eyebrow" style={{ marginTop:0 }}>New clients</div>
+        <label className="vz-inline" style={{ gap:6, alignItems:"center" }}>
+          <span className="vz-meta" style={{ marginTop:0 }}>Month</span>
+          <input type="month" value={mth} onChange={e => setMth(e.target.value || localDay().slice(0, 7))} style={{ maxWidth:170 }} />
+        </label>
+      </div>
+      <div className="vz-grid" style={{ marginBottom:10 }}>
+        <IconStat icon="vendor" c="blue" label="New clients this month" value={monthClients.length} sub={monthLabel} />
+        <IconStat icon="trendUp" c="green" label="From the sales team" value={salesClients.length}
+          sub={monthClients.length ? Math.round(salesClients.length / monthClients.length * 100) + "% of new clients" : "no new clients yet"} />
+      </div>
+
+      {salesRows.length > 0 && (
+        <div className="vz-card" style={{ marginBottom:10 }}>
+          <div className="vz-eyebrow" style={{ marginTop:0 }}>New clients by salesperson · {monthLabel}</div>
+          {salesRows.map(([name, n]) => (
+            <div className="vz-kv" key={name}><span>{name}</span><b>{n}</b></div>
+          ))}
+        </div>
+      )}
+
+      {monthClients.length === 0
+        ? <Empty head={"No new clients in " + monthLabel}
+            sub={undated > 0 ? "Clients added before this update aren't dated, so they're not counted. New clients from now on will show here." : "New clients you add will show up here."} />
+        : (
+          <>
+            <div className="vz-eyebrow">New this month · {monthClients.length}</div>
+            <div className="vz-cards">
+              {monthClients.map(v => (
+                <button className="vz-card vz-tapcard" key={v.id} onClick={() => onOpenClient(v)}>
+                  <div style={{ fontWeight:700 }}>{v.name}</div>
+                  <div className="vz-meta" style={{ marginTop:2 }}>
+                    {dmy(localDay(v.created))}
+                    {v.addedBy ? " · added by " + v.addedBy : ""}
+                    {fromSales(v) ? " · sales team" : ""}
+                  </div>
+                </button>
+              ))}
+            </div>
+          </>
+        )}
+
+      {undated > 0 && monthClients.length > 0 && (
+        <div className="vz-meta" style={{ marginTop:10 }}>
+          {undated} older client{undated === 1 ? "" : "s"} added before client dates were recorded — not counted in the monthly figures above.
+        </div>
+      )}
+    </>
+  );
+}
+
 function VendorForm({ init, canDel = true, docs = [], orders = [], canSeeMoney = true, onOpenOrder, inr = (n) => n, onAddDoc, onDeleteDoc, onSave, onMerge, onDelete, onClose }) {
   const [f, set] = useState(() => {
     const base = init || { name:"", cat:"Jewellery", person:"", phone:"", email:"", gst:"", area:"", note:"", state: HOME_STATE, creditDays: 0 };
@@ -11639,7 +11718,7 @@ function VibeCRM() {
   }, [db]);
 
   useEffect(() => {
-    if (mode === "manager" && !((tab === "daysheet" || tab === "suppliers") && perm.money) && !(tab === "reports" && perm.users) && !perm.tabs.includes(tab)) setTab(perm.tabs[0]);
+    if (mode === "manager" && !((tab === "daysheet" || tab === "suppliers") && perm.money) && !((tab === "reports" || tab === "sales") && perm.users) && !perm.tabs.includes(tab)) setTab(perm.tabs[0]);
   }, [mode, db.userId, tab]);
 
   // Entering Finance lands on the Daily ledger screen — unless a sidebar sub-menu
@@ -14313,7 +14392,8 @@ function VibeCRM() {
   const convertLead = (l) => {
     const dup = leadDuplicates({ leads: [], vendors: db.vendors }, l)[0];
     const v = dup ? dup.rec : { id: uid(), name: l.company || l.person, cat:"Other", person: l.person || "", phone: l.phone || "", email: l.email || "",
-      gst:"", area: l.city || "", note: "From lead " + l.no, state: l.state || HOME_STATE, creditDays: 0 };
+      gst:"", area: l.city || "", note: "From lead " + l.no, state: l.state || HOME_STATE, creditDays: 0,
+      created: new Date().toISOString(), addedBy: l.ownerName || meId.name, addedByEmail: l.ownerEmail || meId.email };
     if (!dup) put("vendors", v);
     put("leads", { ...l, vendorId: v.id, lastTouch: new Date().toISOString() });
     addAct(l, { type:"Note", note: dup ? "Linked to existing customer " + v.name : "Customer record created: " + v.name });
@@ -14786,7 +14866,7 @@ function VibeCRM() {
   );
 
   /* ------------------------- chrome ------------------------- */
-  const TITLES = { home:"Control room", leads:"Leads & follow-ups", vendors:"Clients", orders:"Campaigns", field:"Field proof", fleet:"Fleet & drivers", money:"Finance", daysheet:"Day sheet", suppliers:"Vendors", reports:"Reports" };
+  const TITLES = { home:"Control room", leads:"Leads & follow-ups", vendors:"Clients", orders:"Campaigns", field:"Field proof", fleet:"Fleet & drivers", money:"Finance", daysheet:"Day sheet", suppliers:"Vendors", sales:"Sales", reports:"Reports" };
   const needServerAuth = mode === "manager" && !db.adminToken;   // must log in on the server before the app opens
   const adminLocked = mode === "manager" && locked && !!db.adminToken;
   const adminGated = needServerAuth || adminLocked;
@@ -14889,6 +14969,9 @@ function VibeCRM() {
         {mode === "manager" && tab === "field" && Field()}
         {mode === "manager" && tab === "fleet" && Fleet()}
         {mode === "manager" && tab === "money" && Money()}
+        {mode === "manager" && tab === "sales" && perm.users && (
+          <SalesSummary db={db} onOpenClient={(v) => { setTab("vendors"); setSheet({ type:"vendor", data:v }); }} />
+        )}
         {mode === "manager" && tab === "daysheet" && (
           <DaySheet db={db} put={put} drop={drop}
             onOpenExpense={() => setSheet({ type:"expense", returnTo:"daysheet" })}
@@ -14917,7 +15000,7 @@ function VibeCRM() {
         </div>
       )}
       {mode === "manager" && !adminGated && (() => {
-        const navIcon = (k) => ICONS[k === "vendors" ? "vendor" : k === "orders" ? "order" : k === "leads" ? "user" : k === "suppliers" ? "supplier" : k];
+        const navIcon = (k) => ICONS[k === "vendors" ? "vendor" : k === "orders" ? "order" : k === "leads" ? "user" : k === "suppliers" ? "supplier" : k === "sales" ? "trendUp" : k];
         const navGroups = [
           { items: [{ k:"home", l:"Home", show: perm.tabs.includes("home") }] },
           { title:"Marketing", items: [
@@ -14933,6 +15016,9 @@ function VibeCRM() {
           ] },
           { items: [
             { k:"money", l:"Finance", show: perm.tabs.includes("money") },
+          ] },
+          { items: [
+            { k:"sales", l:"Sales", show: perm.users },
           ] },
           { items: [
             { k:"reports", l:"Reports", show: perm.users },
@@ -15337,8 +15423,11 @@ function VibeCRM() {
           onClose={() => setSheet(null)}
           onSave={(x) => {
             const isNew = !sheet.data;
-            put("vendors", withHistory("vendor", sheet.data, x)); setSheet(null);
-            if (isNew && (x.phone || x.email)) setTimeout(() => sendCustomerReminder({ kind:"welcome", key:"welcome|" + x.id, vendor:x }), 200);
+            // New client records carry who added them and when, so the Sales
+            // screen can count this month's clients and those from the team.
+            const rec = isNew ? { ...x, created: x.created || new Date().toISOString(), addedBy: x.addedBy || meId.name, addedByEmail: x.addedByEmail || meId.email } : x;
+            put("vendors", withHistory("vendor", sheet.data, rec)); setSheet(null);
+            if (isNew && (rec.phone || rec.email)) setTimeout(() => sendCustomerReminder({ kind:"welcome", key:"welcome|" + rec.id, vendor:rec }), 200);
           }}
           onMerge={perm.del && db.vendors.length > 1 ? ((dup) => setSheet({ type:"mergecustomer", data: dup })) : null}
           onDelete={(id) => {
