@@ -4431,6 +4431,13 @@ function DaySheet({ db, put, drop, onOpenExpense, onOpenLedger, onOpenKm }) {
             </div>
             {out && (
               <div style={{ marginTop:8 }}>
+                <div className="vz-inline" style={{ gap:6, marginBottom:8 }}>
+                  <button type="button" className={"vz-chip" + (l.mode !== "rent" ? " c-blue" : "")} onClick={() => setField(v, { mode: "client" })}>Client</button>
+                  <button type="button" className={"vz-chip" + (l.mode === "rent" ? " c-blue" : "")} onClick={() => setField(v, { mode: "rent" })}>On rent</button>
+                </div>
+                {l.mode === "rent" ? (
+                  <div className="vz-meta">On rent today &mdash; van hired out, no campaign details needed.</div>
+                ) : (<>
                 <F label="Running for (client)">
                   <select value={l.clientId || ""} onChange={e => setClient(v, e.target.value)}>
                     <option value="">&mdash; pick a client &mdash;</option>
@@ -4502,6 +4509,7 @@ function DaySheet({ db, put, drop, onOpenExpense, onOpenLedger, onOpenKm }) {
                   </F>
                 </div>
                 {!l.driverId && driverFor(v) && <div className="vz-meta">Punched in: {driverFor(v)} &mdash; pick to confirm.</div>}
+                </>)}
               </div>
             )}
           </div>
@@ -11480,6 +11488,7 @@ function VibeCRM() {
   const stats = useMemo(() => {
     const onRoad = db.vehicles.filter(v => v.status === "On road").length;
     const workshop = db.vehicles.filter(v => v.status === "Workshop").length;
+    const onRent = (db.kmLogs || []).filter(x => x.date === today() && x.mode === "rent" && x.out !== false).length;
     const alerts = alertsFor(db.vehicles, db.settings, db.snoozes || {});
     const live = db.orders.filter(o => o.stage === "Running" || o.stage === "Advance paid");
     const billed = db.orders.filter(o => o.stage !== "Proforma").reduce((s, o) => s + orderMath(o).total, 0);
@@ -11490,7 +11499,7 @@ function VibeCRM() {
     const runningVeh = db.orders.filter(o => o.stage === "Running").flatMap(o => o.vehicleIds || []);
     const missingToday = runningVeh.filter(vid => !todays.some(p => p.vehicleId === vid));
     const paymentAlerts = paymentAlertsFor(db, paidOn, db.settings.paymentLead ?? 2);
-    return { onRoad, workshop, alerts, live, billed, collected, due: billed - collected, kycGaps, chase, todays, missingToday, paymentAlerts };
+    return { onRoad, workshop, onRent, alerts, live, billed, collected, due: billed - collected, kycGaps, chase, todays, missingToday, paymentAlerts };
   }, [db]);
 
   useEffect(() => {
@@ -12306,6 +12315,8 @@ function VibeCRM() {
             else if (live.length > 1) setTab("orders");               // several — show the campaigns list
             else { setTab("fleet"); setFleetView("vehicles"); setVehFilter("onroad"); }   // none live — show the on-road vehicles
           }} />
+        <IconStat icon="order" c="yellow" label="On rent today" value={stats.onRent} sub={stats.onRent === 1 ? "van hired out" : "vans hired out"}
+          onClick={() => setTab("daysheet")} />
         <IconStat icon="user" c="blue" label="Drivers on duty" value={(db.attendance || []).filter(a => a.date === today() && !a.outAt).length} sub="signed in right now"
           onClick={() => { setTab("fleet"); setFleetView("drivers"); }} />
         {perm.money && <IconStat icon="wallet" c="green" label="Collected" value={inr(stats.collected)} sub={"across " + db.payments.length + " entries"}
