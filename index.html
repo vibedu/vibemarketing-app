@@ -14807,7 +14807,7 @@ function VibeCRM() {
             { k:"fleet",     l:"Fleet",     show: perm.tabs.includes("fleet") },
             { k:"suppliers", l:"Vendors",   show: perm.money },
           ] },
-          { title:"Finance", items: [
+          { items: [
             { k:"money", l:"Finance", show: perm.tabs.includes("money") },
           ] },
           { title:"Reports", items: [
@@ -14820,7 +14820,7 @@ function VibeCRM() {
             const items = g.items.filter(it => it.show);
             if (!items.length) return null;
             return (
-              <React.Fragment key={g.title || "home"}>
+              <React.Fragment key={g.title || items[0].k}>
                 {g.title && <div className="vz-navgroup">{g.title}</div>}
                 {items.map(it => (
                   <React.Fragment key={it.k}>
