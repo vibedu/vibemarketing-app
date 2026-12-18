@@ -289,6 +289,7 @@ const CSS = `
 .vz-nav button[data-on="1"] { color:var(--yellow); background:rgba(255,198,41,.14); }
 .vz-nav svg { width:20px; height:20px; flex:none; }
 .vz-nav span { display:none; }
+.vz-navgroup { display:none; }
 .vz-subnav { display:none; }
 
 /* Sheets are a centred window at every width, not a drawer that slides up from
@@ -429,6 +430,8 @@ const CSS = `
   .vz-nav button:hover { background:rgba(255,255,255,.07); color:#DCE3F0; }
   .vz-nav svg { width:17px; height:17px; }
   .vz-nav span { display:inline; }
+  .vz-navgroup { display:block; margin:15px 0 3px; padding:0 14px; font-size:10px; font-weight:700;
+    letter-spacing:.12em; text-transform:uppercase; color:rgba(151,162,184,.65); }
 
   /* Finance sub-menu: dropped into the rail under the Finance item. */
   .vz-subnav { display:flex; flex-direction:column; gap:1px; margin:1px 0 7px; }
@@ -14789,52 +14792,68 @@ function VibeCRM() {
           <b>Vibe Marketing</b>
         </div>
       )}
-      {mode === "manager" && !adminGated && (
+      {mode === "manager" && !adminGated && (() => {
+        const navIcon = (k) => ICONS[k === "vendors" ? "vendor" : k === "orders" ? "order" : k === "leads" ? "user" : k === "suppliers" ? "supplier" : k];
+        const navGroups = [
+          { items: [{ k:"home", l:"Home", show: perm.tabs.includes("home") }] },
+          { title:"Marketing", items: [
+            { k:"leads",   l:"Leads",   show: perm.tabs.includes("leads") },
+            { k:"vendors", l:"Clients", show: perm.tabs.includes("vendors") },
+            { k:"orders",  l:"Orders",  show: perm.tabs.includes("orders") },
+          ] },
+          { title:"Operations", items: [
+            { k:"daysheet",  l:"Day sheet", show: perm.money },
+            { k:"field",     l:"Field",     show: perm.tabs.includes("field") },
+            { k:"fleet",     l:"Fleet",     show: perm.tabs.includes("fleet") },
+            { k:"suppliers", l:"Vendors",   show: perm.money },
+          ] },
+          { title:"Finance", items: [
+            { k:"money", l:"Finance", show: perm.tabs.includes("money") },
+          ] },
+          { title:"Reports", items: [
+            { k:"reports", l:"Reports", show: perm.users },
+          ] },
+        ];
+        return (
         <nav className="vz-nav">
-          {[["home","Home"],["leads","Leads"],["vendors","Clients"],["orders","Orders"],["field","Field"],["fleet","Fleet"],["money","Finance"]]
-            .filter(([k]) => perm.tabs.includes(k)).map(([k, l]) => (
-            <React.Fragment key={k}>
-            <button data-on={tab === k ? "1" : "0"} onClick={() => { setTab(k); if (k === "money") setSheet({ type:"ledger" }); setQ(""); }}>
-              <Icon d={ICONS[k === "vendors" ? "vendor" : k === "orders" ? "order" : k === "leads" ? "user" : k]} /><span>{l}</span>
-            </button>
-            {k === "money" && tab === "money" && (
-              <div className="vz-subnav">
-                {[
-                  ...(perm.users ? [{ label:"Overview", on: finView === "overview" && !sheet, go:() => { setFinView("overview"); setSheet(null); } }] : []),
-                  { label:"Daily ledger",           on: sheet?.type === "ledger",        go:() => setSheet({ type:"ledger" }) },
-                  { label:"Day book",               on: sheet?.type === "daybook",       go:() => setSheet({ type:"daybook" }) },
-                  { label:"Pending from customers", on: sheet?.type === "receivables",   go:() => setSheet({ type:"receivables" }) },
-                  { label:"Owed to suppliers",      on: sheet?.type === "payables",      go:() => setSheet({ type:"payables" }) },
-                  { label:"Petty cash",             on: sheet?.type === "pettycash",     go:() => setSheet({ type:"pettycash" }) },
-                  { label:"Bank reconciliation",    on: sheet?.type === "bankrecon",     go:() => setSheet({ type:"bankrecon" }) },
-                  { label:"Petrol cards",           on: sheet?.type === "fuel",          go:() => setSheet({ type:"fuel" }) },
-                  { label:"GST",                    on: sheet?.type === "gst",           go:() => setSheet({ type:"gst" }) },
-                  { label:"Payroll",                on: sheet?.type === "attendance",    go:() => setSheet({ type:"attendance" }) },
-                  { label:"Credit & debit notes",   on: sheet?.type === "creditnote" || sheet?.type === "debitnote", go:() => setSheet({ type:"creditnote" }) },
-                ].map(it => (
-                  <button key={it.label} data-on={it.on ? "1" : "0"} onClick={() => { it.go(); setQ(""); }}><span>{it.label}</span></button>
+          {navGroups.map((g) => {
+            const items = g.items.filter(it => it.show);
+            if (!items.length) return null;
+            return (
+              <React.Fragment key={g.title || "home"}>
+                {g.title && <div className="vz-navgroup">{g.title}</div>}
+                {items.map(it => (
+                  <React.Fragment key={it.k}>
+                    <button data-on={tab === it.k ? "1" : "0"} onClick={() => { setTab(it.k); if (it.k === "money") setSheet({ type:"ledger" }); setQ(""); }}>
+                      <Icon d={navIcon(it.k)} /><span>{it.l}</span>
+                    </button>
+                    {it.k === "money" && tab === "money" && (
+                      <div className="vz-subnav">
+                        {[
+                          ...(perm.users ? [{ label:"Overview", on: finView === "overview" && !sheet, go:() => { setFinView("overview"); setSheet(null); } }] : []),
+                          { label:"Daily ledger",           on: sheet?.type === "ledger",        go:() => setSheet({ type:"ledger" }) },
+                          { label:"Day book",               on: sheet?.type === "daybook",       go:() => setSheet({ type:"daybook" }) },
+                          { label:"Pending from customers", on: sheet?.type === "receivables",   go:() => setSheet({ type:"receivables" }) },
+                          { label:"Owed to suppliers",      on: sheet?.type === "payables",      go:() => setSheet({ type:"payables" }) },
+                          { label:"Petty cash",             on: sheet?.type === "pettycash",     go:() => setSheet({ type:"pettycash" }) },
+                          { label:"Bank reconciliation",    on: sheet?.type === "bankrecon",     go:() => setSheet({ type:"bankrecon" }) },
+                          { label:"Petrol cards",           on: sheet?.type === "fuel",          go:() => setSheet({ type:"fuel" }) },
+                          { label:"GST",                    on: sheet?.type === "gst",           go:() => setSheet({ type:"gst" }) },
+                          { label:"Payroll",                on: sheet?.type === "attendance",    go:() => setSheet({ type:"attendance" }) },
+                          { label:"Credit & debit notes",   on: sheet?.type === "creditnote" || sheet?.type === "debitnote", go:() => setSheet({ type:"creditnote" }) },
+                        ].map(itf => (
+                          <button key={itf.label} data-on={itf.on ? "1" : "0"} onClick={() => { itf.go(); setQ(""); }}><span>{itf.label}</span></button>
+                        ))}
+                      </div>
+                    )}
+                  </React.Fragment>
                 ))}
-              </div>
-            )}
-            </React.Fragment>
-          ))}
-          {perm.money && (
-            <button data-on={tab === "daysheet" ? "1" : "0"} onClick={() => { setTab("daysheet"); setQ(""); }}>
-              <Icon d={ICONS.daysheet} /><span>Day sheet</span>
-            </button>
-          )}
-          {perm.money && (
-            <button data-on={tab === "suppliers" ? "1" : "0"} onClick={() => { setTab("suppliers"); setQ(""); }}>
-              <Icon d={ICONS.supplier} /><span>Vendors</span>
-            </button>
-          )}
-          {perm.users && (
-            <button data-on={tab === "reports" ? "1" : "0"} onClick={() => { setTab("reports"); setQ(""); }}>
-              <Icon d={ICONS.reports} /><span>Reports</span>
-            </button>
-          )}
+              </React.Fragment>
+            );
+          })}
         </nav>
-      )}
+        );
+      })()}
 
       {toast && <div className="vz-toast">{toast}</div>}
 
