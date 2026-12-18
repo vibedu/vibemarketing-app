@@ -11521,8 +11521,15 @@ function VibeCRM() {
     if (mode === "manager" && !((tab === "daysheet" || tab === "suppliers") && perm.money) && !(tab === "reports" && perm.users) && !perm.tabs.includes(tab)) setTab(perm.tabs[0]);
   }, [mode, db.userId, tab]);
 
-  // Entering Finance lands on the Daily ledger screen (sidebar sub-menu switches from there).
-  useEffect(() => { if (tab === "money") { setFinView("menu"); setSheet({ type:"ledger" }); } }, [tab]);
+  // Entering Finance lands on the Daily ledger screen — unless a sidebar sub-menu
+  // item asked for a specific Finance screen as it switched in (finNavRef).
+  const finNavRef = useRef(false);
+  useEffect(() => {
+    if (tab === "money") {
+      if (!finNavRef.current) { setFinView("menu"); setSheet({ type:"ledger" }); }
+      finNavRef.current = false;
+    }
+  }, [tab]);
 
   /* Numbers for the pipeline's documents, one series each per financial year:
      campaign CMP/26-27/012, quotation QT/26-27/012, proforma PI/26-27/012.
@@ -14827,25 +14834,25 @@ function VibeCRM() {
                     <button data-on={tab === it.k ? "1" : "0"} onClick={() => { setTab(it.k); if (it.k === "money") setSheet({ type:"ledger" }); setQ(""); }}>
                       <Icon d={navIcon(it.k)} /><span>{it.l}</span>
                     </button>
-                    {it.k === "money" && tab === "money" && (
+                    {it.k === "money" && (() => { const onMoney = tab === "money"; return (
                       <div className="vz-subnav">
                         {[
-                          ...(perm.users ? [{ label:"Overview", on: finView === "overview" && !sheet, go:() => { setFinView("overview"); setSheet(null); } }] : []),
-                          { label:"Daily ledger",           on: sheet?.type === "ledger",        go:() => setSheet({ type:"ledger" }) },
-                          { label:"Day book",               on: sheet?.type === "daybook",       go:() => setSheet({ type:"daybook" }) },
-                          { label:"Pending from customers", on: sheet?.type === "receivables",   go:() => setSheet({ type:"receivables" }) },
-                          { label:"Owed to suppliers",      on: sheet?.type === "payables",      go:() => setSheet({ type:"payables" }) },
-                          { label:"Petty cash",             on: sheet?.type === "pettycash",     go:() => setSheet({ type:"pettycash" }) },
-                          { label:"Bank reconciliation",    on: sheet?.type === "bankrecon",     go:() => setSheet({ type:"bankrecon" }) },
-                          { label:"Petrol cards",           on: sheet?.type === "fuel",          go:() => setSheet({ type:"fuel" }) },
-                          { label:"GST",                    on: sheet?.type === "gst",           go:() => setSheet({ type:"gst" }) },
-                          { label:"Payroll",                on: sheet?.type === "attendance",    go:() => setSheet({ type:"attendance" }) },
-                          { label:"Credit & debit notes",   on: sheet?.type === "creditnote" || sheet?.type === "debitnote", go:() => setSheet({ type:"creditnote" }) },
+                          ...(perm.users ? [{ label:"Overview", on: onMoney && finView === "overview" && !sheet, go:() => { setFinView("overview"); setSheet(null); } }] : []),
+                          { label:"Daily ledger",           on: onMoney && sheet?.type === "ledger",        go:() => setSheet({ type:"ledger" }) },
+                          { label:"Day book",               on: onMoney && sheet?.type === "daybook",       go:() => setSheet({ type:"daybook" }) },
+                          { label:"Pending from customers", on: onMoney && sheet?.type === "receivables",   go:() => setSheet({ type:"receivables" }) },
+                          { label:"Owed to suppliers",      on: onMoney && sheet?.type === "payables",      go:() => setSheet({ type:"payables" }) },
+                          { label:"Petty cash",             on: onMoney && sheet?.type === "pettycash",     go:() => setSheet({ type:"pettycash" }) },
+                          { label:"Bank reconciliation",    on: onMoney && sheet?.type === "bankrecon",     go:() => setSheet({ type:"bankrecon" }) },
+                          { label:"Petrol cards",           on: onMoney && sheet?.type === "fuel",          go:() => setSheet({ type:"fuel" }) },
+                          { label:"GST",                    on: onMoney && sheet?.type === "gst",           go:() => setSheet({ type:"gst" }) },
+                          { label:"Payroll",                on: onMoney && sheet?.type === "attendance",    go:() => setSheet({ type:"attendance" }) },
+                          { label:"Credit & debit notes",   on: onMoney && (sheet?.type === "creditnote" || sheet?.type === "debitnote"), go:() => setSheet({ type:"creditnote" }) },
                         ].map(itf => (
-                          <button key={itf.label} data-on={itf.on ? "1" : "0"} onClick={() => { itf.go(); setQ(""); }}><span>{itf.label}</span></button>
+                          <button key={itf.label} data-on={itf.on ? "1" : "0"} onClick={() => { finNavRef.current = true; setTab("money"); itf.go(); setQ(""); }}><span>{itf.label}</span></button>
                         ))}
                       </div>
-                    )}
+                    ); })()}
                   </React.Fragment>
                 ))}
               </React.Fragment>
