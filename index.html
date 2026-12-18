@@ -3497,11 +3497,12 @@ const CUSTDOC_TYPES = ["GST certificate", "PAN card", "Agreement / contract", "P
    (lead.visitAt, an existing synced kind — no backend change). Its own
    component (own hook scope) because it keeps selectors; the screen functions
    called inline (Home/Money/…) must stay hook-free. */
-function SalesSummary({ db, onOpenClient, onOpenLead, onPlanVisit, onMarkMet }) {
+function SalesSummary({ db, onOpenClient, onOpenLead, onPlanVisit, onMarkMet, onLogCold }) {
   const [mth, setMth]   = React.useState(() => localDay().slice(0, 7));
   const [planDay, setPlanDay] = React.useState(() => today());
   const [addOpen, setAddOpen] = React.useState(false);
   const [q, setQ] = React.useState("");
+  const [cold, setCold] = React.useState(null);   // null = closed; else { name, phone, note, day }
   const y = mth.slice(0, 4);
   // The sales team is the CRM salespeople; a client counts as "from the team"
   // when whoever added it signs in with one of those emails (name as fallback).
@@ -3539,6 +3540,11 @@ function SalesSummary({ db, onOpenClient, onOpenLead, onPlanVisit, onMarkMet }) 
   const meetDays = new Set(monthMeetActs.map(a => localDay(a.at)));
   const avgPerDay = meetDays.size ? (metMonth.size / meetDays.size) : 0;   // distinct clients per active day
   const convertedMet = [...metMonth].map(id => leadById[id]).filter(l => isConverted(l));
+  // Walk-ins: cold visits logged without a lead — a Meeting act flagged cold, each
+  // with its own synthetic id so it counts once in the meeting figures above.
+  const coldActs = meetingActs.filter(a => a.cold);
+  const monthCold = coldActs.filter(a => localDay(a.at).slice(0, 7) === mth)
+    .sort((a, b) => String(b.at).localeCompare(String(a.at)));
 
   // ---- day planner (lead.visitAt) ----
   const plannedForDay = leads.filter(l => l.visitAt && localDay(l.visitAt) === planDay)
@@ -3594,7 +3600,27 @@ function SalesSummary({ db, onOpenClient, onOpenLead, onPlanVisit, onMarkMet }) 
       )}
 
       {/* ---------- Meetings & conversions ---------- */}
-      <div className="vz-eyebrow">Client meetings · {monthLabel}</div>
+      <div className="vz-inline" style={{ justifyContent:"space-between", alignItems:"center", marginBottom:10, flexWrap:"wrap", gap:8 }}>
+        <div className="vz-eyebrow" style={{ marginTop:0 }}>Client meetings · {monthLabel}</div>
+        <button className="vz-chip c-blue" onClick={() => setCold(cold ? null : { name:"", phone:"", note:"", day: today() })}>{cold ? "Close" : "+ Log a walk-in"}</button>
+      </div>
+      {cold && (
+        <div className="vz-card" style={{ marginBottom:10 }}>
+          <div className="vz-eyebrow" style={{ marginTop:0 }}>Log a walk-in</div>
+          <div className="vz-meta" style={{ marginBottom:6 }}>A client you met who isn't a lead — this counts in the meeting figures without adding to the leads list.</div>
+          <input value={cold.name} onChange={e => setCold({ ...cold, name: e.target.value })} placeholder="Name / shop met" style={{ width:"100%", marginBottom:6 }} />
+          <input value={cold.phone} onChange={e => setCold({ ...cold, phone: e.target.value })} placeholder="Phone (optional)" style={{ width:"100%", marginBottom:6 }} />
+          <input value={cold.note} onChange={e => setCold({ ...cold, note: e.target.value })} placeholder="What was discussed (optional)" style={{ width:"100%", marginBottom:6 }} />
+          <label className="vz-inline" style={{ gap:6, alignItems:"center", marginBottom:8 }}>
+            <span className="vz-meta" style={{ marginTop:0 }}>Day</span>
+            <input type="date" value={cold.day} onChange={e => setCold({ ...cold, day: e.target.value || today() })} style={{ maxWidth:170 }} />
+          </label>
+          <div className="vz-inline" style={{ gap:8 }}>
+            <button className="vz-chip c-green" disabled={!cold.name.trim()} onClick={() => { if (cold.name.trim()) { onLogCold(cold); setCold(null); } }}>Log visit</button>
+            <button className="vz-chip" onClick={() => setCold(null)}>Cancel</button>
+          </div>
+        </div>
+      )}
       <div className="vz-grid" style={{ marginBottom:10 }}>
         <IconStat icon="user" c="blue" label="Met today" value={metToday.size} sub="clients met today" />
         <IconStat icon="order" label="Met this month" value={metMonth.size} sub={meetDays.size ? "~" + avgPerDay.toFixed(1) + " a day" : "no meetings yet"} />
@@ -3611,9 +3637,20 @@ function SalesSummary({ db, onOpenClient, onOpenLead, onPlanVisit, onMarkMet }) 
           ))}
         </div>
       )}
+      {monthCold.length > 0 && (
+        <div className="vz-card" style={{ marginBottom:14 }}>
+          <div className="vz-eyebrow" style={{ marginTop:0 }}>Walk-ins · {monthLabel} · {monthCold.length}</div>
+          {monthCold.map(a => (
+            <div className="vz-kv" key={a.id}>
+              <span>{a.coldName || "Walk-in"}<span className="vz-meta">{a.coldPhone ? " · " + a.coldPhone : ""}{a.note ? " · " + a.note : ""}</span></span>
+              <b className="vz-meta">{dmy(localDay(a.at))}</b>
+            </div>
+          ))}
+        </div>
+      )}
       {meetingActs.length === 0 && (
         <div className="vz-meta" style={{ marginBottom:14 }}>
-          Meetings come from the "Meeting" activity salespeople log on a lead (Leads → open a lead → log a follow-up). Marking a planned visit "Met" below logs one automatically.
+          Meetings come from the "Meeting" activity salespeople log on a lead (Leads → open a lead → log a follow-up), from marking a planned visit "Met" below, or from "+ Log a walk-in" above for someone who isn't a lead.
         </div>
       )}
 
@@ -15087,6 +15124,13 @@ function VibeCRM() {
               addAct(l, { type:"Meeting", note:"Visited (from day planner)" });
               put("leads", { ...l, visitAt:"", lastContact: now, lastTouch: now });
               setToast("Marked met — meeting logged");
+            }}
+            onLogCold={(c) => {
+              const at = c.day === today() ? new Date().toISOString() : new Date(c.day + "T12:00:00").toISOString();
+              put("leadActs", { id: "cv" + Date.now().toString(36) + uid(), leadId: "cv" + Date.now().toString(36) + uid(),
+                type:"Meeting", cold: true, coldName: (c.name || "").trim(), coldPhone: (c.phone || "").trim(),
+                note: (c.note || "").trim(), at, by: meId.name });
+              setToast("Walk-in logged");
             }} />
         )}
         {mode === "manager" && tab === "daysheet" && (
