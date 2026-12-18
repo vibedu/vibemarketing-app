@@ -3497,7 +3497,7 @@ const CUSTDOC_TYPES = ["GST certificate", "PAN card", "Agreement / contract", "P
    (lead.visitAt, an existing synced kind — no backend change). Its own
    component (own hook scope) because it keeps selectors; the screen functions
    called inline (Home/Money/…) must stay hook-free. */
-function SalesSummary({ db, onOpenClient, onOpenLead, onPlanVisit, onMarkMet, onLogCold }) {
+function SalesSummary({ db, onOpenClient, onOpenLead, onPlanVisit, onMarkMet, onLogCold, onMakeLead }) {
   const [mth, setMth]   = React.useState(() => localDay().slice(0, 7));
   const [planDay, setPlanDay] = React.useState(() => today());
   const [addOpen, setAddOpen] = React.useState(false);
@@ -3641,9 +3641,14 @@ function SalesSummary({ db, onOpenClient, onOpenLead, onPlanVisit, onMarkMet, on
         <div className="vz-card" style={{ marginBottom:14 }}>
           <div className="vz-eyebrow" style={{ marginTop:0 }}>Walk-ins · {monthLabel} · {monthCold.length}</div>
           {monthCold.map(a => (
-            <div className="vz-kv" key={a.id}>
-              <span>{a.coldName || "Walk-in"}<span className="vz-meta">{a.coldPhone ? " · " + a.coldPhone : ""}{a.note ? " · " + a.note : ""}</span></span>
-              <b className="vz-meta">{dmy(localDay(a.at))}</b>
+            <div className="vz-kv" key={a.id} style={{ alignItems:"center" }}>
+              <span style={{ flex:1 }}>{a.coldName || "Walk-in"}<span className="vz-meta">{a.coldPhone ? " · " + a.coldPhone : ""}{a.note ? " · " + a.note : ""}</span></span>
+              <span className="vz-inline" style={{ gap:8, alignItems:"center" }}>
+                <b className="vz-meta">{dmy(localDay(a.at))}</b>
+                {a.leadMade
+                  ? <button className="vz-chip c-green" onClick={() => a.madeLeadId && onOpenLead(a.madeLeadId)}>lead ✓</button>
+                  : <button className="vz-chip c-blue" onClick={() => onMakeLead(a)}>→ Make a lead</button>}
+              </span>
             </div>
           ))}
         </div>
@@ -15131,6 +15136,23 @@ function VibeCRM() {
                 type:"Meeting", cold: true, coldName: (c.name || "").trim(), coldPhone: (c.phone || "").trim(),
                 note: (c.note || "").trim(), at, by: meId.name });
               setToast("Walk-in logged");
+            }}
+            onMakeLead={(a) => {
+              if (a.leadMade) { if (a.madeLeadId) { setTab("leads"); setSheet({ type:"leadview", id: a.madeLeadId }); } return; }
+              const now = new Date().toISOString(), d = new Date();
+              const owner = !perm.leadsAll ? { email: meId.email, name: meId.name } : null;
+              const lead = { id: "l" + Date.now().toString(36) + uid(),
+                no: "L-" + String(d.getFullYear()).slice(2) + pad2(d.getMonth() + 1) + pad2(d.getDate()) + "-" + uid().slice(0, 3).toUpperCase(),
+                company: (a.coldName || "Walk-in").trim(), person: "", phone: a.coldPhone || "", email: "",
+                stage: owner ? "Assigned" : "New enquiry", ownerEmail: owner ? owner.email : "", ownerName: owner ? owner.name : "",
+                assignedAt: owner ? now : "", assignHist: [ownerEntry(owner, meId.name, owner ? "self" : "unassigned queue", "from walk-in")],
+                created: now, createdBy: meId.name, lastTouch: now, lastContact: "", nextAt: "", nextNote: "" };
+              put("leads", lead);
+              addAct(lead, { type:"Note", note: "Created from a walk-in" + (a.note ? ": " + a.note : "") });
+              put("leadActs", { ...a, leadMade: true, madeLeadId: lead.id });
+              logAudit("Lead created", "lead", lead.id, lead.no + " " + lead.company + " (walk-in)");
+              setTab("leads"); setSheet({ type:"leadview", id: lead.id });
+              setToast("Lead created from walk-in");
             }} />
         )}
         {mode === "manager" && tab === "daysheet" && (
