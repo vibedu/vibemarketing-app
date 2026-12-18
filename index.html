@@ -4746,13 +4746,19 @@ function RatePeriods({ rates, onChange, localLabel, outLabel, vehicles }) {
    anything to sign in for. Kept separate from drivers, whose pay depends on
    which days they actually worked. */
 function StaffForm({ init, initRates, vehicles, onSave, onDelete, onClose }) {
-  const [f, set] = useState(init || { name:"", phone:"", role:"", weeklyWage:"", outstationWage:"", joined:today(), active:true, bankAccount:"", ifsc:"" });
+  const [f, set] = useState(init || { name:"", phone:"", role:"", payCycle:"weekly", weeklyWage:"", monthlySalary:"", outstationWage:"", joined:today(), active:true, bankAccount:"", ifsc:"" });
   const [rates, setRates] = useState(initRates || []);
   const u = (k) => (e) => set({ ...f, [k]: e.target.value });
+  // Drivers and field hands are paid a weekly wage; office / marketing staff
+  // are on a flat monthly salary. A monthly person sits out of the weekly pay
+  // run and is settled once a month (see the Month view on the payroll sheet).
+  const monthly = f.payCycle === "monthly";
   // Most staff are paid a flat weekly wage, but some (like a driver kept on
   // the Staff list) are outstation-only and have no local wage at all — don't
   // block Save on a wage that doesn't apply to them.
-  const ready = f.name.trim() && (+f.weeklyWage > 0 || +f.outstationWage > 0 || rates.some(r => +r.local > 0 || +r.outstation > 0));
+  const ready = f.name.trim() && (monthly
+    ? +f.monthlySalary > 0
+    : (+f.weeklyWage > 0 || +f.outstationWage > 0 || rates.some(r => +r.local > 0 || +r.outstation > 0)));
   return (
     <Sheet title={init ? "Edit staff" : "Add staff"} onClose={onClose}>
       <F label="Name"><input value={f.name} onChange={u("name")} placeholder="Full name" /></F>
@@ -4760,29 +4766,54 @@ function StaffForm({ init, initRates, vehicles, onSave, onDelete, onClose }) {
         <F label="Phone"><input value={f.phone} onChange={u("phone")} inputMode="tel" placeholder="10-digit" /></F>
         <F label="Role / title"><input value={f.role} onChange={u("role")} placeholder="Supervisor" /></F>
       </div>
-      <div className="vz-2">
-        <F label="Local wage ₹ per week"><input type="number" value={f.weeklyWage} onChange={u("weeklyWage")} inputMode="numeric" min="0" /></F>
-        <F label="Outstation wage ₹ per day"><input type="number" value={f.outstationWage ?? ""} onChange={u("outstationWage")} inputMode="numeric" min="0" placeholder="0" /></F>
-      </div>
-      <F label="Joined on"><input type="date" value={f.joined} onChange={u("joined")} /></F>
-      <div className="vz-meta" style={{ marginTop:-4 }}>
-        The local wage is paid every week. The outstation wage is added on top for each day they
-        are out of town — you enter those days on the payroll sheet.
-      </div>
-      <RatePeriods rates={rates} onChange={setRates} localLabel="Local wage ₹ per week" outLabel="Outstation wage ₹ per day" vehicles={vehicles} />
+      <F label="Pay cycle">
+        <select value={monthly ? "monthly" : "weekly"} onChange={e => set({ ...f, payCycle: e.target.value })}>
+          <option value="weekly">Weekly wage — drivers / field staff</option>
+          <option value="monthly">Monthly salary — office / marketing</option>
+        </select>
+      </F>
+      {monthly ? (
+        <>
+          <F label="Monthly salary ₹"><input type="number" value={f.monthlySalary ?? ""} onChange={u("monthlySalary")} inputMode="numeric" min="0" placeholder="e.g. 25000" /></F>
+          <F label="Joined on"><input type="date" value={f.joined} onChange={u("joined")} /></F>
+          <div className="vz-meta" style={{ marginTop:-4 }}>
+            Paid the same salary every month. Monthly staff are settled once a month — switch the
+            payroll filter to a Month to see and pay them; they don't appear in the weekly run.
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="vz-2">
+            <F label="Local wage ₹ per week"><input type="number" value={f.weeklyWage} onChange={u("weeklyWage")} inputMode="numeric" min="0" /></F>
+            <F label="Outstation wage ₹ per day"><input type="number" value={f.outstationWage ?? ""} onChange={u("outstationWage")} inputMode="numeric" min="0" placeholder="0" /></F>
+          </div>
+          <F label="Joined on"><input type="date" value={f.joined} onChange={u("joined")} /></F>
+          <div className="vz-meta" style={{ marginTop:-4 }}>
+            The local wage is paid every week. The outstation wage is added on top for each day they
+            are out of town — you enter those days on the payroll sheet.
+          </div>
+          <RatePeriods rates={rates} onChange={setRates} localLabel="Local wage ₹ per week" outLabel="Outstation wage ₹ per day" vehicles={vehicles} />
+        </>
+      )}
       <div className="vz-2">
         <F label="Bank account number"><input value={f.bankAccount || ""} onChange={u("bankAccount")} inputMode="numeric" /></F>
         <F label="IFSC code"><input value={f.ifsc || ""} onChange={e => set({ ...f, ifsc: e.target.value.toUpperCase() })} style={{ textTransform:"uppercase" }} /></F>
       </div>
       <label className="vz-check">
         <input type="checkbox" checked={f.active !== false} onChange={e => set({ ...f, active: e.target.checked })} />
-        Active — paid every week until turned off
+        Active — paid {monthly ? "every month" : "every week"} until turned off
       </label>
-      <button className="vz-btn" disabled={!ready || !ratePeriodsOk(rates)}
-        onClick={() => onSave({ ...f, id: f.id || uid(), name: f.name.trim(), weeklyWage: +f.weeklyWage || 0, outstationWage: +f.outstationWage || 0 }, rates)}>
+      <button className="vz-btn" disabled={!ready || (!monthly && !ratePeriodsOk(rates))}
+        onClick={() => onSave({ ...f, id: f.id || uid(), name: f.name.trim(),
+          payCycle: monthly ? "monthly" : "weekly",
+          weeklyWage: monthly ? 0 : (+f.weeklyWage || 0),
+          monthlySalary: monthly ? (+f.monthlySalary || 0) : 0,
+          outstationWage: monthly ? 0 : (+f.outstationWage || 0) }, monthly ? [] : rates)}>
         Save staff
       </button>
-      {!ready && <div className="vz-meta" style={{ color:"#B4262A" }}>Required: name, and a local or outstation wage above zero (either above, or in a rate period below).</div>}
+      {!ready && <div className="vz-meta" style={{ color:"#B4262A" }}>{monthly
+        ? "Required: name and a monthly salary above zero."
+        : "Required: name, and a local or outstation wage above zero (either above, or in a rate period below)."}</div>}
       {init && <button className="vz-btn warn" onClick={() => onDelete(init.id)}>Remove from staff</button>}
     </Sheet>
   );
@@ -9799,8 +9830,9 @@ function ForecastSheet({ db, paidOn, onClose }) {
     }, 0);
   }
   const weeklyWages = weeks ? Math.round(wageSum / weeks) : 0;
-  const staffWeekly = (db.staff || []).filter(s => s.active !== false).reduce((s, x) => s + (+x.weeklyWage || 0), 0);
-  const monthlyPayroll = Math.round((weeklyWages + staffWeekly) * 52 / 12);
+  const staffWeekly = (db.staff || []).filter(s => s.active !== false && s.payCycle !== "monthly").reduce((s, x) => s + (+x.weeklyWage || 0), 0);
+  const staffMonthly = (db.staff || []).filter(s => s.active !== false && s.payCycle === "monthly").reduce((s, x) => s + (+x.monthlySalary || 0), 0);
+  const monthlyPayroll = Math.round((weeklyWages + staffWeekly) * 52 / 12) + staffMonthly;
 
   /* Running costs carried forward the same way: the average of whatever the
      last three months actually cost. Months with nothing recorded are left out
@@ -10289,6 +10321,10 @@ function AttendanceSheet({ db, vehOf, drvOf, perm, onPunchIn, onPunchOut, onEdit
   const [scope, setScope] = useState("week");
   const [month, setMonth] = useState(today().slice(0, 7));
   const [filterCampaign, setFilterCampaign] = useState("");
+  // Office / marketing staff on a flat monthly salary — settled once a month,
+  // so they sit out of the weekly driver/staff pay run and are added at their
+  // full salary in the Month view instead.
+  const monthlyStaff = (db.staff || []).filter(s => s.active !== false && s.payCycle === "monthly" && (+s.monthlySalary || 0) > 0);
   // A manual per-week tag (db.weekNotes) if one was entered via Edit batta —
   // otherwise fall back to whichever rate period covers this week, since
   // that's also where a campaign name can be typed in (on the Staff/Driver
@@ -10346,7 +10382,7 @@ function AttendanceSheet({ db, vehOf, drvOf, perm, onPunchIn, onPunchOut, onEdit
     // A fixed weekly wage, paid whether or not there was work that week — but
     // not before the person joined, and not once turned inactive.
     const staffRows = (db.staff || [])
-      .filter(s => s.active !== false && (!s.joined || s.joined <= we))
+      .filter(s => s.active !== false && (!s.joined || s.joined <= we) && s.payCycle !== "monthly")
       .map(s => {
         const wp = staffWeekPay(db, s, we);
         const owed = staffAdvanceOwed(db, s.id, we);
@@ -10420,6 +10456,20 @@ function AttendanceSheet({ db, vehOf, drvOf, perm, onPunchIn, onPunchOut, onEdit
         + (a.advance > 0 ? " − advance " + inr(a.advance) : "") + (campaign ? " · " + campaign : "");
       return { ...a, campaign, vehicle, sub };
     }).sort((a, b) => b.pay - a.pay);
+    // Monthly-salaried staff are settled once a month, not per week, so they are
+    // added here at their full salary (for the chosen month) rather than summed
+    // out of weekly rows.
+    if (scope === "month") {
+      monthlyStaff.forEach(s => {
+        if (s.joined && s.joined.slice(0, 7) > month) return;
+        const sal = +s.monthlySalary || 0;
+        rows.push({ id: s.id, kind: "staff", name: s.name, monthly: true, rec: s,
+          days: "", outDays: 0, local: sal, outPay: 0, perDay: 0, wage: sal, batta: 0, advance: 0, owed: 0, pay: sal,
+          wageType: "Monthly", campaign: "", vehicle: "",
+          sub: "Monthly salary · " + inr(sal) + (s.role ? " · " + s.role : "") });
+      });
+      rows.sort((a, b) => b.pay - a.pay);
+    }
     driverRows = rows.filter(r => r.kind === "driver");
     staffRows = rows.filter(r => r.kind === "staff");
     driverBill = driverRows.reduce((s, r) => s + r.pay, 0);
@@ -10639,6 +10689,21 @@ function AttendanceSheet({ db, vehOf, drvOf, perm, onPunchIn, onPunchOut, onEdit
         <b className="vz-money" style={{ fontSize:16 }}>{inr(bill)}</b>
       </div>
 
+      {scope === "week" && monthlyStaff.length > 0 && (
+        <div className="vz-card" style={{ background:"#F6F8FB" }}>
+          <div className="vz-eyebrow">Monthly-salaried staff</div>
+          <div className="vz-meta" style={{ marginTop:0 }}>
+            Paid once a month, not in this weekly run — switch the filter to a Month to see and settle them.
+          </div>
+          {monthlyStaff.map(s => (
+            <div className="vz-kv" key={s.id}>
+              <span>{s.name}{s.role ? " · " + s.role : ""}</span>
+              <b className="vz-money">{inr(+s.monthlySalary || 0)}/mo</b>
+            </div>
+          ))}
+        </div>
+      )}
+
       {/* Releasing and paying a week is a real transaction against that one
           week's own total — it makes no sense against a month roll-up or a
           campaign's slice of a week, so it only shows for the plain week view. */}
@@ -10689,7 +10754,7 @@ function AttendanceSheet({ db, vehOf, drvOf, perm, onPunchIn, onPunchOut, onEdit
       ))}
 
       {perm.money && (
-        <button className="vz-btn alt" onClick={() => onEditStaff(null)}>Add staff — fixed weekly wage</button>
+        <button className="vz-btn alt" onClick={() => onEditStaff(null)}>Add staff — weekly wage or monthly salary</button>
       )}
       <button className="vz-btn alt" onClick={onDayWise}>Day-wise payroll report</button>
       {(() => {
@@ -13625,7 +13690,7 @@ function VibeCRM() {
     // window as the Attendance & payroll sheet, so the two never disagree.
     const curWeekEnd = weekEnding(today()), curWeekStart = weekRange(curWeekEnd).start;
     const driverPayroll = db.drivers.reduce((s, d) => s + driverWeek(db, d, curWeekStart, curWeekEnd).net, 0);
-    const staffPayroll = (db.staff || []).filter(s => s.active !== false && (!s.joined || s.joined <= curWeekEnd))
+    const staffPayroll = (db.staff || []).filter(s => s.active !== false && (!s.joined || s.joined <= curWeekEnd) && s.payCycle !== "monthly")
       .reduce((s, x) => s + (+x.weeklyWage || 0), 0);
 
     // The Finance Dashboard's period window. "This Year" is the current
