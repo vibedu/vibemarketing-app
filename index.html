@@ -6240,6 +6240,8 @@ function OfficeUsersSheet({ setToast, onClose, myRole, myEmail, onAudit, onSelfR
   const [made, setMade] = useState(null);          // the account just created
   const [editId, setEditId] = useState(null);      // the login whose name is being edited
   const [editName, setEditName] = useState("");
+  const [roleEditId, setRoleEditId] = useState(null); // the login whose level is being changed
+  const [roleVal, setRoleVal] = useState("");
 
   const load = async () => {
     const res = await apiGet("admin_users.php");
@@ -6271,6 +6273,17 @@ function OfficeUsersSheet({ setToast, onClose, myRole, myEmail, onAudit, onSelfR
     if (onAudit) onAudit("Login renamed", "login", u.email, (u.name || u.email) + " → " + name);
     if (String(u.email || "").toLowerCase() === String(myEmail || "").toLowerCase() && onSelfRenamed) onSelfRenamed(name);
     setEditId(null); setEditName(""); load();
+  };
+
+  const saveRole = async (u) => {
+    if (!roleVal || roleKey(roleVal) === roleKey(u.role)) { setRoleEditId(null); return; }
+    setBusy(true);
+    const res = await apiPost("admin_users.php", { setrole_id: u.id, role: roleVal });
+    setBusy(false);
+    if (!res || res.error) { setToast(res && res.error ? res.error : "Could not change the level"); return; }
+    setToast("Level changed to " + roleVal);
+    if (onAudit) onAudit("Login level changed", "login", u.email, (u.name || u.email) + ": " + roleKey(u.role) + " → " + roleVal);
+    setRoleEditId(null); load();
   };
 
   const remove = async (u) => {
@@ -6326,9 +6339,18 @@ function OfficeUsersSheet({ setToast, onClose, myRole, myEmail, onAudit, onSelfR
               <button className="vz-btn" style={{ marginBottom:0 }} disabled={busy || !editName.trim()} onClick={() => saveName(u)}>{busy ? "Saving…" : "Save name"}</button>
               <button className="vz-btn alt" style={{ marginBottom:0 }} onClick={() => { setEditId(null); setEditName(""); }}>Cancel</button>
             </div>
+          ) : roleEditId === u.id ? (
+            <div className="vz-inline" style={{ gap:8, flexWrap:"wrap", alignItems:"center" }}>
+              <select value={roleVal} onChange={e => setRoleVal(e.target.value)} style={{ flex:"1 1 160px", minWidth:140 }}>
+                {canSet.map(r => <option key={r} value={r}>{r}</option>)}
+              </select>
+              <button className="vz-btn" style={{ marginBottom:0, width:"auto" }} disabled={busy} onClick={() => saveRole(u)}>{busy ? "Saving…" : "Save level"}</button>
+              <button className="vz-btn alt" style={{ marginBottom:0, width:"auto" }} onClick={() => { setRoleEditId(null); setRoleVal(""); }}>Cancel</button>
+            </div>
           ) : (
-            <div className="vz-inline" style={{ gap:8 }}>
+            <div className="vz-inline" style={{ gap:8, flexWrap:"wrap" }}>
               {canEdit(u) && <button className="vz-btn alt" style={{ marginBottom:0 }} onClick={() => { setEditId(u.id); setEditName(u.name || ""); }}>Edit name</button>}
+              {canSet.includes(roleKey(u.role)) && <button className="vz-btn alt" style={{ marginBottom:0 }} onClick={() => { setRoleEditId(u.id); setRoleVal(roleKey(u.role)); }}>Change level</button>}
               {canSet.includes(roleKey(u.role))
                 ? <button className="vz-btn warn" style={{ marginBottom:0 }} onClick={() => remove(u)}>Remove this login</button>
                 : !canEdit(u) && <div className="vz-meta">Only a Super Admin can change this login.</div>}
