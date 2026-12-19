@@ -7745,11 +7745,11 @@ function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
       <div className="vz-eyebrow" style={{ marginTop:2 }}>Operations</div>
       <div className="vz-kpis">
         <Kpi label="On the road" value={onRoad} was={P.single ? "vans out today" : (vanWord + " on campaigns")}
-          accent="#2E5FD0" icon="fleet" go={() => onGo && onGo("daysheet")} />
+          accent="#1E2A44" icon="fleet" go={() => onGo && onGo("daysheet")} />
         {perm.money && <Kpi label="On rent" value={inr(rentAmt)} was={rentCount + " " + vanWord}
-          accent="#F2B531" fg="#3A2C00" icon="wallet" go={() => onGo && onGo("daysheet")} />}
+          accent="#1E2A44" icon="wallet" go={() => onGo && onGo("daysheet")} />}
         <Kpi label="Clients served" value={clientsServed} was={"vans ran " + dayWord}
-          accent="#EF8A2B" icon="vendor" go={() => onGo && onGo("vendors")} />
+          accent="#1E2A44" icon="vendor" go={() => onGo && onGo("vendors")} />
       </div>
       <OpsTrend db={db} />
 
