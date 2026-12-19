@@ -6,6 +6,7 @@
 
    GET    /api/admin_users.php                          -> [{id,email,name,role,created_at}]
    POST   /api/admin_users.php {email,password,name,role}-> create
+   POST   /api/admin_users.php {rename_id,name}          -> change a login's display name
    POST   /api/admin_users.php {delete_id}               -> remove that account
 */
 require __DIR__ . '/db.php';
@@ -50,6 +51,24 @@ if ($method === 'POST') {
     if (role_norm($victim['role']) === 'Super Admin' && $dirs <= 1) fail('that is the only Super Admin account left');
     db()->prepare('DELETE FROM admin_sessions WHERE admin_id = ?')->execute([$id]);
     db()->prepare('DELETE FROM admins WHERE id = ?')->execute([$id]);
+    echo json_encode(['ok' => true]);
+    exit;
+  }
+
+  // ---- rename an account (display name only) ----
+  if (isset($d['rename_id'])) {
+    $id   = (int) $d['rename_id'];
+    $name = trim((string) ($d['name'] ?? ''));
+    if ($id <= 0) fail('which account?');
+    if ($name === '') fail('enter a name');
+    if (mb_strlen($name) > 60) fail('name is too long (60 characters max)');
+    $row = db()->prepare('SELECT role FROM admins WHERE id = ? LIMIT 1');
+    $row->execute([$id]);
+    $target = $row->fetch();
+    if (!$target) fail('no such account', 404);
+    // You may rename your own account, or any login whose level you manage.
+    if ($id !== (int) $me['id'] && !in_array(role_norm($target['role']), $canSet, true)) fail('only a Super Admin can rename that login', 403);
+    db()->prepare('UPDATE admins SET name = ? WHERE id = ?')->execute([$name, $id]);
     echo json_encode(['ok' => true]);
     exit;
   }
