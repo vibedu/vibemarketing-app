@@ -73,6 +73,30 @@ if ($method === 'POST') {
     exit;
   }
 
+  // ---- change an account's role (level) ----
+  if (isset($d['setrole_id'])) {
+    $id   = (int) $d['setrole_id'];
+    $role = role_norm((string) ($d['role'] ?? ''));
+    if ($id <= 0) fail('which account?');
+    if (!in_array($role, $canSet, true)) fail('your login cannot set the ' . $role . ' level', 403);
+    $row = db()->prepare('SELECT role FROM admins WHERE id = ? LIMIT 1');
+    $row->execute([$id]);
+    $target = $row->fetch();
+    if (!$target) fail('no such account', 404);
+    // You may change a login whose current level you manage.
+    if (!in_array(role_norm($target['role']), $canSet, true)) fail('only a Super Admin can change that login', 403);
+    // Never leave the business with no Super Admin.
+    if (role_norm($target['role']) === 'Super Admin' && $role !== 'Super Admin') {
+      $dirs = (int) db()->query("SELECT COUNT(*) AS c FROM admins WHERE role IN ('Director', '', 'Super Admin')")->fetch()['c'];
+      if ($dirs <= 1) fail('that is the only Super Admin account left');
+    }
+    db()->prepare('UPDATE admins SET role = ? WHERE id = ?')->execute([$role, $id]);
+    // Drop their sessions so the new level takes effect at the next sign-in.
+    db()->prepare('DELETE FROM admin_sessions WHERE admin_id = ?')->execute([$id]);
+    echo json_encode(['ok' => true]);
+    exit;
+  }
+
   // ---- create an account ----
   // NOTE: logins are USERNAMES, not emails. The identifier is still stored in the
   // `admins.email` column and carried as `email` in the API (kept to avoid a risky
