@@ -7529,6 +7529,7 @@ function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
         </div>
       )}
 
+      <div className="vz-eyebrow" style={{ marginTop:2 }}>Operations</div>
       <div className="vz-grid">
         <IconStat icon="fleet" c="orange" label="On the road" value={onRoad} sub={P.single ? "vans out today" : (vanWord + " on campaigns")}
           onClick={() => onGo && onGo("daysheet")} />
@@ -7536,17 +7537,33 @@ function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
           onClick={() => onGo && onGo("daysheet")} />}
         <IconStat icon="vendor" c="blue" label="Clients served" value={clientsServed} sub={"vans ran " + dayWord}
           onClick={() => onGo && onGo("vendors")} />
-        {perm.money && <IconStat icon="money" c="green" label="Revenue" value={inr(fig.revenue)} sub={"invoiced " + dayWord}
-          onClick={() => onGo && onGo("money")} />}
-        {perm.money && <IconStat icon="wallet" c="green" label="Collected" value={inr(fig.collected)} sub={fig.tds > 0 ? inr(fig.tds) + " TDS" : ("received " + dayWord)}
-          onClick={() => onGo && onGo("money")} />}
-        {perm.money && <IconStat icon={rec.total > 0 ? "alert" : "check"} c={rec.total > 0 ? "red" : "green"} label="Outstanding" value={inr(rec.total)} sub="owed now"
-          onClick={() => onSheet && onSheet({ type:"receivables" })} />}
-        {(perm.leadsAll || perm.money) && <IconStat icon="user" c="blue" label="New leads" value={newLeads} sub={"added " + dayWord}
-          onClick={() => onGo && onGo("leads")} />}
-        {perm.money && <IconStat icon="money" c="orange" label="Expenses" value={inr(expenses)} sub={fig.spend.length + " " + dayWord}
-          onClick={() => onGo && onGo("money")} />}
       </div>
+
+      {perm.money && (
+        <>
+          <div className="vz-eyebrow">Money</div>
+          <div className="vz-grid">
+            <IconStat icon="money" c="green" label="Revenue" value={inr(fig.revenue)} sub={"invoiced " + dayWord}
+              onClick={() => onGo && onGo("money")} />
+            <IconStat icon="wallet" c="green" label="Collected" value={inr(fig.collected)} sub={fig.tds > 0 ? inr(fig.tds) + " TDS" : ("received " + dayWord)}
+              onClick={() => onGo && onGo("money")} />
+            <IconStat icon={rec.total > 0 ? "alert" : "check"} c={rec.total > 0 ? "red" : "green"} label="Outstanding" value={inr(rec.total)} sub="owed now"
+              onClick={() => onSheet && onSheet({ type:"receivables" })} />
+            <IconStat icon="money" c="orange" label="Expenses" value={inr(expenses)} sub={fig.spend.length + " " + dayWord}
+              onClick={() => onGo && onGo("money")} />
+          </div>
+        </>
+      )}
+
+      {(perm.leadsAll || perm.money) && (
+        <>
+          <div className="vz-eyebrow">Leads</div>
+          <div className="vz-grid">
+            <IconStat icon="user" c="blue" label="New leads" value={newLeads} sub={"added " + dayWord}
+              onClick={() => onGo && onGo("leads")} />
+          </div>
+        </>
+      )}
 
       <div className="vz-meta" style={{ marginTop:8 }}>
         {P.label}. Outstanding is as of now; everything else is for the period shown. Tap a tile to drill in.
