@@ -7612,7 +7612,7 @@ function OpsTrend({ db }) {
   }, [db]);
 
   return <BarTrend title="Vans on the road — last 12 months" rows={rows} max={max} unit=" van-days" showValues
-    series={[{ key: "road", fill: "#EF8A2B", textColor: "#C06A14", name: "On road" }, { key: "rent", fill: "#2F80ED", textColor: "#1E66D0", name: "On rent" }]} />;
+    series={[{ key: "road", fill: "#EF8A2B", textColor: "#C06A14", name: "On road" }, { key: "rent", fill: "#F2B531", textColor: "#9A7212", name: "On rent" }]} />;
 }
 
 function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
@@ -7684,8 +7684,8 @@ function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
     const up = pct >= 0;
     return { arrow: up ? "\u25B2" : "\u25BC", txt: Math.abs(pct).toFixed(1) + "%", good: lowerBetter ? !up : up };
   };
-  const Kpi = ({ label, value, accent, delta, was, go }) => (
-    <div className="vz-kpi" style={{ background: accent }} onClick={go}>
+  const Kpi = ({ label, value, accent, fg, delta, was, go }) => (
+    <div className="vz-kpi" style={{ background: accent, color: fg || "#fff" }} onClick={go}>
       <div className="vz-kpi-h">{label}</div>
       <div className="vz-kpi-v">{value}</div>
       {delta
@@ -7747,7 +7747,7 @@ function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
               delta={mkDelta(fig.collected - expenses, prevCollected - prevExpenses)}
               was={"money in \u2212 out"}
               go={() => onGo && onGo("money")} />
-            <Kpi label="Receivables due" value={inr(rec.total)} accent="#EF8A2B"
+            <Kpi label="Receivables due" value={inr(rec.total)} accent="#F2B531" fg="#3A2C00"
               was="owed now" go={() => onSheet && onSheet({ type:"receivables" })} />
           </div>
           <MoneyTrend db={db} />
