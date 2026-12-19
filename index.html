@@ -7539,6 +7539,8 @@ function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
           onClick={() => onGo && onGo("vendors")} />
         {perm.money && <IconStat icon="money" c="green" label="Revenue" value={inr(fig.revenue)} sub={"invoiced " + dayWord}
           onClick={() => onGo && onGo("money")} />}
+        {perm.money && <IconStat icon="wallet" c="green" label="Collected" value={inr(fig.collected)} sub={fig.tds > 0 ? inr(fig.tds) + " TDS" : ("received " + dayWord)}
+          onClick={() => onGo && onGo("money")} />}
         {perm.money && <IconStat icon={rec.total > 0 ? "alert" : "check"} c={rec.total > 0 ? "red" : "green"} label="Outstanding" value={inr(rec.total)} sub="owed now"
           onClick={() => onSheet && onSheet({ type:"receivables" })} />}
         {(perm.leadsAll || perm.money) && <IconStat icon="user" c="blue" label="New leads" value={newLeads} sub={"added " + dayWord}
