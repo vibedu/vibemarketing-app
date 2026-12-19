@@ -7483,6 +7483,79 @@ function CeoSheet(props) {
    comes from periodFigures / the day sheet (kmLogs) over [from,to];
    outstanding is the only as-of-now figure. The fuller Business overview
    is one tap away via "Full overview". */
+
+/* Compact grouped bar chart on the dashboard: Revenue / Collected / Expenses
+   for each of the last 6 calendar months. Period-independent (always the trend),
+   so it reads like a mini finance ledger. Each month's figures come from
+   periodFigures over that month's range; memoized on the data alone. */
+function MoneyTrend({ db }) {
+  const data = useMemo(() => {
+    const now = new Date();
+    const rows = [];
+    for (let k = 5; k >= 0; k--) {
+      const d = new Date(now.getFullYear(), now.getMonth() - k, 1);
+      const y = d.getFullYear(), m = d.getMonth();
+      const from = y + "-" + pad2(m + 1) + "-01";
+      const last = new Date(y, m + 1, 0).getDate();
+      const to = y + "-" + pad2(m + 1) + "-" + pad2(last);
+      const fig = periodFigures(db, from, to);
+      rows.push({
+        label: d.toLocaleDateString("en-IN", { month: "short" }),
+        rev: fig.revenue || 0,
+        col: fig.collected || 0,
+        exp: (fig.spend || []).reduce((s, e) => s + (+e.amount || 0), 0),
+      });
+    }
+    const max = Math.max(1, ...rows.flatMap(r => [r.rev, r.col, r.exp]));
+    return { rows, max };
+  }, [db]);
+
+  const W = 600, H = 150, top = 12, base = 120, left = 10, right = 10;
+  const plotH = base - top;
+  const gw = (W - left - right) / data.rows.length;
+  const series = [
+    { key: "rev", fill: "#178951", name: "Revenue" },
+    { key: "col", fill: "#0EA5A5", name: "Collected" },
+    { key: "exp", fill: "#E07B1A", name: "Expenses" },
+  ];
+  const barW = 16, gap = 5;
+  const groupW = series.length * barW + (series.length - 1) * gap;
+  const dot = (c) => ({ display: "inline-block", width: 8, height: 8, borderRadius: "50%", background: c, marginRight: 6, verticalAlign: "middle" });
+
+  return (
+    <>
+      <div className="vz-eyebrow">Money trend</div>
+      <div className="vz-inline" style={{ gap: 14, marginBottom: 6, flexWrap: "wrap" }}>
+        {series.map(s => <span key={s.key} className="vz-meta"><i style={dot(s.fill)} />{s.name}</span>)}
+        <span className="vz-meta" style={{ marginLeft: "auto" }}>last 6 months</span>
+      </div>
+      <div className="vz-card" style={{ padding: "10px 8px 6px" }}>
+        <svg viewBox={"0 0 " + W + " " + H} width="100%" height="150" preserveAspectRatio="xMidYMid meet" style={{ display: "block" }}>
+          <line x1={left} y1={base} x2={W - right} y2={base} stroke="var(--line)" strokeWidth="1" />
+          {data.rows.map((r, i) => {
+            const gx = left + i * gw + (gw - groupW) / 2;
+            return (
+              <g key={i}>
+                {series.map((s, j) => {
+                  const v = r[s.key];
+                  const h = Math.max(0, (v / data.max) * plotH);
+                  const x = gx + j * (barW + gap);
+                  return (
+                    <rect key={s.key} x={x} y={base - h} width={barW} height={h} rx="2" fill={s.fill}>
+                      <title>{r.label + " · " + s.name + " " + inr(v)}</title>
+                    </rect>
+                  );
+                })}
+                <text x={left + i * gw + gw / 2} y={base + 16} textAnchor="middle" fontSize="12" fill="var(--muted)">{r.label}</text>
+              </g>
+            );
+          })}
+        </svg>
+      </div>
+    </>
+  );
+}
+
 function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
   const [pk, setPk] = useState("today");
   const [cf, setCf] = useState(today());
@@ -7581,6 +7654,7 @@ function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
             <Row label="Expenses" sub={fig.spend.length + " " + dayWord} value={inr(expenses)}
               ac="#E07B1A" color="#C06A14" go={() => onGo && onGo("money")} />
           </div>
+          <MoneyTrend db={db} />
         </>
       )}
 
