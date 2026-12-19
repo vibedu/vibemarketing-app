@@ -6207,13 +6207,15 @@ function AuditSheet({ rows, onClose }) {
 /* Office logins, managed by a Super Admin (any level) or an Admin (staff only). The password is set here and never
    comes back from the server, so it has to be handed over at the time — the
    sheet keeps it on screen until it is dismissed for exactly that reason. */
-function OfficeUsersSheet({ setToast, onClose, myRole, onAudit }) {
+function OfficeUsersSheet({ setToast, onClose, myRole, myEmail, onAudit, onSelfRenamed }) {
   const canSet = rolesManagedBy(myRole);           // the levels this person may create or remove
   const [users, setUsers] = useState(null);        // null = still loading
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
   const [f, set] = useState({ name:"", email:"", password:"", role:"Salesperson" });
   const [made, setMade] = useState(null);          // the account just created
+  const [editId, setEditId] = useState(null);      // the login whose name is being edited
+  const [editName, setEditName] = useState("");
 
   const load = async () => {
     const res = await apiGet("admin_users.php");
@@ -6231,6 +6233,20 @@ function OfficeUsersSheet({ setToast, onClose, myRole, onAudit }) {
     if (onAudit) onAudit("Login created", "login", f.email, f.name + " (" + f.email + ") as " + f.role);
     set({ name:"", email:"", password:"", role:"Salesperson" });
     load();
+  };
+
+  const canEdit = (u) => String(u.email || "").toLowerCase() === String(myEmail || "").toLowerCase() || canSet.includes(roleKey(u.role));
+  const saveName = async (u) => {
+    const name = editName.trim();
+    if (!name) { setToast("Enter a name"); return; }
+    setBusy(true);
+    const res = await apiPost("admin_users.php", { rename_id: u.id, name });
+    setBusy(false);
+    if (!res || res.error) { setToast(res && res.error ? res.error : "Could not rename that login"); return; }
+    setToast("Name updated");
+    if (onAudit) onAudit("Login renamed", "login", u.email, (u.name || u.email) + " → " + name);
+    if (String(u.email || "").toLowerCase() === String(myEmail || "").toLowerCase() && onSelfRenamed) onSelfRenamed(name);
+    setEditId(null); setEditName(""); load();
   };
 
   const remove = async (u) => {
@@ -6271,17 +6287,29 @@ function OfficeUsersSheet({ setToast, onClose, myRole, onAudit }) {
       {(users || []).map(u => (
         <div className="vz-card" key={u.id}>
           <div className="vz-row">
-            <div style={{ minWidth:0 }}>
-              <div className="vz-title">{u.name || u.email}</div>
+            <div style={{ minWidth:0, flex:1 }}>
+              {editId === u.id
+                ? <input value={editName} onChange={e => setEditName(e.target.value)} placeholder="Display name" style={{ width:"100%" }} autoFocus />
+                : <div className="vz-title">{u.name || u.email}{String(u.email || "").toLowerCase() === String(myEmail || "").toLowerCase() ? " (you)" : ""}</div>}
               <div className="vz-meta" style={{ wordBreak:"break-all" }}>{u.email}</div>
             </div>
             <div style={{ textAlign:"right" }}>
               <Chip c={roleKey(u.role) === "Super Admin" ? "c-red" : roleKey(u.role) === "Admin" ? "c-blue" : "c-green"}>{roleKey(u.role)}</Chip>
             </div>
           </div>
-          {canSet.includes(roleKey(u.role))
-            ? <button className="vz-btn warn" style={{ marginBottom:0 }} onClick={() => remove(u)}>Remove this login</button>
-            : <div className="vz-meta">Only a Super Admin can remove this login.</div>}
+          {editId === u.id ? (
+            <div className="vz-inline" style={{ gap:8 }}>
+              <button className="vz-btn" style={{ marginBottom:0 }} disabled={busy || !editName.trim()} onClick={() => saveName(u)}>{busy ? "Saving…" : "Save name"}</button>
+              <button className="vz-btn alt" style={{ marginBottom:0 }} onClick={() => { setEditId(null); setEditName(""); }}>Cancel</button>
+            </div>
+          ) : (
+            <div className="vz-inline" style={{ gap:8 }}>
+              {canEdit(u) && <button className="vz-btn alt" style={{ marginBottom:0 }} onClick={() => { setEditId(u.id); setEditName(u.name || ""); }}>Edit name</button>}
+              {canSet.includes(roleKey(u.role))
+                ? <button className="vz-btn warn" style={{ marginBottom:0 }} onClick={() => remove(u)}>Remove this login</button>
+                : !canEdit(u) && <div className="vz-meta">Only a Super Admin can change this login.</div>}
+            </div>
+          )}
         </div>
       ))}
 
@@ -15251,7 +15279,7 @@ function VibeCRM() {
 
       {sheet?.type === "settings" && Settings()}
       {sheet?.type === "gst" && <GstSheet db={db} vendorOf={vendorOf} onClose={() => setSheet(null)} />}
-      {sheet?.type === "users" && <OfficeUsersSheet setToast={setToast} onClose={() => setSheet(null)} myRole={db.adminRole} onAudit={logAudit} />}
+      {sheet?.type === "users" && <OfficeUsersSheet setToast={setToast} onClose={() => setSheet(null)} myRole={db.adminRole} myEmail={meId.email} onAudit={logAudit} onSelfRenamed={(name) => setDb(d => ({ ...d, adminName: name, users: (d.users || []).map(u => (u.id === d.userId ? { ...u, name } : u)) }))} />}
       {sheet?.type === "audit" && <AuditSheet rows={db.audit} onClose={() => setSheet(null)} />}
       {sheet?.type === "ratecard" && <RateCardSheet settings={db.settings} onSet={(patch) => Object.entries(patch).forEach(([k, v]) => setSetting(k, v))} onClose={() => setSheet(null)} />}
       {sheet?.type === "approvals" && <ApprovalsSheet orders={db.orders} approvals={db.approvals} cfg={priceCfg} expenses={db.expenses} vendorOf={vendorOf} myRole={myRoleKey} onDecide={decideApproval} onDecideExpense={decideExpenseApproval} onClose={() => setSheet(null)} />}
