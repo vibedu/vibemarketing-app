@@ -212,6 +212,19 @@ const CSS = `
 .vz-money { font-weight:700; font-variant-numeric: tabular-nums; letter-spacing:-.2px; }
 
 .vz-grid { display:grid; grid-template-columns:1fr 1fr; gap:9px; }
+/* Compact, table-like metric rows — used by the Home dashboard. Two columns
+   per row at wide widths so the list stays short and dense. */
+.vz-tbl { border:1px solid var(--line); border-radius:12px; overflow:hidden; display:grid; grid-template-columns:1fr; background:var(--card); }
+@media (min-width:760px){ .vz-tbl { grid-template-columns:1fr 1fr; } }
+.vz-trow { display:flex; justify-content:space-between; align-items:baseline; gap:12px; width:100%; text-align:left; background:transparent; border:none; border-top:1px solid var(--line); padding:8px 12px; cursor:pointer; font:inherit; }
+.vz-trow:hover { background:rgba(0,0,0,.025); }
+.vz-trow .l { font-weight:600; font-size:13px; color:var(--ink); min-width:0; }
+.vz-trow .l small { font-weight:400; color:var(--muted); font-size:11px; margin-left:7px; }
+.vz-trow .v { font-weight:700; font-size:16px; color:var(--ink); white-space:nowrap; font-variant-numeric:tabular-nums; letter-spacing:-.3px; }
+/* The first row in each column has no divider above it; at one column only the
+   very first row does. */
+.vz-tbl .vz-trow:nth-child(1), .vz-tbl .vz-trow:nth-child(2) { border-top:none; }
+@media (max-width:759px){ .vz-tbl .vz-trow:nth-child(2) { border-top:1px solid var(--line); } }
 .vz-stat { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px; }
 .vz-stat i { font-style:normal; font-size:9.5px; letter-spacing:1.3px; text-transform:uppercase; color:var(--muted); font-weight:700; display:block; }
 .vz-stat b { font-size:22px; font-weight:700; display:block; margin-top:5px; letter-spacing:-.5px; font-variant-numeric: tabular-nums; }
@@ -7506,6 +7519,13 @@ function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
   const dayWord = P.single ? "today" : "in period";
   const vanWord = P.single ? "vans out" : "van-days";
 
+  const Row = ({ label, sub, value, color, go }) => (
+    <button className="vz-trow" onClick={go}>
+      <span className="l">{label}{sub ? <small>{sub}</small> : null}</span>
+      <span className="v" style={color ? { color } : undefined}>{value}</span>
+    </button>
+  );
+
   return (
     <div className="vz-card">
       <div className="vz-row" style={{ marginBottom:8, flexWrap:"wrap", gap:8 }}>
@@ -7530,27 +7550,27 @@ function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
       )}
 
       <div className="vz-eyebrow" style={{ marginTop:2 }}>Operations</div>
-      <div className="vz-grid">
-        <IconStat icon="fleet" c="orange" label="On the road" value={onRoad} sub={P.single ? "vans out today" : (vanWord + " on campaigns")}
-          onClick={() => onGo && onGo("daysheet")} />
-        {perm.money && <IconStat icon="order" c="yellow" label="On rent" value={inr(rentAmt)} sub={rentLogs.length + " " + vanWord}
-          onClick={() => onGo && onGo("daysheet")} />}
-        <IconStat icon="vendor" c="blue" label="Clients served" value={clientsServed} sub={"vans ran " + dayWord}
-          onClick={() => onGo && onGo("vendors")} />
+      <div className="vz-tbl">
+        <Row label="On the road" sub={P.single ? "vans out today" : (vanWord + " on campaigns")} value={onRoad}
+          go={() => onGo && onGo("daysheet")} />
+        {perm.money && <Row label="On rent" sub={rentLogs.length + " " + vanWord} value={inr(rentAmt)}
+          go={() => onGo && onGo("daysheet")} />}
+        <Row label="Clients served" sub={"vans ran " + dayWord} value={clientsServed}
+          go={() => onGo && onGo("vendors")} />
       </div>
 
       {perm.money && (
         <>
           <div className="vz-eyebrow">Money</div>
-          <div className="vz-grid">
-            <IconStat icon="money" c="green" label="Revenue" value={inr(fig.revenue)} sub={"invoiced " + dayWord}
-              onClick={() => onGo && onGo("money")} />
-            <IconStat icon="wallet" c="green" label="Collected" value={inr(fig.collected)} sub={fig.tds > 0 ? inr(fig.tds) + " TDS" : ("received " + dayWord)}
-              onClick={() => onGo && onGo("money")} />
-            <IconStat icon={rec.total > 0 ? "alert" : "check"} c={rec.total > 0 ? "red" : "green"} label="Outstanding" value={inr(rec.total)} sub="owed now"
-              onClick={() => onSheet && onSheet({ type:"receivables" })} />
-            <IconStat icon="money" c="orange" label="Expenses" value={inr(expenses)} sub={fig.spend.length + " " + dayWord}
-              onClick={() => onGo && onGo("money")} />
+          <div className="vz-tbl">
+            <Row label="Revenue" sub={"invoiced " + dayWord} value={inr(fig.revenue)}
+              go={() => onGo && onGo("money")} />
+            <Row label="Collected" sub={fig.tds > 0 ? inr(fig.tds) + " TDS" : ("received " + dayWord)} value={inr(fig.collected)}
+              go={() => onGo && onGo("money")} />
+            <Row label="Outstanding" sub="owed now" value={inr(rec.total)} color={rec.total > 0 ? "#E5484D" : "#178951"}
+              go={() => onSheet && onSheet({ type:"receivables" })} />
+            <Row label="Expenses" sub={fig.spend.length + " " + dayWord} value={inr(expenses)}
+              go={() => onGo && onGo("money")} />
           </div>
         </>
       )}
@@ -7558,9 +7578,9 @@ function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
       {(perm.leadsAll || perm.money) && (
         <>
           <div className="vz-eyebrow">Leads</div>
-          <div className="vz-grid">
-            <IconStat icon="user" c="blue" label="New leads" value={newLeads} sub={"added " + dayWord}
-              onClick={() => onGo && onGo("leads")} />
+          <div className="vz-tbl">
+            <Row label="New leads" sub={"added " + dayWord} value={newLeads}
+              go={() => onGo && onGo("leads")} />
           </div>
         </>
       )}
