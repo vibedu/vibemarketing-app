@@ -7568,7 +7568,7 @@ function MoneyTrend({ db }) {
   }, [db]);
 
   return <BarTrend title="Money In vs Money Out — last 12 months" rows={rows} max={max} fmt={inr}
-    series={[{ key: "mIn", fill: "#2F80ED", name: "Money In" }, { key: "mOut", fill: "#EF8A2B", name: "Money Out" }]} />;
+    series={[{ key: "mIn", fill: "#2E5FD0", name: "Money In" }, { key: "mOut", fill: "#EF8A2B", name: "Money Out" }]} />;
 }
 
 /* Ratio ring for the dashboard — a percentage with a coloured arc,
@@ -7722,9 +7722,9 @@ function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
         <Row label="On the road" sub={P.single ? "vans out today" : (vanWord + " on campaigns")} value={onRoad}
           ac="#E07B1A" color="#C06A14" go={() => onGo && onGo("daysheet")} />
         {perm.money && <Row label="On rent" sub={rentCount + " " + vanWord} value={inr(rentAmt)}
-          ac="#2F80ED" color="#1E66D0" go={() => onGo && onGo("daysheet")} />}
+          ac="#2E5FD0" color="#1E66D0" go={() => onGo && onGo("daysheet")} />}
         <Row label="Clients served" sub={"vans ran " + dayWord} value={clientsServed}
-          ac="#2F80ED" color="#1E66D0" go={() => onGo && onGo("vendors")} />
+          ac="#2E5FD0" color="#1E66D0" go={() => onGo && onGo("vendors")} />
       </div>
       <OpsTrend db={db} />
 
@@ -7735,7 +7735,7 @@ function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
             <span className="vz-meta" style={{ marginLeft:"auto" }}>vs previous {P.single ? "day" : "period"}</span>
           </div>
           <div className="vz-kpis">
-            <Kpi label="Collections" value={inr(fig.collected)} accent="#2F80ED"
+            <Kpi label="Collections" value={inr(fig.collected)} accent="#1E2A44"
               delta={mkDelta(fig.collected, prevCollected)}
               was={prevCollected ? "was " + inr(prevCollected) : "received " + dayWord}
               go={() => onGo && onGo("money")} />
@@ -7743,7 +7743,7 @@ function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
               delta={mkDelta(expenses, prevExpenses, true)}
               was={prevExpenses ? "was " + inr(prevExpenses) : (fig.spend.length + " " + dayWord)}
               go={() => onGo && onGo("money")} />
-            <Kpi label="Net cash flow" value={inr(fig.collected - expenses)} accent="#2F80ED"
+            <Kpi label="Net cash flow" value={inr(fig.collected - expenses)} accent="#1E2A44"
               delta={mkDelta(fig.collected - expenses, prevCollected - prevExpenses)}
               was={"money in \u2212 out"}
               go={() => onGo && onGo("money")} />
@@ -7753,7 +7753,7 @@ function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
           <MoneyTrend db={db} />
           <div className="vz-grid" style={{ marginTop:8 }}>
             <div className="vz-card" style={{ display:"flex", justifyContent:"center", padding:12 }}>
-              <RatioRing pct={(fig.collected + rec.total) > 0 ? (fig.collected / (fig.collected + rec.total)) * 100 : 0} color="#2F80ED"
+              <RatioRing pct={(fig.collected + rec.total) > 0 ? (fig.collected / (fig.collected + rec.total)) * 100 : 0} color="#2E5FD0"
                 label="Collection ratio" sub={inr(fig.collected) + " of " + inr(fig.collected + rec.total)} />
             </div>
             <div className="vz-card" style={{ display:"flex", justifyContent:"center", padding:12 }}>
@@ -7770,7 +7770,7 @@ function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
           <div className="vz-eyebrow">Leads</div>
           <div className="vz-tbl">
             <Row label="New leads" sub={"added " + dayWord} value={newLeads}
-              ac="#2F80ED" color="#1E66D0" go={() => onGo && onGo("leads")} />
+              ac="#2E5FD0" color="#1E66D0" go={() => onGo && onGo("leads")} />
           </div>
         </>
       )}
