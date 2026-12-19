@@ -7581,6 +7581,73 @@ function RatioRing({ pct, color, label, sub }) {
   );
 }
 
+/* Operations chart: van-days on the road (client campaigns) vs on rent, per
+   month for the last 12 months — the operations counterpart to MoneyTrend. */
+function OpsTrend({ db }) {
+  const data = useMemo(() => {
+    const now = new Date();
+    const rows = [];
+    for (let k = 11; k >= 0; k--) {
+      const d = new Date(now.getFullYear(), now.getMonth() - k, 1);
+      const y = d.getFullYear(), m = d.getMonth();
+      const from = y + "-" + pad2(m + 1) + "-01";
+      const last = new Date(y, m + 1, 0).getDate();
+      const to = y + "-" + pad2(m + 1) + "-" + pad2(last);
+      const logs = (db.kmLogs || []).filter(x => { const s = String(x.date || "").slice(0, 10); return x.out && s >= from && s <= to; });
+      rows.push({
+        label: d.toLocaleDateString("en-IN", { month: "short" }),
+        road: logs.filter(x => x.mode !== "rent").length,
+        rent: logs.filter(x => x.mode === "rent").length,
+      });
+    }
+    const max = Math.max(1, ...rows.flatMap(r => [r.road, r.rent]));
+    return { rows, max };
+  }, [db]);
+
+  const W = 640, H = 170, top = 12, base = 134, left = 10, right = 10;
+  const plotH = base - top;
+  const gw = (W - left - right) / data.rows.length;
+  const series = [
+    { key: "road", fill: "#E07B1A", name: "On road" },
+    { key: "rent", fill: "#C98A00", name: "On rent" },
+  ];
+  const barW = 13, gap = 4;
+  const groupW = series.length * barW + (series.length - 1) * gap;
+  const dot = (c) => ({ display: "inline-block", width: 8, height: 8, borderRadius: "50%", background: c, marginRight: 6, verticalAlign: "middle" });
+
+  return (
+    <>
+      <div style={{ fontWeight: 700, fontSize: 13.5, margin: "6px 0 6px" }}>Vans on the road — last 12 months</div>
+      <div className="vz-card" style={{ padding: "10px 8px 6px" }}>
+        <svg viewBox={"0 0 " + W + " " + H} width="100%" height="170" preserveAspectRatio="xMidYMid meet" style={{ display: "block" }}>
+          <line x1={left} y1={base} x2={W - right} y2={base} stroke="var(--line)" strokeWidth="1" />
+          {data.rows.map((r, i) => {
+            const gx = left + i * gw + (gw - groupW) / 2;
+            return (
+              <g key={i}>
+                {series.map((s, j) => {
+                  const v = r[s.key];
+                  const h = Math.max(0, (v / data.max) * plotH);
+                  const x = gx + j * (barW + gap);
+                  return (
+                    <rect key={s.key} x={x} y={base - h} width={barW} height={h} rx="2" fill={s.fill}>
+                      <title>{r.label + " · " + s.name + " " + v + " van-days"}</title>
+                    </rect>
+                  );
+                })}
+                <text x={left + i * gw + gw / 2} y={base + 16} textAnchor="middle" fontSize="11" fill="var(--muted)">{r.label}</text>
+              </g>
+            );
+          })}
+        </svg>
+        <div className="vz-inline" style={{ gap: 14, marginTop: 4, flexWrap: "wrap" }}>
+          {series.map(s => <span key={s.key} className="vz-meta"><i style={dot(s.fill)} />{s.name}</span>)}
+        </div>
+      </div>
+    </>
+  );
+}
+
 function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
   const [pk, setPk] = useState("today");
   const [cf, setCf] = useState(today());
@@ -7692,6 +7759,7 @@ function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
         <Row label="Clients served" sub={"vans ran " + dayWord} value={clientsServed}
           ac="#2D6CDF" color="#2458C0" go={() => onGo && onGo("vendors")} />
       </div>
+      <OpsTrend db={db} />
 
       {perm.money && (
         <>
