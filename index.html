@@ -235,6 +235,8 @@ const CSS = `
 .vz-kpi-h { font-size:9.5px; letter-spacing:1.1px; text-transform:uppercase; font-weight:700; opacity:.85; }
 .vz-kpi-v { font-size:22px; font-weight:800; letter-spacing:-.5px; margin-top:4px; font-variant-numeric:tabular-nums; }
 .vz-kpi-d { font-size:11.5px; font-weight:600; margin-top:3px; opacity:.92; }
+.vz-kpi-ic { width:34px; height:34px; border-radius:10px; display:flex; align-items:center; justify-content:center; margin-bottom:8px; }
+.vz-kpi-ic svg { width:19px; height:19px; }
 .vz-stat { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px; }
 .vz-stat i { font-style:normal; font-size:9.5px; letter-spacing:1.3px; text-transform:uppercase; color:var(--muted); font-weight:700; display:block; }
 .vz-stat b { font-size:22px; font-weight:700; display:block; margin-top:5px; letter-spacing:-.5px; font-variant-numeric: tabular-nums; }
@@ -7706,8 +7708,9 @@ function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
     const up = pct >= 0;
     return { arrow: up ? "\u25B2" : "\u25BC", txt: Math.abs(pct).toFixed(1) + "%", good: lowerBetter ? !up : up };
   };
-  const Kpi = ({ label, value, accent, fg, delta, was, go }) => (
+  const Kpi = ({ label, value, accent, fg, icon, delta, was, go }) => (
     <div className="vz-kpi" style={{ background: accent, color: fg || "#fff" }} onClick={go}>
+      {icon && <div className="vz-kpi-ic" style={{ background: fg ? "rgba(0,0,0,.10)" : "rgba(255,255,255,.18)" }}><Icon d={ICONS[icon]} /></div>}
       <div className="vz-kpi-h">{label}</div>
       <div className="vz-kpi-v">{value}</div>
       {delta
@@ -7740,13 +7743,13 @@ function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
       )}
 
       <div className="vz-eyebrow" style={{ marginTop:2 }}>Operations</div>
-      <div className="vz-tbl">
-        <Row label="On the road" sub={P.single ? "vans out today" : (vanWord + " on campaigns")} value={onRoad}
-          ac="#E07B1A" color="#C06A14" go={() => onGo && onGo("daysheet")} />
-        {perm.money && <Row label="On rent" sub={rentCount + " " + vanWord} value={inr(rentAmt)}
-          ac="#2E5FD0" color="#1E66D0" go={() => onGo && onGo("daysheet")} />}
-        <Row label="Clients served" sub={"vans ran " + dayWord} value={clientsServed}
-          ac="#2E5FD0" color="#1E66D0" go={() => onGo && onGo("vendors")} />
+      <div className="vz-kpis">
+        <Kpi label="On the road" value={onRoad} was={P.single ? "vans out today" : (vanWord + " on campaigns")}
+          accent="#2E5FD0" icon="fleet" go={() => onGo && onGo("daysheet")} />
+        {perm.money && <Kpi label="On rent" value={inr(rentAmt)} was={rentCount + " " + vanWord}
+          accent="#F2B531" fg="#3A2C00" icon="wallet" go={() => onGo && onGo("daysheet")} />}
+        <Kpi label="Clients served" value={clientsServed} was={"vans ran " + dayWord}
+          accent="#EF8A2B" icon="vendor" go={() => onGo && onGo("vendors")} />
       </div>
       <OpsTrend db={db} />
 
@@ -7757,19 +7760,19 @@ function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
             <span className="vz-meta" style={{ marginLeft:"auto" }}>vs previous {P.single ? "day" : "period"}</span>
           </div>
           <div className="vz-kpis">
-            <Kpi label="Collections" value={inr(fig.collected)} accent="#1E2A44"
+            <Kpi label="Collections" value={inr(fig.collected)} accent="#1E2A44" icon="money"
               delta={mkDelta(fig.collected, prevCollected)}
               was={prevCollected ? "was " + inr(prevCollected) : "received " + dayWord}
               go={() => onGo && onGo("money")} />
-            <Kpi label="Expenses" value={inr(expenses)} accent="#EF8A2B"
+            <Kpi label="Expenses" value={inr(expenses)} accent="#EF8A2B" icon="trendDown"
               delta={mkDelta(expenses, prevExpenses, true)}
               was={prevExpenses ? "was " + inr(prevExpenses) : (fig.spend.length + " " + dayWord)}
               go={() => onGo && onGo("money")} />
-            <Kpi label="Net cash flow" value={inr(fig.collected - expenses)} accent="#1E2A44"
+            <Kpi label="Net cash flow" value={inr(fig.collected - expenses)} accent="#1E2A44" icon="trendUp"
               delta={mkDelta(fig.collected - expenses, prevCollected - prevExpenses)}
               was={"money in \u2212 out"}
               go={() => onGo && onGo("money")} />
-            <Kpi label="Receivables due" value={inr(rec.total)} accent="#F2B531" fg="#3A2C00"
+            <Kpi label="Receivables due" value={inr(rec.total)} accent="#F2B531" fg="#3A2C00" icon="calendar"
               was="owed now" go={() => onSheet && onSheet({ type:"receivables" })} />
           </div>
           <MoneyTrend db={db} />
@@ -7790,9 +7793,9 @@ function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
       {(perm.leadsAll || perm.money) && (
         <>
           <div className="vz-eyebrow">Leads</div>
-          <div className="vz-tbl">
-            <Row label="New leads" sub={"added " + dayWord} value={newLeads}
-              ac="#2E5FD0" color="#1E66D0" go={() => onGo && onGo("leads")} />
+          <div className="vz-kpis">
+            <Kpi label="New leads" value={newLeads} was={"added " + dayWord}
+              accent="#2E5FD0" icon="user" go={() => onGo && onGo("leads")} />
           </div>
         </>
       )}
