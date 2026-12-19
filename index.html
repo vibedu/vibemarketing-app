@@ -12868,13 +12868,21 @@ function VibeCRM() {
       })()}
 
       {perm.money && (() => {
-        const outToday = (db.kmLogs || []).filter(x => x.date === today() && (x.out || x.clientId)).length;
+        const logs = (db.kmLogs || []).filter(x => x.date === today() && x.out);
+        const vans = logs.length;
+        const driverSet = new Set();
+        logs.forEach(x => { if (x.driverId) driverSet.add(x.driverId); });
+        (db.attendance || []).filter(a => a.date === today() && a.driverId).forEach(a => driverSet.add(a.driverId));
+        const drivers = driverSet.size;
+        const campaigns = new Set(logs.filter(x => x.mode !== "rent" && x.orderId).map(x => x.orderId)).size;
         return (
           <button className="vz-card vz-tapcard" onClick={() => setTab("daysheet")}>
             <div className="vz-row">
               <div style={{ minWidth:0 }}>
-                <div className="vz-title">📋 Day sheet{outToday > 0 ? " · " + outToday + " out" : ""}</div>
-                <div className="vz-meta">Today&rsquo;s vans, clients, drivers, expenses and cash — in one place</div>
+                <div className="vz-title">📋 Day sheet{vans > 0 ? " · " + vans + (vans === 1 ? " van" : " vans") + " out" : ""}</div>
+                <div className="vz-meta">{vans > 0
+                  ? (drivers + (drivers === 1 ? " driver" : " drivers") + " · " + campaigns + (campaigns === 1 ? " campaign" : " campaigns") + " running today")
+                  : "Today’s vans, clients, drivers, expenses and cash — in one place"}</div>
               </div>
               <span className="vz-chip c-blue">Open</span>
             </div>
