@@ -10326,8 +10326,9 @@ function PaymentAlertsSheet({ list, onOpenOrder, onRecordPayment, onSend, onClos
   );
 }
 
-function ReceivablesSheet({ db, paidOn, onOpenOrder, onSend, onFollowup, onAddManual, onEditManual, onDeleteManual, onClose }) {
+function ReceivablesSheet({ db, paidOn, perm, onOpenOrder, onSend, onFollowup, onAddManual, onEditManual, onDeleteManual, onDeleteOrder, onClose }) {
   const [view, setView] = useState("customer");     // customer | invoice
+  const [delId, setDelId] = useState(null);         // row key awaiting a delete confirm (Super Admin)
   const r = receivables(db, paidOn);
   const dueToday = followupsDue(db);
   const dueIds = new Set(dueToday.map(f => f.orderId));
@@ -10437,10 +10438,21 @@ function ReceivablesSheet({ db, paidOn, onOpenOrder, onSend, onFollowup, onAddMa
                     <button className="vz-chip c-red" onClick={() => onDeleteManual && onDeleteManual(x.entry.id)}>Delete</button>
                   </div>
                 ) : (
-                  <button className={"vz-chip " + (dueIds.has(x.o.id) ? "c-red" : "c-blue")}
-                    style={{ marginBottom:8 }} onClick={() => onFollowup(x)}>
-                    {last ? "Log another follow-up" : "Log a follow-up"}
-                  </button>
+                  <div className="vz-inline" style={{ gap:8, marginBottom:8, flexWrap:"wrap" }}>
+                    <button className={"vz-chip " + (dueIds.has(x.o.id) ? "c-red" : "c-blue")}
+                      onClick={() => onFollowup(x)}>
+                      {last ? "Log another follow-up" : "Log a follow-up"}
+                    </button>
+                    {perm && perm.danger && onDeleteOrder && (
+                      delId === (x.o.id + ":" + x.bill.id)
+                        ? <>
+                            <button className="vz-chip c-red" onClick={() => { onDeleteOrder(x.o.id); setDelId(null); }}>Confirm delete</button>
+                            <button className="vz-chip" onClick={() => setDelId(null)}>Cancel</button>
+                          </>
+                        : <button className="vz-chip" style={{ color:"#B4262A", borderColor:"#F2C0C2" }}
+                            onClick={() => setDelId(x.o.id + ":" + x.bill.id)}>Delete</button>
+                    )}
+                  </div>
                 )}
               </div>
             );
@@ -15895,13 +15907,14 @@ function VibeCRM() {
           onSetCampaign={onSetCampaign} onSetBatta={onSetBatta} onClose={onClose} />;
       })()}
       {sheet?.type === "receivables" && (
-        <ReceivablesSheet db={db} paidOn={paidOn} onClose={() => setSheet(null)}
+        <ReceivablesSheet db={db} paidOn={paidOn} perm={perm} onClose={() => setSheet(null)}
           onOpenOrder={(id) => { setSheet(null); setOpenOrder(id); }}
           onSend={sendStatement}
           onFollowup={(row) => setSheet({ type:"followup", data:row })}
           onAddManual={() => setSheet({ type:"manualrcv" })}
           onEditManual={(e) => setSheet({ type:"manualrcv", data:e })}
-          onDeleteManual={(id) => { drop("manualReceivables", id); setToast("Pending amount removed"); }} />
+          onDeleteManual={(id) => { drop("manualReceivables", id); setToast("Pending amount removed"); }}
+          onDeleteOrder={(id) => { const o = (db.orders || []).find(x => x.id === id); drop("orders", id); logAudit("Campaign deleted (from Pending)", "order", id, o ? (o.no + " · " + (o.title || "")) : id); setToast("Entry deleted"); }} />
       )}
       {sheet?.type === "manualrcv" && (
         <ManualReceivableForm init={sheet.data} db={db} onClose={() => setSheet({ type:"receivables" })}
