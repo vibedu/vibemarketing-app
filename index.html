@@ -2749,7 +2749,8 @@ const SYNC_KEYS = { vendors:"vendor", suppliers:"supplier", orders:"order", paym
                     fuelCards:"fuelcard", fuelTxns:"fueltxn", followups:"followup", tallyMarks:"tallymark", vouchers:"voucher", filings:"filing",
                     bankClears:"bankclear", kmLogs:"kmlog", staffOuts:"staffout", wageRates:"wagerate", weekNotes:"weeknote", dutyAdj:"dutyadj",
                     leads:"lead", leadActs:"leadact", crmCfg:"crmcfg", audit:"audit", approvals:"approval",
-                    stockItems:"stockitem", stockMoves:"stockmove", fabJobs:"fabjob", custDocs:"custdoc", bills:"bill", payFails:"payfail" };
+                    stockItems:"stockitem", stockMoves:"stockmove", fabJobs:"fabjob", custDocs:"custdoc", bills:"bill", payFails:"payfail",
+                    manualReceivables:"manualrcv" };
 /* The inverse of SYNC_KEYS (server kind -> local collection), DERIVED rather than
    hand-kept, so it can never fall out of step with SYNC_KEYS above. The record
    kinds are canonical server-side in api/sync-rbac.json. */
@@ -8161,6 +8162,19 @@ const receivables = (db, paidOn) => {
       rows.push({ o, v, m, bill: { invNo: dn.no, total, date: dn.date }, paid, credited, due, dueOn: dn.date, daysLeft: daysTo(dn.date) || 0 });
     });
   });
+  /* Manually added pending — money a customer owes that isn't a campaign invoice
+     here (an opening balance, or a bill raised outside the app). Carried as a
+     synthetic row so it flows through the ageing, totals and the accountant
+     export exactly like a real receivable. */
+  (db.manualReceivables || []).forEach(e => {
+    const due = Math.round(+e.amount || 0);
+    if (due <= 0) return;
+    const dueOn = e.dueOn || e.created || today();
+    const v = { id: "mrc:" + (e.customer || "").trim().toLowerCase(), name: e.customer || "— no customer —" };
+    const o = { id: "mrco:" + e.id, no: e.invNo || "Manual", title: e.note || "Manual pending" };
+    rows.push({ o, v, m: { total: due }, bill: { id: e.id, invNo: e.invNo || null, total: due, date: e.created || dueOn },
+                paid: 0, credited: 0, due, dueOn, daysLeft: daysTo(dueOn) || 0, manual: true, entry: e });
+  });
   rows.sort((a, b) => (a.dueOn < b.dueOn ? -1 : 1));
   const buckets = {}; AGE_BUCKETS.forEach(b => { buckets[b.k] = 0; });
   rows.forEach(r => { const b = AGE_BUCKETS.find(b => b.test(r.daysLeft)); if (b) buckets[b.k] += r.due; });
@@ -8168,6 +8182,41 @@ const receivables = (db, paidOn) => {
   const overdue = rows.filter(r => r.daysLeft < 0).reduce((s, r) => s + r.due, 0);
   return { rows, buckets, total, overdue };
 };
+
+/* Add / edit a pending amount by hand — for a receivable the app didn't raise
+   as a campaign invoice (an opening balance, or an outside bill). */
+function ManualReceivableForm({ init, db, onSave, onDelete, onClose }) {
+  const [f, set] = useState(init || { customer:"", amount:"", invNo:"", dueOn: today(), note:"" });
+  const u = (k) => (e) => set({ ...f, [k]: e.target.value });
+  const ready = f.customer.trim() && +f.amount > 0;
+  const names = Array.from(new Set((db.vendors || []).map(v => v.name).filter(Boolean))).sort();
+  return (
+    <Sheet title={init ? "Edit pending amount" : "Add a pending amount"} onClose={onClose}>
+      <div className="vz-meta" style={{ marginTop:0 }}>
+        For money a customer owes that isn't a campaign invoice here — an opening balance
+        or a bill raised outside the app. It shows in Pending from customers, in the ageing
+        and in Receivables due.
+      </div>
+      <F label="Customer *">
+        <input list="mrcv-names" value={f.customer} onChange={u("customer")} placeholder="Customer name" autoFocus />
+      </F>
+      <datalist id="mrcv-names">{names.map(n => <option key={n} value={n} />)}</datalist>
+      <div className="vz-2">
+        <F label="Amount pending ₹"><input type="number" value={f.amount} onChange={u("amount")} inputMode="numeric" /></F>
+        <F label="Due date"><input type="date" value={f.dueOn} onChange={u("dueOn")} /></F>
+      </div>
+      <div className="vz-2">
+        <F label="Invoice / ref no."><input value={f.invNo} onChange={u("invNo")} placeholder="optional" /></F>
+        <F label="Note"><input value={f.note} onChange={u("note")} placeholder="what it's for" /></F>
+      </div>
+      <button className="vz-btn" disabled={!ready}
+        onClick={() => onSave({ ...f, id: f.id || uid(), customer: f.customer.trim(), amount: +f.amount, created: f.created || today() })}>
+        {init ? "Save changes" : "Add pending"}
+      </button>
+      {init && onDelete && <button className="vz-btn warn" onClick={() => onDelete(init.id)}>Delete</button>}
+    </Sheet>
+  );
+}
 
 /* Supplier bills we owe — the mirror of receivables, for money going OUT.
    A bill is a liability only: it never enters the cash walk. Settling one
@@ -10277,7 +10326,7 @@ function PaymentAlertsSheet({ list, onOpenOrder, onRecordPayment, onSend, onClos
   );
 }
 
-function ReceivablesSheet({ db, paidOn, onOpenOrder, onSend, onFollowup, onClose }) {
+function ReceivablesSheet({ db, paidOn, onOpenOrder, onSend, onFollowup, onAddManual, onEditManual, onDeleteManual, onClose }) {
   const [view, setView] = useState("customer");     // customer | invoice
   const r = receivables(db, paidOn);
   const dueToday = followupsDue(db);
@@ -10341,9 +10390,10 @@ function ReceivablesSheet({ db, paidOn, onOpenOrder, onSend, onFollowup, onClose
         <button data-on={view === "invoice" ? "1" : "0"} onClick={() => setView("invoice")}>By invoice</button>
       </div>
 
+      <button className="vz-btn go" onClick={() => onAddManual && onAddManual()}>+ Add pending manually</button>
       <button className="vz-btn alt" style={{ marginTop:0 }} disabled={!r.rows.length} onClick={exportCsv}>Export for the accountant</button>
 
-      {r.rows.length === 0 && <div className="vz-card"><div className="vz-meta">Nothing is pending. Every invoice raised has been settled.</div></div>}
+      {r.rows.length === 0 && <div className="vz-card"><div className="vz-meta">Nothing is pending. Every invoice raised has been settled. Added one by hand? Use <b>Add pending manually</b> above.</div></div>}
 
       {view === "customer" && groups.map(g => (
         <div className="vz-card" key={g.v ? g.v.id : "_"}>
@@ -10367,7 +10417,8 @@ function ReceivablesSheet({ db, paidOn, onOpenOrder, onSend, onFollowup, onClose
             return (
               <div key={x.o.id + ":" + x.bill.id}>
                 <div className="vz-kv">
-                  <span>{x.bill.invNo ? "#" + x.bill.invNo : x.o.no + " · not invoiced"} · due {dmy(x.dueOn)}
+                  <span>{x.manual ? (x.bill.invNo ? "#" + x.bill.invNo + " · manual" : "Manual entry")
+                               : (x.bill.invNo ? "#" + x.bill.invNo : x.o.no + " · not invoiced")} · due {dmy(x.dueOn)}
                     {x.daysLeft < 0 && <b style={{ color:"#B4262A" }}> · {-x.daysLeft}d over</b>}</span>
                   <b className="vz-money">{inr(x.due)}</b>
                 </div>
@@ -10380,10 +10431,17 @@ function ReceivablesSheet({ db, paidOn, onOpenOrder, onSend, onFollowup, onClose
                       {" · call again " + dmy(last.nextOn)}</span>}
                   </div>
                 )}
-                <button className={"vz-chip " + (dueIds.has(x.o.id) ? "c-red" : "c-blue")}
-                  style={{ marginBottom:8 }} onClick={() => onFollowup(x)}>
-                  {last ? "Log another follow-up" : "Log a follow-up"}
-                </button>
+                {x.manual ? (
+                  <div className="vz-inline" style={{ gap:8, marginBottom:8 }}>
+                    <button className="vz-chip c-blue" onClick={() => onEditManual && onEditManual(x.entry)}>Edit</button>
+                    <button className="vz-chip c-red" onClick={() => onDeleteManual && onDeleteManual(x.entry.id)}>Delete</button>
+                  </div>
+                ) : (
+                  <button className={"vz-chip " + (dueIds.has(x.o.id) ? "c-red" : "c-blue")}
+                    style={{ marginBottom:8 }} onClick={() => onFollowup(x)}>
+                    {last ? "Log another follow-up" : "Log a follow-up"}
+                  </button>
+                )}
               </div>
             );
           })}
@@ -10394,14 +10452,15 @@ function ReceivablesSheet({ db, paidOn, onOpenOrder, onSend, onFollowup, onClose
       ))}
 
       {view === "invoice" && r.rows.map(x => (
-        <button className="vz-card vz-tapcard" key={x.o.id + ":" + x.bill.id} onClick={() => onOpenOrder(x.o.id)}>
+        <button className="vz-card vz-tapcard" key={x.o.id + ":" + x.bill.id}
+          onClick={() => x.manual ? (onEditManual && onEditManual(x.entry)) : onOpenOrder(x.o.id)}>
           <div className="vz-row">
             <div style={{ minWidth:0 }}>
-              <div className="vz-title">{x.bill.invNo ? "#" + x.bill.invNo : x.o.no} · {x.v ? x.v.name : "—"}</div>
+              <div className="vz-title">{x.manual ? (x.bill.invNo ? "#" + x.bill.invNo : "Manual") : (x.bill.invNo ? "#" + x.bill.invNo : x.o.no)} · {x.v ? x.v.name : "—"}</div>
               <div className="vz-meta">{x.o.title || "—"} · due {dmy(x.dueOn)}
                 {x.bill.from && !x.bill.whole ? " · " + dmy(x.bill.from) + "–" + dmy(x.bill.to) : ""}</div>
               <div className="vz-meta">
-                {x.bill.invNo ? "Invoiced " : "Not invoiced yet · "}{inr(x.bill.total)} · received {inr(x.paid)}
+                {x.manual ? "Added by hand · " : x.bill.invNo ? "Invoiced " : "Not invoiced yet · "}{inr(x.bill.total)}{x.manual ? "" : " · received " + inr(x.paid)}
                 {x.credited > 0 ? " · credited " + inr(x.credited) : ""}
               </div>
             </div>
@@ -15839,7 +15898,15 @@ function VibeCRM() {
         <ReceivablesSheet db={db} paidOn={paidOn} onClose={() => setSheet(null)}
           onOpenOrder={(id) => { setSheet(null); setOpenOrder(id); }}
           onSend={sendStatement}
-          onFollowup={(row) => setSheet({ type:"followup", data:row })} />
+          onFollowup={(row) => setSheet({ type:"followup", data:row })}
+          onAddManual={() => setSheet({ type:"manualrcv" })}
+          onEditManual={(e) => setSheet({ type:"manualrcv", data:e })}
+          onDeleteManual={(id) => { drop("manualReceivables", id); setToast("Pending amount removed"); }} />
+      )}
+      {sheet?.type === "manualrcv" && (
+        <ManualReceivableForm init={sheet.data} db={db} onClose={() => setSheet({ type:"receivables" })}
+          onSave={(x) => { const isNew = !sheet.data; put("manualReceivables", x); logAudit(isNew ? "Manual pending added" : "Manual pending edited", "manualrcv", x.id, x.customer + " — " + inr(x.amount)); setSheet({ type:"receivables" }); setToast("Pending amount saved"); }}
+          onDelete={(id) => { drop("manualReceivables", id); setSheet({ type:"receivables" }); setToast("Pending amount removed"); }} />
       )}
       {sheet?.type === "payables" && (
         <PayablesSheet db={db}
