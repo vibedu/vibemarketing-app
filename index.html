@@ -219,6 +219,7 @@ const CSS = `
 .vz-trow { display:flex; justify-content:space-between; align-items:baseline; gap:12px; width:100%; text-align:left; background:transparent; border:none; border-top:1px solid var(--line); padding:8px 12px; cursor:pointer; font:inherit; }
 .vz-trow:hover { background:rgba(0,0,0,.025); }
 .vz-trow .l { font-weight:600; font-size:13px; color:var(--ink); min-width:0; }
+.vz-trow .d { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:8px; vertical-align:middle; flex:none; }
 .vz-trow .l small { font-weight:400; color:var(--muted); font-size:11px; margin-left:7px; }
 .vz-trow .v { font-weight:700; font-size:16px; color:var(--ink); white-space:nowrap; font-variant-numeric:tabular-nums; letter-spacing:-.3px; }
 /* The first row in each column has no divider above it; at one column only the
@@ -7527,9 +7528,9 @@ function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
   const dayWord = P.single ? "today" : "in period";
   const vanWord = P.single ? "vans out" : "van-days";
 
-  const Row = ({ label, sub, value, color, go }) => (
+  const Row = ({ label, sub, value, color, ac, go }) => (
     <button className="vz-trow" onClick={go}>
-      <span className="l">{label}{sub ? <small>{sub}</small> : null}</span>
+      <span className="l">{ac ? <i className="d" style={{ background: ac }} /> : null}{label}{sub ? <small>{sub}</small> : null}</span>
       <span className="v" style={color ? { color } : undefined}>{value}</span>
     </button>
   );
@@ -7560,11 +7561,11 @@ function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
       <div className="vz-eyebrow" style={{ marginTop:2 }}>Operations</div>
       <div className="vz-tbl">
         <Row label="On the road" sub={P.single ? "vans out today" : (vanWord + " on campaigns")} value={onRoad}
-          go={() => onGo && onGo("daysheet")} />
+          ac="#E07B1A" color="#C06A14" go={() => onGo && onGo("daysheet")} />
         {perm.money && <Row label="On rent" sub={rentCount + " " + vanWord} value={inr(rentAmt)}
-          go={() => onGo && onGo("daysheet")} />}
+          ac="#C98A00" color="#A67400" go={() => onGo && onGo("daysheet")} />}
         <Row label="Clients served" sub={"vans ran " + dayWord} value={clientsServed}
-          go={() => onGo && onGo("vendors")} />
+          ac="#2D6CDF" color="#2458C0" go={() => onGo && onGo("vendors")} />
       </div>
 
       {perm.money && (
@@ -7572,13 +7573,13 @@ function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
           <div className="vz-eyebrow">Money</div>
           <div className="vz-tbl">
             <Row label="Revenue" sub={"invoiced " + dayWord} value={inr(fig.revenue)}
-              go={() => onGo && onGo("money")} />
+              ac="#178951" color="#0F6E41" go={() => onGo && onGo("money")} />
             <Row label="Collected" sub={fig.tds > 0 ? inr(fig.tds) + " TDS" : ("received " + dayWord)} value={inr(fig.collected)}
-              go={() => onGo && onGo("money")} />
-            <Row label="Outstanding" sub="owed now" value={inr(rec.total)} color={rec.total > 0 ? "#E5484D" : "#178951"}
+              ac="#1FA463" color="#0F6E41" go={() => onGo && onGo("money")} />
+            <Row label="Outstanding" sub="owed now" value={inr(rec.total)} ac={rec.total > 0 ? "#E5484D" : "#178951"} color={rec.total > 0 ? "#E5484D" : "#178951"}
               go={() => onSheet && onSheet({ type:"receivables" })} />
             <Row label="Expenses" sub={fig.spend.length + " " + dayWord} value={inr(expenses)}
-              go={() => onGo && onGo("money")} />
+              ac="#E07B1A" color="#C06A14" go={() => onGo && onGo("money")} />
           </div>
         </>
       )}
@@ -7588,7 +7589,7 @@ function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
           <div className="vz-eyebrow">Leads</div>
           <div className="vz-tbl">
             <Row label="New leads" sub={"added " + dayWord} value={newLeads}
-              go={() => onGo && onGo("leads")} />
+              ac="#2D6CDF" color="#2458C0" go={() => onGo && onGo("leads")} />
           </div>
         </>
       )}
