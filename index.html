@@ -7493,12 +7493,61 @@ function CeoSheet(props) {
    outstanding is the only as-of-now figure. The fuller Business overview
    is one tap away via "Full overview". */
 
-/* Compact grouped bar chart on the dashboard: Revenue / Collected / Expenses
-   for each of the last 6 calendar months. Period-independent (always the trend),
-   so it reads like a mini finance ledger. Each month's figures come from
-   periodFigures over that month's range; memoized on the data alone. */
+/* Shared compact bar chart for the dashboard. Fixed pixel height (so it never
+   grows tall on wide screens) with full-width bars drawn in a 0..100 viewBox
+   stretched to the container; month labels and optional value numbers are plain
+   HTML beneath, so they stay crisp. */
+function BarTrend({ title, rows, max, series, fmt, unit, showValues }) {
+  const H = 104;                       // fixed chart height in px
+  const n = rows.length || 1;
+  const colW = 100 / n;                // viewBox width per month
+  const nb = series.length;
+  const bw = Math.min(5, (colW * 0.66) / nb);
+  const gap = bw * 0.4;
+  const groupW = nb * bw + (nb - 1) * gap;
+  const fv = (v) => (fmt ? fmt(v) : String(v));
+  const dot = (c) => ({ display: "inline-block", width: 8, height: 8, borderRadius: "50%", background: c, marginRight: 6, verticalAlign: "middle" });
+  return (
+    <>
+      <div style={{ fontWeight: 700, fontSize: 13.5, margin: "6px 0 6px" }}>{title}</div>
+      <div className="vz-card" style={{ padding: "8px 10px 6px" }}>
+        <svg viewBox="0 0 100 100" width="100%" height={H} preserveAspectRatio="none" style={{ display: "block" }}>
+          <line x1="0" y1="99.5" x2="100" y2="99.5" stroke="var(--line)" strokeWidth="1" vectorEffect="non-scaling-stroke" />
+          {rows.map((r, i) => {
+            const gx = i * colW + colW / 2 - groupW / 2;
+            return series.map((s, j) => {
+              const v = r[s.key] || 0;
+              const h = Math.max(0, (v / max) * 97);
+              return <rect key={i + "-" + s.key} x={gx + j * (bw + gap)} y={99 - h} width={bw} height={h} fill={s.fill}>
+                <title>{r.label + " · " + s.name + " " + fv(v) + (unit || "")}</title>
+              </rect>;
+            });
+          })}
+        </svg>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(" + n + ",1fr)", marginTop: 3 }}>
+          {rows.map((r, i) => {
+            const has = series.some(s => r[s.key]);
+            return (
+              <div key={i} style={{ textAlign: "center", minWidth: 0 }}>
+                <div className="vz-meta" style={{ fontSize: 10.5 }}>{r.label}</div>
+                {showValues && has ? series.map(s => (
+                  <div key={s.key} style={{ fontSize: 10, fontWeight: 700, lineHeight: 1.3, color: s.textColor || s.fill }}>{fv(r[s.key] || 0)}</div>
+                )) : null}
+              </div>
+            );
+          })}
+        </div>
+        <div className="vz-inline" style={{ gap: 14, marginTop: 4, flexWrap: "wrap" }}>
+          {series.map(s => <span key={s.key} className="vz-meta"><i style={dot(s.fill)} />{s.name}</span>)}
+        </div>
+      </div>
+    </>
+  );
+}
+
+/* Money In (collected) vs Money Out (expenses) for the last 12 months. */
 function MoneyTrend({ db }) {
-  const data = useMemo(() => {
+  const { rows, max } = useMemo(() => {
     const now = new Date();
     const rows = [];
     for (let k = 11; k >= 0; k--) {
@@ -7514,52 +7563,11 @@ function MoneyTrend({ db }) {
         mOut: (fig.spend || []).reduce((s, e) => s + (+e.amount || 0), 0),
       });
     }
-    const max = Math.max(1, ...rows.flatMap(r => [r.mIn, r.mOut]));
-    return { rows, max };
+    return { rows, max: Math.max(1, ...rows.flatMap(r => [r.mIn, r.mOut])) };
   }, [db]);
 
-  const W = 640, H = 170, top = 12, base = 134, left = 10, right = 10;
-  const plotH = base - top;
-  const gw = (W - left - right) / data.rows.length;
-  const series = [
-    { key: "mIn", fill: "#178951", name: "Money In" },
-    { key: "mOut", fill: "#E5484D", name: "Money Out" },
-  ];
-  const barW = 13, gap = 4;
-  const groupW = series.length * barW + (series.length - 1) * gap;
-  const dot = (c) => ({ display: "inline-block", width: 8, height: 8, borderRadius: "50%", background: c, marginRight: 6, verticalAlign: "middle" });
-
-  return (
-    <>
-      <div style={{ fontWeight: 700, fontSize: 13.5, margin: "6px 0 6px" }}>Money In vs Money Out — last 12 months</div>
-      <div className="vz-card" style={{ padding: "10px 8px 6px" }}>
-        <svg viewBox={"0 0 " + W + " " + H} width="100%" height="170" preserveAspectRatio="xMidYMid meet" style={{ display: "block" }}>
-          <line x1={left} y1={base} x2={W - right} y2={base} stroke="var(--line)" strokeWidth="1" />
-          {data.rows.map((r, i) => {
-            const gx = left + i * gw + (gw - groupW) / 2;
-            return (
-              <g key={i}>
-                {series.map((s, j) => {
-                  const v = r[s.key];
-                  const h = Math.max(0, (v / data.max) * plotH);
-                  const x = gx + j * (barW + gap);
-                  return (
-                    <rect key={s.key} x={x} y={base - h} width={barW} height={h} rx="2" fill={s.fill}>
-                      <title>{r.label + " · " + s.name + " " + inr(v)}</title>
-                    </rect>
-                  );
-                })}
-                <text x={left + i * gw + gw / 2} y={base + 16} textAnchor="middle" fontSize="11" fill="var(--muted)">{r.label}</text>
-              </g>
-            );
-          })}
-        </svg>
-        <div className="vz-inline" style={{ gap: 14, marginTop: 4, flexWrap: "wrap" }}>
-          {series.map(s => <span key={s.key} className="vz-meta"><i style={dot(s.fill)} />{s.name}</span>)}
-        </div>
-      </div>
-    </>
-  );
+  return <BarTrend title="Money In vs Money Out — last 12 months" rows={rows} max={max} fmt={inr}
+    series={[{ key: "mIn", fill: "#178951", name: "Money In" }, { key: "mOut", fill: "#E5484D", name: "Money Out" }]} />;
 }
 
 /* Ratio ring for the dashboard — a percentage with a coloured arc,
@@ -7581,10 +7589,9 @@ function RatioRing({ pct, color, label, sub }) {
   );
 }
 
-/* Operations chart: van-days on the road (client campaigns) vs on rent, per
-   month for the last 12 months — the operations counterpart to MoneyTrend. */
+/* Operations chart: van-days on the road vs on rent, last 12 months. */
 function OpsTrend({ db }) {
-  const data = useMemo(() => {
+  const { rows, max } = useMemo(() => {
     const now = new Date();
     const rows = [];
     for (let k = 11; k >= 0; k--) {
@@ -7600,59 +7607,11 @@ function OpsTrend({ db }) {
         rent: logs.filter(x => x.mode === "rent").length,
       });
     }
-    const max = Math.max(1, ...rows.flatMap(r => [r.road, r.rent]));
-    return { rows, max };
+    return { rows, max: Math.max(1, ...rows.flatMap(r => [r.road, r.rent])) };
   }, [db]);
 
-  const W = 640, H = 150, top = 8, base = 96, left = 10, right = 10;
-  const plotH = base - top;
-  const gw = (W - left - right) / data.rows.length;
-  const series = [
-    { key: "road", fill: "#E07B1A", name: "On road" },
-    { key: "rent", fill: "#C98A00", name: "On rent" },
-  ];
-  const barW = 13, gap = 4;
-  const groupW = series.length * barW + (series.length - 1) * gap;
-  const dot = (c) => ({ display: "inline-block", width: 8, height: 8, borderRadius: "50%", background: c, marginRight: 6, verticalAlign: "middle" });
-
-  return (
-    <>
-      <div style={{ fontWeight: 700, fontSize: 13.5, margin: "6px 0 6px" }}>Vans on the road — last 12 months</div>
-      <div className="vz-card" style={{ padding: "8px 8px 4px" }}>
-        <svg viewBox={"0 0 " + W + " " + H} width="100%" height="150" preserveAspectRatio="xMidYMid meet" style={{ display: "block" }}>
-          <line x1={left} y1={base} x2={W - right} y2={base} stroke="var(--line)" strokeWidth="1" />
-          {data.rows.map((r, i) => {
-            const gx = left + i * gw + (gw - groupW) / 2;
-            const cx = left + i * gw + gw / 2;
-            return (
-              <g key={i}>
-                {series.map((s, j) => {
-                  const v = r[s.key];
-                  const h = Math.max(0, (v / data.max) * plotH);
-                  const x = gx + j * (barW + gap);
-                  return (
-                    <rect key={s.key} x={x} y={base - h} width={barW} height={h} rx="2" fill={s.fill}>
-                      <title>{r.label + " · " + s.name + " " + v + " van-days"}</title>
-                    </rect>
-                  );
-                })}
-                <text x={cx} y={base + 13} textAnchor="middle" fontSize="11" fill="var(--muted)">{r.label}</text>
-                {(r.road || r.rent) ? (
-                  <>
-                    <text x={cx} y={base + 26} textAnchor="middle" fontSize="10" fontWeight="700" fill="#C06A14">{r.road}</text>
-                    <text x={cx} y={base + 38} textAnchor="middle" fontSize="10" fontWeight="700" fill="#A67400">{r.rent}</text>
-                  </>
-                ) : null}
-              </g>
-            );
-          })}
-        </svg>
-        <div className="vz-inline" style={{ gap: 14, marginTop: 4, flexWrap: "wrap" }}>
-          {series.map(s => <span key={s.key} className="vz-meta"><i style={dot(s.fill)} />{s.name}</span>)}
-        </div>
-      </div>
-    </>
-  );
+  return <BarTrend title="Vans on the road — last 12 months" rows={rows} max={max} unit=" van-days" showValues
+    series={[{ key: "road", fill: "#E07B1A", textColor: "#C06A14", name: "On road" }, { key: "rent", fill: "#C98A00", textColor: "#A67400", name: "On rent" }]} />;
 }
 
 function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
