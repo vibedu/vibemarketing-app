@@ -7501,20 +7501,28 @@ function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
     return { from: today(), to: today(), label: "Today · " + dmy(today()), single: true };
   })();
 
-  const inRange = (d) => { const s = String(d || "").slice(0, 10); return !!s && s >= P.from && s <= P.to; };
-  const paidOn = (oid) => (db.payments || []).filter(x => x.orderId === oid).reduce((s, x) => s + (+x.amount || 0) + (+x.tds || 0), 0);
-
-  const logs = (db.kmLogs || []).filter(x => x.out && inRange(x.date));
-  const clientLogs = logs.filter(x => x.mode !== "rent");
-  const rentLogs = logs.filter(x => x.mode === "rent");
-  const onRoad = clientLogs.length;
-  const rentAmt = rentLogs.reduce((s, x) => s + (+x.rentAmount || 0), 0);
-  const clientsServed = new Set(clientLogs.filter(x => x.clientId).map(x => x.clientId)).size;
-
-  const fig = periodFigures(db, P.from, P.to);
-  const expenses = fig.spend.reduce((s, e) => s + (+e.amount || 0), 0);
-  const rec = receivables(db, paidOn);
-  const newLeads = (db.leads || []).filter(l => inRange(l.created)).length;
+  // All the period figures in one memo: they recompute only when the data (db)
+  // or the selected range changes, not on every unrelated re-render (e.g. a
+  // background sync tick), which keeps the dashboard cheap to repaint.
+  const M = useMemo(() => {
+    const inRange = (d) => { const s = String(d || "").slice(0, 10); return !!s && s >= P.from && s <= P.to; };
+    const paidOn = (oid) => (db.payments || []).filter(x => x.orderId === oid).reduce((s, x) => s + (+x.amount || 0) + (+x.tds || 0), 0);
+    const logs = (db.kmLogs || []).filter(x => x.out && inRange(x.date));
+    const clientLogs = logs.filter(x => x.mode !== "rent");
+    const rentLogs = logs.filter(x => x.mode === "rent");
+    const fig = periodFigures(db, P.from, P.to);
+    return {
+      onRoad: clientLogs.length,
+      rentAmt: rentLogs.reduce((s, x) => s + (+x.rentAmount || 0), 0),
+      rentCount: rentLogs.length,
+      clientsServed: new Set(clientLogs.filter(x => x.clientId).map(x => x.clientId)).size,
+      fig,
+      expenses: fig.spend.reduce((s, e) => s + (+e.amount || 0), 0),
+      rec: receivables(db, paidOn),
+      newLeads: (db.leads || []).filter(l => inRange(l.created)).length,
+    };
+  }, [db, P.from, P.to]);
+  const { onRoad, rentAmt, rentCount, clientsServed, fig, expenses, rec, newLeads } = M;
 
   const dayWord = P.single ? "today" : "in period";
   const vanWord = P.single ? "vans out" : "van-days";
@@ -7553,7 +7561,7 @@ function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
       <div className="vz-tbl">
         <Row label="On the road" sub={P.single ? "vans out today" : (vanWord + " on campaigns")} value={onRoad}
           go={() => onGo && onGo("daysheet")} />
-        {perm.money && <Row label="On rent" sub={rentLogs.length + " " + vanWord} value={inr(rentAmt)}
+        {perm.money && <Row label="On rent" sub={rentCount + " " + vanWord} value={inr(rentAmt)}
           go={() => onGo && onGo("daysheet")} />}
         <Row label="Clients served" sub={"vans ran " + dayWord} value={clientsServed}
           go={() => onGo && onGo("vendors")} />
