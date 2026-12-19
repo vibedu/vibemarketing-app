@@ -230,11 +230,11 @@ const CSS = `
    left border, big value, delta vs the previous equal period. */
 .vz-kpis { display:grid; grid-template-columns:1fr 1fr; gap:9px; }
 @media (min-width:760px){ .vz-kpis { grid-template-columns:repeat(4,1fr); } }
-.vz-kpi { background:var(--card); border:1px solid var(--line); border-left:4px solid var(--line); border-radius:12px; padding:10px 12px; cursor:pointer; }
-.vz-kpi:hover { background:rgba(0,0,0,.02); }
-.vz-kpi-h { font-size:9.5px; letter-spacing:1.1px; text-transform:uppercase; color:var(--muted); font-weight:700; }
-.vz-kpi-v { font-size:21px; font-weight:700; letter-spacing:-.5px; margin-top:4px; font-variant-numeric:tabular-nums; }
-.vz-kpi-d { font-size:11.5px; font-weight:600; margin-top:3px; }
+.vz-kpi { border-radius:14px; padding:12px 14px; color:#fff; cursor:pointer; border:none; }
+.vz-kpi:hover { filter:brightness(1.06); }
+.vz-kpi-h { font-size:9.5px; letter-spacing:1.1px; text-transform:uppercase; font-weight:700; opacity:.85; }
+.vz-kpi-v { font-size:22px; font-weight:800; letter-spacing:-.5px; margin-top:4px; font-variant-numeric:tabular-nums; }
+.vz-kpi-d { font-size:11.5px; font-weight:600; margin-top:3px; opacity:.92; }
 .vz-stat { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px; }
 .vz-stat i { font-style:normal; font-size:9.5px; letter-spacing:1.3px; text-transform:uppercase; color:var(--muted); font-weight:700; display:block; }
 .vz-stat b { font-size:22px; font-weight:700; display:block; margin-top:5px; letter-spacing:-.5px; font-variant-numeric: tabular-nums; }
@@ -7567,7 +7567,7 @@ function MoneyTrend({ db }) {
   }, [db]);
 
   return <BarTrend title="Money In vs Money Out — last 12 months" rows={rows} max={max} fmt={inr}
-    series={[{ key: "mIn", fill: "#2D6CDF", name: "Money In" }, { key: "mOut", fill: "#E07B1A", name: "Money Out" }]} />;
+    series={[{ key: "mIn", fill: "#2F80ED", name: "Money In" }, { key: "mOut", fill: "#EF8A2B", name: "Money Out" }]} />;
 }
 
 /* Ratio ring for the dashboard — a percentage with a coloured arc,
@@ -7611,7 +7611,7 @@ function OpsTrend({ db }) {
   }, [db]);
 
   return <BarTrend title="Vans on the road — last 12 months" rows={rows} max={max} unit=" van-days" showValues
-    series={[{ key: "road", fill: "#E07B1A", textColor: "#C06A14", name: "On road" }, { key: "rent", fill: "#2D6CDF", textColor: "#2458C0", name: "On rent" }]} />;
+    series={[{ key: "road", fill: "#EF8A2B", textColor: "#C06A14", name: "On road" }, { key: "rent", fill: "#2F80ED", textColor: "#1E66D0", name: "On rent" }]} />;
 }
 
 function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
@@ -7683,13 +7683,13 @@ function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
     const up = pct >= 0;
     return { arrow: up ? "\u25B2" : "\u25BC", txt: Math.abs(pct).toFixed(1) + "%", good: lowerBetter ? !up : up };
   };
-  const Kpi = ({ label, value, border, delta, was, go }) => (
-    <div className="vz-kpi" style={{ borderLeftColor: border }} onClick={go}>
+  const Kpi = ({ label, value, accent, delta, was, go }) => (
+    <div className="vz-kpi" style={{ background: accent }} onClick={go}>
       <div className="vz-kpi-h">{label}</div>
       <div className="vz-kpi-v">{value}</div>
       {delta
-        ? <div className="vz-kpi-d" style={{ color: delta.good ? "#2458C0" : "#C06A14" }}>{delta.arrow} {delta.txt} <span style={{ color: "var(--muted)", fontWeight: 400 }}>{was}</span></div>
-        : <div className="vz-kpi-d" style={{ color: "var(--muted)", fontWeight: 400 }}>{was}</div>}
+        ? <div className="vz-kpi-d">{delta.arrow} {delta.txt} <span style={{ opacity: .8 }}>{was}</span></div>
+        : <div className="vz-kpi-d" style={{ opacity: .85 }}>{was}</div>}
     </div>
   );
 
@@ -7721,9 +7721,9 @@ function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
         <Row label="On the road" sub={P.single ? "vans out today" : (vanWord + " on campaigns")} value={onRoad}
           ac="#E07B1A" color="#C06A14" go={() => onGo && onGo("daysheet")} />
         {perm.money && <Row label="On rent" sub={rentCount + " " + vanWord} value={inr(rentAmt)}
-          ac="#2D6CDF" color="#2458C0" go={() => onGo && onGo("daysheet")} />}
+          ac="#2F80ED" color="#1E66D0" go={() => onGo && onGo("daysheet")} />}
         <Row label="Clients served" sub={"vans ran " + dayWord} value={clientsServed}
-          ac="#2D6CDF" color="#2458C0" go={() => onGo && onGo("vendors")} />
+          ac="#2F80ED" color="#1E66D0" go={() => onGo && onGo("vendors")} />
       </div>
       <OpsTrend db={db} />
 
@@ -7734,25 +7734,25 @@ function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
             <span className="vz-meta" style={{ marginLeft:"auto" }}>vs previous {P.single ? "day" : "period"}</span>
           </div>
           <div className="vz-kpis">
-            <Kpi label="Collections" value={inr(fig.collected)} border="#2D6CDF"
+            <Kpi label="Collections" value={inr(fig.collected)} accent="#2F80ED"
               delta={mkDelta(fig.collected, prevCollected)}
               was={prevCollected ? "was " + inr(prevCollected) : "received " + dayWord}
               go={() => onGo && onGo("money")} />
-            <Kpi label="Expenses" value={inr(expenses)} border="#E07B1A"
+            <Kpi label="Expenses" value={inr(expenses)} accent="#EF8A2B"
               delta={mkDelta(expenses, prevExpenses, true)}
               was={prevExpenses ? "was " + inr(prevExpenses) : (fig.spend.length + " " + dayWord)}
               go={() => onGo && onGo("money")} />
-            <Kpi label="Net cash flow" value={inr(fig.collected - expenses)} border="#2D6CDF"
+            <Kpi label="Net cash flow" value={inr(fig.collected - expenses)} accent="#2F80ED"
               delta={mkDelta(fig.collected - expenses, prevCollected - prevExpenses)}
               was={"money in \u2212 out"}
               go={() => onGo && onGo("money")} />
-            <Kpi label="Receivables due" value={inr(rec.total)} border="#E07B1A"
+            <Kpi label="Receivables due" value={inr(rec.total)} accent="#EF8A2B"
               was="owed now" go={() => onSheet && onSheet({ type:"receivables" })} />
           </div>
           <MoneyTrend db={db} />
           <div className="vz-grid" style={{ marginTop:8 }}>
             <div className="vz-card" style={{ display:"flex", justifyContent:"center", padding:12 }}>
-              <RatioRing pct={(fig.collected + rec.total) > 0 ? (fig.collected / (fig.collected + rec.total)) * 100 : 0} color="#2D6CDF"
+              <RatioRing pct={(fig.collected + rec.total) > 0 ? (fig.collected / (fig.collected + rec.total)) * 100 : 0} color="#2F80ED"
                 label="Collection ratio" sub={inr(fig.collected) + " of " + inr(fig.collected + rec.total)} />
             </div>
             <div className="vz-card" style={{ display:"flex", justifyContent:"center", padding:12 }}>
@@ -7769,7 +7769,7 @@ function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
           <div className="vz-eyebrow">Leads</div>
           <div className="vz-tbl">
             <Row label="New leads" sub={"added " + dayWord} value={newLeads}
-              ac="#2D6CDF" color="#2458C0" go={() => onGo && onGo("leads")} />
+              ac="#2F80ED" color="#1E66D0" go={() => onGo && onGo("leads")} />
           </div>
         </>
       )}
