@@ -7567,7 +7567,7 @@ function MoneyTrend({ db }) {
   }, [db]);
 
   return <BarTrend title="Money In vs Money Out — last 12 months" rows={rows} max={max} fmt={inr}
-    series={[{ key: "mIn", fill: "#178951", name: "Money In" }, { key: "mOut", fill: "#E5484D", name: "Money Out" }]} />;
+    series={[{ key: "mIn", fill: "#2D6CDF", name: "Money In" }, { key: "mOut", fill: "#E07B1A", name: "Money Out" }]} />;
 }
 
 /* Ratio ring for the dashboard — a percentage with a coloured arc,
@@ -7611,7 +7611,7 @@ function OpsTrend({ db }) {
   }, [db]);
 
   return <BarTrend title="Vans on the road — last 12 months" rows={rows} max={max} unit=" van-days" showValues
-    series={[{ key: "road", fill: "#E07B1A", textColor: "#C06A14", name: "On road" }, { key: "rent", fill: "#C98A00", textColor: "#A67400", name: "On rent" }]} />;
+    series={[{ key: "road", fill: "#E07B1A", textColor: "#C06A14", name: "On road" }, { key: "rent", fill: "#2D6CDF", textColor: "#2458C0", name: "On rent" }]} />;
 }
 
 function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
@@ -7688,7 +7688,7 @@ function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
       <div className="vz-kpi-h">{label}</div>
       <div className="vz-kpi-v">{value}</div>
       {delta
-        ? <div className="vz-kpi-d" style={{ color: delta.good ? "#178951" : "#E5484D" }}>{delta.arrow} {delta.txt} <span style={{ color: "var(--muted)", fontWeight: 400 }}>{was}</span></div>
+        ? <div className="vz-kpi-d" style={{ color: delta.good ? "#2458C0" : "#C06A14" }}>{delta.arrow} {delta.txt} <span style={{ color: "var(--muted)", fontWeight: 400 }}>{was}</span></div>
         : <div className="vz-kpi-d" style={{ color: "var(--muted)", fontWeight: 400 }}>{was}</div>}
     </div>
   );
@@ -7721,7 +7721,7 @@ function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
         <Row label="On the road" sub={P.single ? "vans out today" : (vanWord + " on campaigns")} value={onRoad}
           ac="#E07B1A" color="#C06A14" go={() => onGo && onGo("daysheet")} />
         {perm.money && <Row label="On rent" sub={rentCount + " " + vanWord} value={inr(rentAmt)}
-          ac="#C98A00" color="#A67400" go={() => onGo && onGo("daysheet")} />}
+          ac="#2D6CDF" color="#2458C0" go={() => onGo && onGo("daysheet")} />}
         <Row label="Clients served" sub={"vans ran " + dayWord} value={clientsServed}
           ac="#2D6CDF" color="#2458C0" go={() => onGo && onGo("vendors")} />
       </div>
@@ -7734,11 +7734,11 @@ function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
             <span className="vz-meta" style={{ marginLeft:"auto" }}>vs previous {P.single ? "day" : "period"}</span>
           </div>
           <div className="vz-kpis">
-            <Kpi label="Collections" value={inr(fig.collected)} border="#178951"
+            <Kpi label="Collections" value={inr(fig.collected)} border="#2D6CDF"
               delta={mkDelta(fig.collected, prevCollected)}
               was={prevCollected ? "was " + inr(prevCollected) : "received " + dayWord}
               go={() => onGo && onGo("money")} />
-            <Kpi label="Expenses" value={inr(expenses)} border="#E5484D"
+            <Kpi label="Expenses" value={inr(expenses)} border="#E07B1A"
               delta={mkDelta(expenses, prevExpenses, true)}
               was={prevExpenses ? "was " + inr(prevExpenses) : (fig.spend.length + " " + dayWord)}
               go={() => onGo && onGo("money")} />
@@ -7746,18 +7746,18 @@ function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
               delta={mkDelta(fig.collected - expenses, prevCollected - prevExpenses)}
               was={"money in \u2212 out"}
               go={() => onGo && onGo("money")} />
-            <Kpi label="Receivables due" value={inr(rec.total)} border="#E0912B"
+            <Kpi label="Receivables due" value={inr(rec.total)} border="#E07B1A"
               was="owed now" go={() => onSheet && onSheet({ type:"receivables" })} />
           </div>
           <MoneyTrend db={db} />
           <div className="vz-grid" style={{ marginTop:8 }}>
             <div className="vz-card" style={{ display:"flex", justifyContent:"center", padding:12 }}>
-              <RatioRing pct={(fig.collected + rec.total) > 0 ? (fig.collected / (fig.collected + rec.total)) * 100 : 0} color="#178951"
+              <RatioRing pct={(fig.collected + rec.total) > 0 ? (fig.collected / (fig.collected + rec.total)) * 100 : 0} color="#2D6CDF"
                 label="Collection ratio" sub={inr(fig.collected) + " of " + inr(fig.collected + rec.total)} />
             </div>
             <div className="vz-card" style={{ display:"flex", justifyContent:"center", padding:12 }}>
               <RatioRing pct={fig.collected > 0 ? (expenses / fig.collected) * 100 : 0}
-                color={expenses > fig.collected ? "#E5484D" : "#E07B1A"}
+                color="#E07B1A"
                 label="Expense ratio" sub={inr(expenses) + " of " + inr(fig.collected)} />
             </div>
           </div>
