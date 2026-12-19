@@ -7604,7 +7604,7 @@ function OpsTrend({ db }) {
     return { rows, max };
   }, [db]);
 
-  const W = 640, H = 170, top = 12, base = 134, left = 10, right = 10;
+  const W = 640, H = 150, top = 8, base = 96, left = 10, right = 10;
   const plotH = base - top;
   const gw = (W - left - right) / data.rows.length;
   const series = [
@@ -7618,11 +7618,12 @@ function OpsTrend({ db }) {
   return (
     <>
       <div style={{ fontWeight: 700, fontSize: 13.5, margin: "6px 0 6px" }}>Vans on the road — last 12 months</div>
-      <div className="vz-card" style={{ padding: "10px 8px 6px" }}>
-        <svg viewBox={"0 0 " + W + " " + H} width="100%" height="170" preserveAspectRatio="xMidYMid meet" style={{ display: "block" }}>
+      <div className="vz-card" style={{ padding: "8px 8px 4px" }}>
+        <svg viewBox={"0 0 " + W + " " + H} width="100%" height="150" preserveAspectRatio="xMidYMid meet" style={{ display: "block" }}>
           <line x1={left} y1={base} x2={W - right} y2={base} stroke="var(--line)" strokeWidth="1" />
           {data.rows.map((r, i) => {
             const gx = left + i * gw + (gw - groupW) / 2;
+            const cx = left + i * gw + gw / 2;
             return (
               <g key={i}>
                 {series.map((s, j) => {
@@ -7635,7 +7636,13 @@ function OpsTrend({ db }) {
                     </rect>
                   );
                 })}
-                <text x={left + i * gw + gw / 2} y={base + 16} textAnchor="middle" fontSize="11" fill="var(--muted)">{r.label}</text>
+                <text x={cx} y={base + 13} textAnchor="middle" fontSize="11" fill="var(--muted)">{r.label}</text>
+                {(r.road || r.rent) ? (
+                  <>
+                    <text x={cx} y={base + 26} textAnchor="middle" fontSize="10" fontWeight="700" fill="#C06A14">{r.road}</text>
+                    <text x={cx} y={base + 38} textAnchor="middle" fontSize="10" fontWeight="700" fill="#A67400">{r.rent}</text>
+                  </>
+                ) : null}
               </g>
             );
           })}
