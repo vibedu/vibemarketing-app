@@ -7513,7 +7513,6 @@ function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
         <div className="vz-inline" style={{ gap:6, flexWrap:"wrap" }}>
           <button className="vz-chip c-grey" onClick={() => onSheet && onSheet({ type:"ceo" })}>Full overview</button>
           {(perm.leadsAll || perm.money) && <button className="vz-chip c-grey" onClick={() => onSheet && onSheet({ type:"salesperf" })}>Sales performance</button>}
-          {(perm.leadsAll || perm.money) && <button className="vz-chip c-grey" onClick={() => onSheet && onSheet({ type:"askai" })}>Ask</button>}
         </div>
       </div>
 
