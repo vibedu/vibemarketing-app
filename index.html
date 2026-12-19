@@ -226,6 +226,15 @@ const CSS = `
    very first row does. */
 .vz-tbl .vz-trow:nth-child(1), .vz-tbl .vz-trow:nth-child(2) { border-top:none; }
 @media (max-width:759px){ .vz-tbl .vz-trow:nth-child(2) { border-top:1px solid var(--line); } }
+/* Colourful KPI tiles (Vibedu-style) for the dashboard Money block: coloured
+   left border, big value, delta vs the previous equal period. */
+.vz-kpis { display:grid; grid-template-columns:1fr 1fr; gap:9px; }
+@media (min-width:760px){ .vz-kpis { grid-template-columns:repeat(4,1fr); } }
+.vz-kpi { background:var(--card); border:1px solid var(--line); border-left:4px solid var(--line); border-radius:12px; padding:10px 12px; cursor:pointer; }
+.vz-kpi:hover { background:rgba(0,0,0,.02); }
+.vz-kpi-h { font-size:9.5px; letter-spacing:1.1px; text-transform:uppercase; color:var(--muted); font-weight:700; }
+.vz-kpi-v { font-size:21px; font-weight:700; letter-spacing:-.5px; margin-top:4px; font-variant-numeric:tabular-nums; }
+.vz-kpi-d { font-size:11.5px; font-weight:600; margin-top:3px; }
 .vz-stat { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px; }
 .vz-stat i { font-style:normal; font-size:9.5px; letter-spacing:1.3px; text-transform:uppercase; color:var(--muted); font-weight:700; display:block; }
 .vz-stat b { font-size:22px; font-weight:700; display:block; margin-top:5px; letter-spacing:-.5px; font-variant-numeric: tabular-nums; }
@@ -7492,7 +7501,7 @@ function MoneyTrend({ db }) {
   const data = useMemo(() => {
     const now = new Date();
     const rows = [];
-    for (let k = 5; k >= 0; k--) {
+    for (let k = 11; k >= 0; k--) {
       const d = new Date(now.getFullYear(), now.getMonth() - k, 1);
       const y = d.getFullYear(), m = d.getMonth();
       const from = y + "-" + pad2(m + 1) + "-01";
@@ -7501,36 +7510,30 @@ function MoneyTrend({ db }) {
       const fig = periodFigures(db, from, to);
       rows.push({
         label: d.toLocaleDateString("en-IN", { month: "short" }),
-        rev: fig.revenue || 0,
-        col: fig.collected || 0,
-        exp: (fig.spend || []).reduce((s, e) => s + (+e.amount || 0), 0),
+        mIn: fig.collected || 0,
+        mOut: (fig.spend || []).reduce((s, e) => s + (+e.amount || 0), 0),
       });
     }
-    const max = Math.max(1, ...rows.flatMap(r => [r.rev, r.col, r.exp]));
+    const max = Math.max(1, ...rows.flatMap(r => [r.mIn, r.mOut]));
     return { rows, max };
   }, [db]);
 
-  const W = 600, H = 150, top = 12, base = 120, left = 10, right = 10;
+  const W = 640, H = 170, top = 12, base = 134, left = 10, right = 10;
   const plotH = base - top;
   const gw = (W - left - right) / data.rows.length;
   const series = [
-    { key: "rev", fill: "#178951", name: "Revenue" },
-    { key: "col", fill: "#0EA5A5", name: "Collected" },
-    { key: "exp", fill: "#E07B1A", name: "Expenses" },
+    { key: "mIn", fill: "#178951", name: "Money In" },
+    { key: "mOut", fill: "#E5484D", name: "Money Out" },
   ];
-  const barW = 16, gap = 5;
+  const barW = 13, gap = 4;
   const groupW = series.length * barW + (series.length - 1) * gap;
   const dot = (c) => ({ display: "inline-block", width: 8, height: 8, borderRadius: "50%", background: c, marginRight: 6, verticalAlign: "middle" });
 
   return (
     <>
-      <div className="vz-eyebrow">Money trend</div>
-      <div className="vz-inline" style={{ gap: 14, marginBottom: 6, flexWrap: "wrap" }}>
-        {series.map(s => <span key={s.key} className="vz-meta"><i style={dot(s.fill)} />{s.name}</span>)}
-        <span className="vz-meta" style={{ marginLeft: "auto" }}>last 6 months</span>
-      </div>
+      <div style={{ fontWeight: 700, fontSize: 13.5, margin: "6px 0 6px" }}>Money In vs Money Out — last 12 months</div>
       <div className="vz-card" style={{ padding: "10px 8px 6px" }}>
-        <svg viewBox={"0 0 " + W + " " + H} width="100%" height="150" preserveAspectRatio="xMidYMid meet" style={{ display: "block" }}>
+        <svg viewBox={"0 0 " + W + " " + H} width="100%" height="170" preserveAspectRatio="xMidYMid meet" style={{ display: "block" }}>
           <line x1={left} y1={base} x2={W - right} y2={base} stroke="var(--line)" strokeWidth="1" />
           {data.rows.map((r, i) => {
             const gx = left + i * gw + (gw - groupW) / 2;
@@ -7546,13 +7549,35 @@ function MoneyTrend({ db }) {
                     </rect>
                   );
                 })}
-                <text x={left + i * gw + gw / 2} y={base + 16} textAnchor="middle" fontSize="12" fill="var(--muted)">{r.label}</text>
+                <text x={left + i * gw + gw / 2} y={base + 16} textAnchor="middle" fontSize="11" fill="var(--muted)">{r.label}</text>
               </g>
             );
           })}
         </svg>
+        <div className="vz-inline" style={{ gap: 14, marginTop: 4, flexWrap: "wrap" }}>
+          {series.map(s => <span key={s.key} className="vz-meta"><i style={dot(s.fill)} />{s.name}</span>)}
+        </div>
       </div>
     </>
+  );
+}
+
+/* Ratio ring for the dashboard — a percentage with a coloured arc,
+   like the collection / expense ratios in the Vibedu finance view. */
+function RatioRing({ pct, color, label, sub }) {
+  const R = 30, C = 2 * Math.PI * R;
+  const p = Math.max(0, Math.min(100, pct || 0));
+  return (
+    <div style={{ textAlign: "center", minWidth: 0 }}>
+      <svg width="82" height="82" viewBox="0 0 82 82">
+        <circle cx="41" cy="41" r={R} fill="none" stroke="var(--line)" strokeWidth="8" />
+        <circle cx="41" cy="41" r={R} fill="none" stroke={color} strokeWidth="8" strokeLinecap="round"
+          strokeDasharray={C} strokeDashoffset={C * (1 - p / 100)} transform="rotate(-90 41 41)" />
+        <text x="41" y="46" textAnchor="middle" fontSize="17" fontWeight="700" fill="var(--ink)">{Math.round(pct || 0)}%</text>
+      </svg>
+      <div style={{ fontWeight: 700, fontSize: 12.5, marginTop: 2 }}>{label}</div>
+      <div className="vz-meta">{sub}</div>
+    </div>
   );
 }
 
@@ -7585,6 +7610,14 @@ function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
     const clientLogs = logs.filter(x => x.mode !== "rent");
     const rentLogs = logs.filter(x => x.mode === "rent");
     const fig = periodFigures(db, P.from, P.to);
+    // Previous equal-length period (immediately before this one), for deltas.
+    const toDate = (s) => { const [yy, mm, dd] = s.split("-").map(Number); return new Date(yy, mm - 1, dd); };
+    const isoD = (dt) => dt.getFullYear() + "-" + pad2(dt.getMonth() + 1) + "-" + pad2(dt.getDate());
+    const fd = toDate(P.from), tdd = toDate(P.to);
+    const len = Math.round((tdd - fd) / 86400000) + 1;
+    const pTo = new Date(fd); pTo.setDate(pTo.getDate() - 1);
+    const pFrom = new Date(pTo); pFrom.setDate(pFrom.getDate() - (len - 1));
+    const prevFig = periodFigures(db, isoD(pFrom), isoD(pTo));
     return {
       onRoad: clientLogs.length,
       rentAmt: rentLogs.reduce((s, x) => s + (+x.rentAmount || 0), 0),
@@ -7592,11 +7625,14 @@ function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
       clientsServed: new Set(clientLogs.filter(x => x.clientId).map(x => x.clientId)).size,
       fig,
       expenses: fig.spend.reduce((s, e) => s + (+e.amount || 0), 0),
+      prevCollected: prevFig.collected,
+      prevRevenue: prevFig.revenue,
+      prevExpenses: (prevFig.spend || []).reduce((s, e) => s + (+e.amount || 0), 0),
       rec: receivables(db, paidOn),
       newLeads: (db.leads || []).filter(l => inRange(l.created)).length,
     };
   }, [db, P.from, P.to]);
-  const { onRoad, rentAmt, rentCount, clientsServed, fig, expenses, rec, newLeads } = M;
+  const { onRoad, rentAmt, rentCount, clientsServed, fig, expenses, prevCollected, prevRevenue, prevExpenses, rec, newLeads } = M;
 
   const dayWord = P.single ? "today" : "in period";
   const vanWord = P.single ? "vans out" : "van-days";
@@ -7606,6 +7642,22 @@ function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
       <span className="l">{ac ? <i className="d" style={{ background: ac }} /> : null}{label}{sub ? <small>{sub}</small> : null}</span>
       <span className="v" style={color ? { color } : undefined}>{value}</span>
     </button>
+  );
+
+  const mkDelta = (cur, prev, lowerBetter) => {
+    if (!prev) return null;
+    const pct = ((cur - prev) / Math.abs(prev)) * 100;
+    const up = pct >= 0;
+    return { arrow: up ? "\u25B2" : "\u25BC", txt: Math.abs(pct).toFixed(1) + "%", good: lowerBetter ? !up : up };
+  };
+  const Kpi = ({ label, value, border, delta, was, go }) => (
+    <div className="vz-kpi" style={{ borderLeftColor: border }} onClick={go}>
+      <div className="vz-kpi-h">{label}</div>
+      <div className="vz-kpi-v">{value}</div>
+      {delta
+        ? <div className="vz-kpi-d" style={{ color: delta.good ? "#178951" : "#E5484D" }}>{delta.arrow} {delta.txt} <span style={{ color: "var(--muted)", fontWeight: 400 }}>{was}</span></div>
+        : <div className="vz-kpi-d" style={{ color: "var(--muted)", fontWeight: 400 }}>{was}</div>}
+    </div>
   );
 
   return (
@@ -7643,18 +7695,38 @@ function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
 
       {perm.money && (
         <>
-          <div className="vz-eyebrow">Money</div>
-          <div className="vz-tbl">
-            <Row label="Revenue" sub={"invoiced " + dayWord} value={inr(fig.revenue)}
-              ac="#178951" color="#0F6E41" go={() => onGo && onGo("money")} />
-            <Row label="Collected" sub={fig.tds > 0 ? inr(fig.tds) + " TDS" : ("received " + dayWord)} value={inr(fig.collected)}
-              ac="#1FA463" color="#0F6E41" go={() => onGo && onGo("money")} />
-            <Row label="Outstanding" sub="owed now" value={inr(rec.total)} ac={rec.total > 0 ? "#E5484D" : "#178951"} color={rec.total > 0 ? "#E5484D" : "#178951"}
-              go={() => onSheet && onSheet({ type:"receivables" })} />
-            <Row label="Expenses" sub={fig.spend.length + " " + dayWord} value={inr(expenses)}
-              ac="#E07B1A" color="#C06A14" go={() => onGo && onGo("money")} />
+          <div className="vz-row" style={{ marginTop:4, marginBottom:6, flexWrap:"wrap", gap:6 }}>
+            <div className="vz-eyebrow" style={{ marginTop:0 }}>Money</div>
+            <span className="vz-meta" style={{ marginLeft:"auto" }}>vs previous {P.single ? "day" : "period"}</span>
+          </div>
+          <div className="vz-kpis">
+            <Kpi label="Collections" value={inr(fig.collected)} border="#178951"
+              delta={mkDelta(fig.collected, prevCollected)}
+              was={prevCollected ? "was " + inr(prevCollected) : "received " + dayWord}
+              go={() => onGo && onGo("money")} />
+            <Kpi label="Expenses" value={inr(expenses)} border="#E5484D"
+              delta={mkDelta(expenses, prevExpenses, true)}
+              was={prevExpenses ? "was " + inr(prevExpenses) : (fig.spend.length + " " + dayWord)}
+              go={() => onGo && onGo("money")} />
+            <Kpi label="Net cash flow" value={inr(fig.collected - expenses)} border="#2D6CDF"
+              delta={mkDelta(fig.collected - expenses, prevCollected - prevExpenses)}
+              was={"money in \u2212 out"}
+              go={() => onGo && onGo("money")} />
+            <Kpi label="Receivables due" value={inr(rec.total)} border="#E0912B"
+              was="owed now" go={() => onSheet && onSheet({ type:"receivables" })} />
           </div>
           <MoneyTrend db={db} />
+          <div className="vz-grid" style={{ marginTop:8 }}>
+            <div className="vz-card" style={{ display:"flex", justifyContent:"center", padding:12 }}>
+              <RatioRing pct={(fig.collected + rec.total) > 0 ? (fig.collected / (fig.collected + rec.total)) * 100 : 0} color="#178951"
+                label="Collection ratio" sub={inr(fig.collected) + " of " + inr(fig.collected + rec.total)} />
+            </div>
+            <div className="vz-card" style={{ display:"flex", justifyContent:"center", padding:12 }}>
+              <RatioRing pct={fig.collected > 0 ? (expenses / fig.collected) * 100 : 0}
+                color={expenses > fig.collected ? "#E5484D" : "#E07B1A"}
+                label="Expense ratio" sub={inr(expenses) + " of " + inr(fig.collected)} />
+            </div>
+          </div>
         </>
       )}
 
