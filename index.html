@@ -7462,6 +7462,98 @@ function CeoSheet(props) {
   );
 }
 
+/* ---------- Home dashboard (period-driven, at a glance) ----------
+   The figures the owner wants first: vans running, rent, clients served,
+   revenue, outstanding, new leads and expenses — for Today / This week /
+   This month / This year / a custom date range. Every period-based figure
+   comes from periodFigures / the day sheet (kmLogs) over [from,to];
+   outstanding is the only as-of-now figure. The fuller Business overview
+   is one tap away via "Full overview". */
+function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
+  const [pk, setPk] = useState("today");
+  const [cf, setCf] = useState(today());
+  const [ct, setCt] = useState(today());
+
+  const P = (() => {
+    const now = new Date(), y = now.getFullYear(), m = now.getMonth();
+    const iso = (dt) => dt.getFullYear() + "-" + pad2(dt.getMonth() + 1) + "-" + pad2(dt.getDate());
+    if (pk === "week") {
+      const d = new Date(), dow = (d.getDay() + 6) % 7, mon = new Date(d);
+      mon.setDate(d.getDate() - dow); const sun = new Date(mon); sun.setDate(mon.getDate() + 6);
+      return { from: iso(mon), to: iso(sun), label: "This week · " + dmy(iso(mon)) + " – " + dmy(iso(sun)), single: false };
+    }
+    if (pk === "month") { const last = new Date(y, m + 1, 0).getDate(); return { from: y + "-" + pad2(m + 1) + "-01", to: y + "-" + pad2(m + 1) + "-" + pad2(last), label: INTEL_MONTHS[m] + " " + y, single: false }; }
+    if (pk === "year") return { from: y + "-01-01", to: y + "-12-31", label: "Year " + y, single: false };
+    if (pk === "custom") { const f = cf <= ct ? cf : ct, t = cf <= ct ? ct : cf; return { from: f, to: t, label: dmy(f) + " – " + dmy(t), single: f === t }; }
+    return { from: today(), to: today(), label: "Today · " + dmy(today()), single: true };
+  })();
+
+  const inRange = (d) => { const s = String(d || "").slice(0, 10); return !!s && s >= P.from && s <= P.to; };
+  const paidOn = (oid) => (db.payments || []).filter(x => x.orderId === oid).reduce((s, x) => s + (+x.amount || 0) + (+x.tds || 0), 0);
+
+  const logs = (db.kmLogs || []).filter(x => x.out && inRange(x.date));
+  const clientLogs = logs.filter(x => x.mode !== "rent");
+  const rentLogs = logs.filter(x => x.mode === "rent");
+  const onRoad = clientLogs.length;
+  const rentAmt = rentLogs.reduce((s, x) => s + (+x.rentAmount || 0), 0);
+  const clientsServed = new Set(clientLogs.filter(x => x.clientId).map(x => x.clientId)).size;
+
+  const fig = periodFigures(db, P.from, P.to);
+  const expenses = fig.spend.reduce((s, e) => s + (+e.amount || 0), 0);
+  const rec = receivables(db, paidOn);
+  const newLeads = (db.leads || []).filter(l => inRange(l.created)).length;
+
+  const dayWord = P.single ? "today" : "in period";
+  const vanWord = P.single ? "vans out" : "van-days";
+
+  return (
+    <div className="vz-card">
+      <div className="vz-row" style={{ marginBottom:8, flexWrap:"wrap", gap:8 }}>
+        <div className="vz-eyebrow" style={{ marginTop:0 }}>Dashboard</div>
+        <div className="vz-inline" style={{ gap:6, flexWrap:"wrap" }}>
+          <button className="vz-chip c-grey" onClick={() => onSheet && onSheet({ type:"ceo" })}>Full overview</button>
+          {(perm.leadsAll || perm.money) && <button className="vz-chip c-grey" onClick={() => onSheet && onSheet({ type:"salesperf" })}>Sales performance</button>}
+          {(perm.leadsAll || perm.money) && <button className="vz-chip c-grey" onClick={() => onSheet && onSheet({ type:"askai" })}>Ask</button>}
+        </div>
+      </div>
+
+      <div className="vz-inline" style={{ gap:6, marginBottom:8, flexWrap:"wrap" }}>
+        {[["today","Today"],["week","This week"],["month","This month"],["year","This year"],["custom","Custom"]].map(([k, l]) => (
+          <button key={k} className={"vz-chip " + (pk === k ? "c-blue" : "c-grey")} onClick={() => setPk(k)}>{l}</button>
+        ))}
+        <span className="vz-meta" style={{ marginLeft:"auto" }}>{P.label}</span>
+      </div>
+      {pk === "custom" && (
+        <div className="vz-inline" style={{ gap:8, marginBottom:8, flexWrap:"wrap" }}>
+          <F label="From"><input type="date" value={cf} max={today()} onChange={e => setCf(e.target.value)} /></F>
+          <F label="To"><input type="date" value={ct} max={today()} onChange={e => setCt(e.target.value)} /></F>
+        </div>
+      )}
+
+      <div className="vz-grid">
+        <IconStat icon="fleet" c="orange" label="On the road" value={onRoad} sub={P.single ? "vans out today" : (vanWord + " on campaigns")}
+          onClick={() => onGo && onGo("daysheet")} />
+        {perm.money && <IconStat icon="order" c="yellow" label="On rent" value={inr(rentAmt)} sub={rentLogs.length + " " + vanWord}
+          onClick={() => onGo && onGo("daysheet")} />}
+        <IconStat icon="vendor" c="blue" label="Clients served" value={clientsServed} sub={"vans ran " + dayWord}
+          onClick={() => onGo && onGo("vendors")} />
+        {perm.money && <IconStat icon="money" c="green" label="Revenue" value={inr(fig.revenue)} sub={"invoiced " + dayWord}
+          onClick={() => onGo && onGo("money")} />}
+        {perm.money && <IconStat icon={rec.total > 0 ? "alert" : "check"} c={rec.total > 0 ? "red" : "green"} label="Outstanding" value={inr(rec.total)} sub="owed now"
+          onClick={() => onSheet && onSheet({ type:"receivables" })} />}
+        {(perm.leadsAll || perm.money) && <IconStat icon="user" c="blue" label="New leads" value={newLeads} sub={"added " + dayWord}
+          onClick={() => onGo && onGo("leads")} />}
+        {perm.money && <IconStat icon="money" c="orange" label="Expenses" value={inr(expenses)} sub={fig.spend.length + " " + dayWord}
+          onClick={() => onGo && onGo("money")} />}
+      </div>
+
+      <div className="vz-meta" style={{ marginTop:8 }}>
+        {P.label}. Outstanding is as of now; everything else is for the period shown. Tap a tile to drill in.
+      </div>
+    </div>
+  );
+}
+
 /* ---------- Ask (read-only, permission-aware assistant) ----------
    Answers only from the data, for a fixed set of intents. It never
    invents a value: an intent it cannot match gets an honest list of
@@ -12721,29 +12813,11 @@ function VibeCRM() {
         </button>
       )}
 
-      {/* Privileged roles see the full Business overview right here on Home,
-          so the few live-now figures that the overview does not carry (vans
-          out on rent, drivers signed in) sit in a small strip beside it and
-          nothing is shown twice. Other roles keep the plain tile dashboard. */}
+      {/* Privileged roles get the period dashboard (today / week / month /
+          year / custom) right here on Home, with the fuller Business overview
+          one tap away. Other roles keep the plain tile dashboard. */}
       {(perm.leadsAll || perm.money) ? (
-        <>
-          <div className="vz-grid">
-            <IconStat icon="order" c="yellow" label="On rent today" value={stats.onRent} sub={stats.onRent === 1 ? "van hired out" : "vans hired out"}
-              onClick={() => setTab("daysheet")} />
-            <IconStat icon="user" c="blue" label="Drivers on duty" value={(db.attendance || []).filter(a => a.date === today() && !a.outAt).length} sub="signed in right now"
-              onClick={() => { setTab("fleet"); setFleetView("drivers"); }} />
-          </div>
-          <div className="vz-card">
-            <div className="vz-row" style={{ marginBottom:4 }}>
-              <div className="vz-eyebrow" style={{ marginTop:0 }}>Business overview</div>
-              <div className="vz-inline" style={{ gap:8, flexWrap:"wrap" }}>
-                <button className="vz-chip c-grey" onClick={() => setSheet({ type:"salesperf" })}>Sales performance</button>
-                <button className="vz-chip c-grey" onClick={() => setSheet({ type:"askai" })}>Ask</button>
-              </div>
-            </div>
-            <OverviewBody db={db} settings={db.settings} perm={perm} onGo={setTab} onOpenOrder={setOpenOrder} onSheet={setSheet} />
-          </div>
-        </>
+        <DashboardHome db={db} settings={db.settings} perm={perm} onGo={setTab} onOpenOrder={setOpenOrder} onSheet={setSheet} />
       ) : (
         <div className="vz-grid">
           <IconStat icon="fleet" c="orange" label="On road today" value={stats.onRoad + " / " + db.vehicles.length} sub={stats.workshop + " in workshop"}
