@@ -7323,9 +7323,13 @@ function SalesPerfSheet({ db, settings, onClose, onGo }) {
   );
 }
 
-/* ---------- Business overview (CEO dashboard) ---------- */
-function CeoSheet({ db, settings, perm, onClose, onGo, onOpenOrder, onSheet }) {
+/* ---------- Business overview (CEO dashboard) ----------
+   The body is its own component so it renders both inline on the Home
+   page and inside the pop-up sheet. onClose is optional: on Home there
+   is no sheet to close, so every onClose call is guarded. */
+function OverviewBody({ db, settings, perm, onClose, onGo, onOpenOrder, onSheet }) {
   const [pk, setPk] = useState("month");
+  const nav = (t) => { onGo && onGo(t); onClose && onClose(); };
   const p = intelPeriod(pk);
   const paidOn = (oid) => (db.payments || []).filter(x => x.orderId === oid).reduce((s, x) => s + (+x.amount || 0) + (+x.tds || 0), 0);
 
@@ -7365,7 +7369,7 @@ function CeoSheet({ db, settings, perm, onClose, onGo, onOpenOrder, onSheet }) {
   );
 
   return (
-    <Sheet title="Business overview" onClose={onClose}>
+    <>
       <div className="vz-inline" style={{ gap:6, marginBottom:10, flexWrap:"wrap" }}>
         {[["month","This month"],["fy","This FY"],["all","All time"]].map(([k, l]) => (
           <button key={k} className={"vz-chip " + (pk === k ? "c-blue" : "c-grey")} onClick={() => setPk(k)}>{l}</button>
@@ -7375,18 +7379,18 @@ function CeoSheet({ db, settings, perm, onClose, onGo, onOpenOrder, onSheet }) {
 
       <div className="vz-eyebrow" style={{ marginTop:0 }}>Enquiries &amp; sales</div>
       <div className="vz-grid">
-        <Stat icon="user" c="blue" label="Leads" value={gotLeads.length} sub={contacted + " contacted · " + conv + "% won"} go={() => { onGo && onGo("leads"); onClose(); }} />
+        <Stat icon="user" c="blue" label="Leads" value={gotLeads.length} sub={contacted + " contacted · " + conv + "% won"} go={() => nav("leads")} />
         <Stat icon="trendUp" c="green" label="Won" value={wonLeads} sub={openPipe + " still open"} />
-        <Stat icon="order" c="orange" label="Quotations" value={quotes} sub={proformas + " proformas"} go={() => { onGo && onGo("orders"); onClose(); }} />
-        <Stat icon="check" c="green" label="Campaigns confirmed" value={confirmed} sub="in period" go={() => { onGo && onGo("orders"); onClose(); }} />
+        <Stat icon="order" c="orange" label="Quotations" value={quotes} sub={proformas + " proformas"} go={() => nav("orders")} />
+        <Stat icon="check" c="green" label="Campaigns confirmed" value={confirmed} sub="in period" go={() => nav("orders")} />
       </div>
 
       <div className="vz-eyebrow">Fleet now</div>
       <div className="vz-grid">
-        <Stat icon="fleet" c="green" label="Available" value={available} sub={"of " + vehicles.length + " vans"} go={() => { onGo && onGo("fleet"); onClose(); }} />
+        <Stat icon="fleet" c="green" label="Available" value={available} sub={"of " + vehicles.length + " vans"} go={() => nav("fleet")} />
         <Stat icon="fleet" c="orange" label="On road" value={onRoad} sub={bookedVeh + " booked"} />
         <Stat icon="alert" c={workshop ? "red" : "green"} label="In workshop" value={workshop} sub="under maintenance" />
-        <Stat icon={alerts.length ? "alert" : "check"} c={alerts.length ? "red" : "green"} label="Paper alerts" value={alerts.length} sub="FC, insurance, PUC, permit" go={() => { onGo && onGo("fleet"); onClose(); }} />
+        <Stat icon={alerts.length ? "alert" : "check"} c={alerts.length ? "red" : "green"} label="Paper alerts" value={alerts.length} sub="FC, insurance, PUC, permit" go={() => nav("fleet")} />
       </div>
 
       {perm.money && (
@@ -7421,7 +7425,7 @@ function CeoSheet({ db, settings, perm, onClose, onGo, onOpenOrder, onSheet }) {
         )}
         {alerts.length > 0 && (
           <div className="vz-kv"><span>🚐 Vehicle papers due/overdue</span>
-            <button className="vz-chip c-yellow" onClick={() => { onGo && onGo("fleet"); onClose(); }}>{alerts.length}</button></div>
+            <button className="vz-chip c-yellow" onClick={() => nav("fleet")}>{alerts.length}</button></div>
         )}
         {perm.money && rec.overdue > 0 && (
           <div className="vz-kv"><span>💸 Receivables past due</span>
@@ -7430,7 +7434,7 @@ function CeoSheet({ db, settings, perm, onClose, onGo, onOpenOrder, onSheet }) {
         {(delayed.length > 0) && delayed.slice(0, 4).map(o => {
           const c = custOf(o);
           return (
-            <button className="vz-tapcard" key={o.id} style={{ width:"100%", marginTop:6 }} onClick={() => { onOpenOrder && onOpenOrder(o.id); onClose(); }}>
+            <button className="vz-tapcard" key={o.id} style={{ width:"100%", marginTop:6 }} onClick={() => { onOpenOrder && onOpenOrder(o.id); onClose && onClose(); }}>
               <div className="vz-title" style={{ fontSize:13.5 }}>{c ? c.name : "—"} · {o.title || o.no}</div>
               <div className="vz-meta">Ended {dmy(o.end)} · still marked Running</div>
             </button>
@@ -7444,6 +7448,16 @@ function CeoSheet({ db, settings, perm, onClose, onGo, onOpenOrder, onSheet }) {
       <div className="vz-meta" style={{ marginTop:10 }}>
         Computed live from your records for {p.label}. Fleet figures are as of now. {perm.money ? "" : "Money and profit figures are hidden for your role. "}Tap a tile or row to drill in.
       </div>
+    </>
+  );
+}
+
+/* The sheet is just the overview body in a closable pop-up, kept for any
+   place that still opens it that way. */
+function CeoSheet(props) {
+  return (
+    <Sheet title="Business overview" onClose={props.onClose}>
+      <OverviewBody {...props} />
     </Sheet>
   );
 }
@@ -12707,34 +12721,44 @@ function VibeCRM() {
         </button>
       )}
 
-      <div className="vz-grid">
-        <IconStat icon="fleet" c="orange" label="On road today" value={stats.onRoad + " / " + db.vehicles.length} sub={stats.workshop + " in workshop"}
-          onClick={() => {
-            const live = db.orders.filter(o => o.stage === "Running" || o.stage === "Advance paid");
-            if (live.length === 1) setOpenOrder(live[0].id);          // one campaign on the road — open it
-            else if (live.length > 1) setTab("orders");               // several — show the campaigns list
-            else { setTab("fleet"); setFleetView("vehicles"); setVehFilter("onroad"); }   // none live — show the on-road vehicles
-          }} />
-        <IconStat icon="order" c="yellow" label="On rent today" value={stats.onRent} sub={stats.onRent === 1 ? "van hired out" : "vans hired out"}
-          onClick={() => setTab("daysheet")} />
-        <IconStat icon="user" c="blue" label="Drivers on duty" value={(db.attendance || []).filter(a => a.date === today() && !a.outAt).length} sub="signed in right now"
-          onClick={() => { setTab("fleet"); setFleetView("drivers"); }} />
-        {perm.money && <IconStat icon="wallet" c="green" label="Collected" value={inr(stats.collected)} sub={"across " + db.payments.length + " entries"}
-          onClick={() => setTab("money")} />}
-        {perm.money && <IconStat icon={stats.due > 0 ? "alert" : "check"} c={stats.due > 0 ? "red" : "green"} label="Balance due" value={inr(stats.due)} sub="on confirmed orders"
-          onClick={() => setSheet({ type:"receivables" })} />}
-        {!perm.money && <IconStat icon="alert" c={stats.alerts.length ? "red" : "green"} label="Papers due" value={stats.alerts.length} sub="FC, insurance, PUC, permit"
-          onClick={() => { setTab("fleet"); setFleetView("docs"); }} />}
-      </div>
-
-      {(perm.leadsAll || perm.money) && (
-        <div className="vz-card">
-          <div className="vz-eyebrow" style={{ marginTop:0 }}>Intelligence</div>
-          <div className="vz-inline" style={{ gap:8, flexWrap:"wrap" }}>
-            <button className="vz-btn alt" style={{ margin:0 }} onClick={() => setSheet({ type:"ceo" })}>Business overview</button>
-            <button className="vz-btn alt" style={{ margin:0 }} onClick={() => setSheet({ type:"salesperf" })}>Sales performance</button>
-            <button className="vz-btn alt" style={{ margin:0 }} onClick={() => setSheet({ type:"askai" })}>Ask</button>
+      {/* Privileged roles see the full Business overview right here on Home,
+          so the few live-now figures that the overview does not carry (vans
+          out on rent, drivers signed in) sit in a small strip beside it and
+          nothing is shown twice. Other roles keep the plain tile dashboard. */}
+      {(perm.leadsAll || perm.money) ? (
+        <>
+          <div className="vz-grid">
+            <IconStat icon="order" c="yellow" label="On rent today" value={stats.onRent} sub={stats.onRent === 1 ? "van hired out" : "vans hired out"}
+              onClick={() => setTab("daysheet")} />
+            <IconStat icon="user" c="blue" label="Drivers on duty" value={(db.attendance || []).filter(a => a.date === today() && !a.outAt).length} sub="signed in right now"
+              onClick={() => { setTab("fleet"); setFleetView("drivers"); }} />
           </div>
+          <div className="vz-card">
+            <div className="vz-row" style={{ marginBottom:4 }}>
+              <div className="vz-eyebrow" style={{ marginTop:0 }}>Business overview</div>
+              <div className="vz-inline" style={{ gap:8, flexWrap:"wrap" }}>
+                <button className="vz-chip c-grey" onClick={() => setSheet({ type:"salesperf" })}>Sales performance</button>
+                <button className="vz-chip c-grey" onClick={() => setSheet({ type:"askai" })}>Ask</button>
+              </div>
+            </div>
+            <OverviewBody db={db} settings={db.settings} perm={perm} onGo={setTab} onOpenOrder={setOpenOrder} onSheet={setSheet} />
+          </div>
+        </>
+      ) : (
+        <div className="vz-grid">
+          <IconStat icon="fleet" c="orange" label="On road today" value={stats.onRoad + " / " + db.vehicles.length} sub={stats.workshop + " in workshop"}
+            onClick={() => {
+              const live = db.orders.filter(o => o.stage === "Running" || o.stage === "Advance paid");
+              if (live.length === 1) setOpenOrder(live[0].id);          // one campaign on the road — open it
+              else if (live.length > 1) setTab("orders");               // several — show the campaigns list
+              else { setTab("fleet"); setFleetView("vehicles"); setVehFilter("onroad"); }   // none live — show the on-road vehicles
+            }} />
+          <IconStat icon="order" c="yellow" label="On rent today" value={stats.onRent} sub={stats.onRent === 1 ? "van hired out" : "vans hired out"}
+            onClick={() => setTab("daysheet")} />
+          <IconStat icon="user" c="blue" label="Drivers on duty" value={(db.attendance || []).filter(a => a.date === today() && !a.outAt).length} sub="signed in right now"
+            onClick={() => { setTab("fleet"); setFleetView("drivers"); }} />
+          <IconStat icon="alert" c={stats.alerts.length ? "red" : "green"} label="Papers due" value={stats.alerts.length} sub="FC, insurance, PUC, permit"
+            onClick={() => { setTab("fleet"); setFleetView("docs"); }} />
         </div>
       )}
 
