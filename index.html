@@ -7852,20 +7852,6 @@ function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
         <OpsTrend db={db} />
       )}
 
-      {perm.money && (
-        <div className="vz-grid" style={{ marginTop:8 }}>
-          <div className="vz-card" style={{ display:"flex", justifyContent:"center", padding:12 }}>
-            <RatioRing pct={(fig.collected + rec.total) > 0 ? (fig.collected / (fig.collected + rec.total)) * 100 : 0} color="#2E5FD0"
-              label="Collection ratio" sub={inr(fig.collected) + " of " + inr(fig.collected + rec.total)} />
-          </div>
-          <div className="vz-card" style={{ display:"flex", justifyContent:"center", padding:12 }}>
-            <RatioRing pct={fig.collected > 0 ? (expenses / fig.collected) * 100 : 0}
-              color="#E07B1A"
-              label="Expense ratio" sub={inr(expenses) + " of " + inr(fig.collected)} />
-          </div>
-        </div>
-      )}
-
       <div className="vz-meta" style={{ marginTop:8 }}>
         {P.label}. Outstanding is as of now; everything else is for the period shown. Tap a tile to drill in.
       </div>
