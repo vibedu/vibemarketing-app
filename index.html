@@ -7654,8 +7654,15 @@ function MoneyTrend({ db }) {
     return { rows, max: Math.max(1, ...rows.flatMap(r => [r.mIn, r.mOut])) };
   }, [db]);
 
-  return <BarTrend title="Money In vs Money Out — last 12 months" rows={rows} max={max} fmt={inr}
-    series={[{ key: "mIn", fill: "#2E5FD0", name: "Money In" }, { key: "mOut", fill: "#EF8A2B", name: "Money Out" }]} />;
+  const short = (v) => {
+    const n = +v || 0;
+    if (n >= 1e7) return "₹" + +(n / 1e7).toFixed(1) + "Cr";
+    if (n >= 1e5) return "₹" + +(n / 1e5).toFixed(1) + "L";
+    if (n >= 1e3) return "₹" + Math.round(n / 1e3) + "k";
+    return "₹" + n;
+  };
+  return <BarTrend title="Money In vs Money Out — last 12 months" rows={rows} max={max} fmt={short} showValues
+    series={[{ key: "mIn", fill: "#2E5FD0", textColor: "#1E4FB0", name: "Money In" }, { key: "mOut", fill: "#EF8A2B", textColor: "#C06A14", name: "Money Out" }]} />;
 }
 
 /* Ratio ring for the dashboard — a percentage with a coloured arc,
@@ -13307,11 +13314,6 @@ function VibeCRM() {
           </button>
         );
       })()}
-
-      {perm.fleetEdit && <div className="vz-inline" style={{ marginTop:2, marginBottom:2, display:"flex", gap:8 }}>
-        <button className="vz-btn alt" style={{ margin:0, flex:1 }} onClick={() => { setTab("fleet"); setFleetView("drivers"); setSheet({ type:"driver" }); }}>+ Add driver</button>
-        <button className="vz-btn alt" style={{ margin:0, flex:1 }} onClick={() => { setTab("fleet"); setFleetView("vehicles"); setSheet({ type:"vehicle" }); }}>+ Add vehicle</button>
-      </div>}
 
       {stats.chase.length > 0 && <>
         <div className="vz-eyebrow">Quotations awaiting confirmation</div>
