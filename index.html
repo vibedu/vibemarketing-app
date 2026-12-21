@@ -10608,6 +10608,11 @@ function ReceivablesSheet({ db, paidOn, perm, onOpenOrder, onSend, onFollowup, o
           <th className="num">Outstanding</th><th>Age</th><th></th>
         </tr></thead>
         <tbody>{rows.map(invoiceRow)}</tbody>
+        <tfoot><tr>
+          <td colSpan={4} style={{ fontWeight:800, borderTop:"2px solid var(--ink)" }}>Total · {rows.length} invoice{rows.length === 1 ? "" : "s"}</td>
+          <td className="num" style={{ fontWeight:800, borderTop:"2px solid var(--ink)" }}>{inr(sumDue(rows))}</td>
+          <td colSpan={2} style={{ borderTop:"2px solid var(--ink)" }}></td>
+        </tr></tfoot>
       </table>
     </div>
   );
@@ -10636,6 +10641,12 @@ function ReceivablesSheet({ db, paidOn, perm, onOpenOrder, onSend, onFollowup, o
               </tr>
             ))}
           </tbody>
+          <tfoot><tr>
+            <td colSpan={2} style={{ fontWeight:800, borderTop:"2px solid var(--ink)" }}>Total · {settled.length} campaign{settled.length === 1 ? "" : "s"}</td>
+            <td className="num" style={{ fontWeight:800, borderTop:"2px solid var(--ink)" }}>{inr(settled.reduce((s, x) => s + x.invoiced, 0))}</td>
+            <td className="num" style={{ fontWeight:800, color:"#178951", borderTop:"2px solid var(--ink)" }}>{inr(settled.reduce((s, x) => s + x.paid, 0))}</td>
+            <td style={{ borderTop:"2px solid var(--ink)" }}></td>
+          </tr></tfoot>
         </table>
       </div>
     );
@@ -10693,6 +10704,11 @@ function ReceivablesSheet({ db, paidOn, perm, onOpenOrder, onSend, onFollowup, o
             <tbody>
               {needsEnd.map(x => <EndDateFixRow key={x.o.id} o={x.o} v={x.v} due={dueByOrder[x.o.id] || x.due} onSetEnd={onSetEnd} />)}
             </tbody>
+            <tfoot><tr>
+              <td colSpan={4} style={{ fontWeight:800, borderTop:"2px solid var(--ink)" }}>Total · {needsEnd.length} campaign{needsEnd.length === 1 ? "" : "s"}</td>
+              <td className="num" style={{ fontWeight:800, borderTop:"2px solid var(--ink)" }}>{inr(needsEnd.reduce((s, x) => s + (dueByOrder[x.o.id] || x.due), 0))}</td>
+              <td colSpan={2} style={{ borderTop:"2px solid var(--ink)" }}></td>
+            </tr></tfoot>
           </table>
         </div>
       </>}
