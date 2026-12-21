@@ -6230,6 +6230,63 @@ function AuditSheet({ rows, onClose }) {
   );
 }
 
+/* A friendly name for each kind of deleted record, for the Trash list. */
+const TRASH_LABELS = { order:"Campaign", vendor:"Client", supplier:"Vendor", payment:"Payment", expense:"Expense",
+  lead:"Lead", leadact:"Lead activity", manualrcv:"Pending entry", vehicle:"Vehicle", staff:"Staff",
+  advance:"Advance", creditnote:"Credit note", debitnote:"Debit note", custdoc:"Document", bill:"Bill",
+  followup:"Follow-up", voucher:"Voucher", fuelcard:"Petrol card", fueltxn:"Fuel entry", kmlog:"Day-sheet entry",
+  payrun:"Pay run", pettytopup:"Petty cash top-up" };
+function trashTypeLabel(key) {
+  const kind = SYNC_KEYS[key] || key;
+  return TRASH_LABELS[kind] || (key ? key.charAt(0).toUpperCase() + key.slice(1) : "Item");
+}
+
+/* Trash: anything deleted is kept here (on this device) for 30 days so it can be
+   restored instead of lost. Restore re-uploads it alive for everyone; Delete
+   forever removes it for good. */
+function TrashSheet({ trash, vendorOf, onRestore, onPurge, onClose }) {
+  const [confirmKey, setConfirmKey] = useState("");
+  const list = (trash || []).slice().sort((a, b) => String(b.deletedAt).localeCompare(String(a.deletedAt)));
+  const summary = (t) => {
+    const d = t.data || {};
+    let name = d.name || d.student_name || d.title || d.customer || d.customerName || d.party || d.company || d.desc || d.note || "";
+    if (!name && t.key === "orders" && d.vendorId && vendorOf) { const v = vendorOf(d.vendorId); name = v ? (v.name || "") : ""; }
+    const amt = [d.amount, d.total, d.value, d.rentAmount, d.monthlySalary].find(x => x != null && x !== "");
+    const bits = [];
+    if (name) bits.push(String(name));
+    if (amt != null) bits.push(inr(amt));
+    return bits.join(" · ") || ("id " + t.id);
+  };
+  return (
+    <Sheet title="Trash" onClose={onClose}>
+      <div className="vz-meta" style={{ marginTop:0 }}>Deleted items are kept here for 30 days. <b>Restore</b> brings one back for everyone; <b>Delete forever</b> removes it for good.</div>
+      {list.length === 0 && <Empty head="Trash is empty" sub="Anything you delete shows up here, so you can undo it." />}
+      {list.map(t => {
+        const rk = t.key + ":" + t.id;
+        return (
+          <div className="vz-card" key={rk}>
+            <div style={{ minWidth:0 }}>
+              <div className="vz-title" style={{ fontSize:14 }}>{trashTypeLabel(t.key)} — {summary(t)}</div>
+              <div className="vz-meta" style={{ marginTop:2 }}>Deleted {whenText(t.deletedAt)}{t.deletedBy ? " · by " + t.deletedBy : ""}</div>
+            </div>
+            <div className="vz-row" style={{ marginTop:10, gap:8 }}>
+              <button className="vz-btn" style={{ margin:0 }} onClick={() => onRestore(t.key, t.id)}>Restore</button>
+              {confirmKey === rk ? (
+                <>
+                  <button className="vz-btn" style={{ margin:0, background:"#B4262A", color:"#fff" }} onClick={() => { onPurge(t.key, t.id); setConfirmKey(""); }}>Confirm — delete forever</button>
+                  <button className="vz-btn alt" style={{ margin:0 }} onClick={() => setConfirmKey("")}>Cancel</button>
+                </>
+              ) : (
+                <button className="vz-btn alt" style={{ margin:0 }} onClick={() => setConfirmKey(rk)}>Delete forever</button>
+              )}
+            </div>
+          </div>
+        );
+      })}
+    </Sheet>
+  );
+}
+
 /* Office logins, managed by a Super Admin (any level) or an Admin (staff only). The password is set here and never
    comes back from the server, so it has to be handed over at the time — the
    sheet keeps it on screen until it is dismissed for exactly that reason. */
@@ -12146,13 +12203,40 @@ function VibeCRM() {
     return { ...d, [key]: arr.some(x => x.id === rec.id) ? arr.map(x => (x.id === rec.id ? rec : x)) : [rec, ...arr] };
   });
   const drop = (key, id) => setDb(d => {
+    const gone = (d[key] || []).find(x => x.id === id);
     const next = { ...d, [key]: (d[key] || []).filter(x => x.id !== id) };
     if (SYNC_KEYS[key]) {
       next.tombstones = [...(d.tombstones || []).filter(t => !(t.key === key && t.id === id)),
                          { key, id, updatedAt: new Date().toISOString() }].slice(-500);
+      /* Keep a recoverable copy in Trash (local to this device) so a delete can be
+         undone. Restoring re-stamps it newer than the tombstone, so it comes back
+         everywhere. Kept 30 days, same as the tombstones. */
+      if (gone) {
+        const { fromServer, ...clean } = gone;
+        const cutoff = new Date(Date.now() - 30 * 24 * 3600 * 1000).toISOString();
+        next.trash = [{ key, id, data: clean, deletedAt: new Date().toISOString(), deletedBy: (d.adminName || "office") },
+                      ...(d.trash || []).filter(t => !(t.key === key && t.id === id))]
+                     .filter(t => t.deletedAt > cutoff).slice(0, 500);
+      }
     }
     return next;
   });
+  /* Bring a deleted record back: re-stamp it (newer than its tombstone so the
+     server accepts it), drop the tombstone so the next pull won't remove it again,
+     and take it out of Trash. */
+  const restoreFromTrash = (key, id) => setDb(d => {
+    const t = (d.trash || []).find(x => x.key === key && x.id === id);
+    if (!t) return d;
+    const arr = d[key] || [];
+    const rec = { ...t.data, id, updatedAt: new Date().toISOString() };
+    return {
+      ...d,
+      [key]: arr.some(x => x.id === id) ? arr.map(x => (x.id === id ? rec : x)) : [rec, ...arr],
+      tombstones: (d.tombstones || []).filter(x => !(x.key === key && x.id === id)),
+      trash: (d.trash || []).filter(x => !(x.key === key && x.id === id)),
+    };
+  });
+  const purgeTrash = (key, id) => setDb(d => ({ ...d, trash: (d.trash || []).filter(x => !(x.key === key && x.id === id)) }));
 
   /* Fold one customer (a duplicate) into another and remove it: every campaign
      and follow-up on the duplicate is re-pointed to the survivor, any detail the
@@ -14441,6 +14525,7 @@ function VibeCRM() {
         { title:"GST",                   tint:"#2E5FD0", icon:"M8 3h8l3 4v14H5V7zM9 12h6M9 16h4M15 3v4h4", sub:"Bills raised to clients & received from vendors.", onClick:() => setSheet({ type:"gst" }) },
         { title:"Payroll",               tint:"#E5601F", icon:"M16 11a4 4 0 1 0-8 0M3 21v-1a6 6 0 0 1 12 0v1M18 8l2 2 3-3", sub:"Week to " + dmy(curWeekEnd) + " · " + inr(driverPayroll + staffPayroll) + ".", onClick:() => setSheet({ type:"attendance" }) },
         { title:"Vendors",               tint:"#B7791F", icon:"M3 9h18M5 9V5h14v4M6 21V9m12 12V9M9 21v-6h6v6", sub: (db.suppliers || []).length > 0 ? (db.suppliers || []).length + " vendor" + ((db.suppliers || []).length === 1 ? "" : "s") + " on file." : "Who we buy from.", onClick:() => setTab("suppliers") },
+        ...(perm.users ? [{ title:"Trash", tint:"#1E2A44", icon:"M4 7h16M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2M7 7l1 13a2 2 0 0 0 2 2h4a2 2 0 0 0 2-2l1-13M10 11v6M14 11v6", sub: (db.trash || []).length ? ((db.trash || []).length + " deleted · restorable for 30 days") : "Restore anything you delete.", onClick:() => setSheet({ type:"trash" }) }] : []),
       ];
       return (
         <>
@@ -15687,6 +15772,7 @@ function VibeCRM() {
                           { label:"Owed to vendors",        on: onMoney && sheet?.type === "payables",      go:() => setSheet({ type:"payables" }) },
                           { label:"GST",                    on: onMoney && sheet?.type === "gst",           go:() => setSheet({ type:"gst" }) },
                           { label:"Payroll",                on: onMoney && sheet?.type === "attendance",    go:() => setSheet({ type:"attendance" }) },
+                          ...(perm.users ? [{ label:"Trash", on: onMoney && sheet?.type === "trash", go:() => setSheet({ type:"trash" }) }] : []),
                         ].map(itf => (
                           <button key={itf.label} data-on={itf.on ? "1" : "0"} onClick={() => { finNavRef.current = true; setTab("money"); itf.go(); setQ(""); }}><span>{itf.label}</span></button>
                         ))}
@@ -15710,6 +15796,7 @@ function VibeCRM() {
       {sheet?.type === "gst" && <GstSheet db={db} vendorOf={vendorOf} onClose={() => setSheet(null)} />}
       {sheet?.type === "users" && <OfficeUsersSheet setToast={setToast} onClose={() => setSheet(null)} myRole={db.adminRole} myEmail={meId.email} onAudit={logAudit} onSelfRenamed={(name) => setDb(d => ({ ...d, adminName: name, users: (d.users || []).map(u => (u.id === d.userId ? { ...u, name } : u)) }))} />}
       {sheet?.type === "audit" && <AuditSheet rows={db.audit} onClose={() => setSheet(null)} />}
+      {sheet?.type === "trash" && <TrashSheet trash={db.trash} vendorOf={vendorOf} onRestore={(k, i) => { restoreFromTrash(k, i); setToast("Restored — it will sync back to everyone."); }} onPurge={(k, i) => { purgeTrash(k, i); setToast("Removed for good."); }} onClose={() => setSheet(null)} />}
       {sheet?.type === "ratecard" && <RateCardSheet settings={db.settings} onSet={(patch) => Object.entries(patch).forEach(([k, v]) => setSetting(k, v))} onClose={() => setSheet(null)} />}
       {sheet?.type === "approvals" && <ApprovalsSheet orders={db.orders} approvals={db.approvals} cfg={priceCfg} expenses={db.expenses} vendorOf={vendorOf} myRole={myRoleKey} onDecide={decideApproval} onDecideExpense={decideExpenseApproval} onClose={() => setSheet(null)} />}
       {sheet?.type === "docversions" && (() => { const o = (db.orders || []).find(x => x.id === sheet.id); return o ? <DocVersionsSheet order={o} onClose={() => setSheet(null)} /> : null; })()}
