@@ -10436,7 +10436,7 @@ function EndDateFixRow({ o, v, due, onSetEnd }) {
 }
 
 function ReceivablesSheet({ db, paidOn, perm, onOpenOrder, onSend, onFollowup, onAddManual, onEditManual, onDeleteManual, onDeleteOrder, onSetEnd, onClose }) {
-  const [view, setView] = useState("customer");     // customer | invoice
+  const [view, setView] = useState("invoice");      // invoice (ledger-style table) | customer (grouped cards)
   const [delId, setDelId] = useState(null);         // row key awaiting a delete confirm (Super Admin)
   const r = receivables(db, paidOn);
   const dueToday = followupsDue(db);
@@ -10571,47 +10571,74 @@ function ReceivablesSheet({ db, paidOn, perm, onOpenOrder, onSend, onFollowup, o
     </div>
   ));
 
-  const invoiceRows = (rows) => rows.map(x => (
-    <button className="vz-card vz-tapcard" key={x.o.id + ":" + x.bill.id}
-      onClick={() => x.manual ? (onEditManual && onEditManual(x.entry)) : onOpenOrder(x.o.id)}>
-      <div className="vz-row">
-        <div style={{ minWidth:0 }}>
-          <div className="vz-title">{x.manual ? (x.bill.invNo ? "#" + x.bill.invNo : "Manual") : (x.bill.invNo ? "#" + x.bill.invNo : x.o.no)} · {x.v ? x.v.name : "—"}</div>
-          <div className="vz-meta">{x.o.title || "—"} · due {dmy(x.dueOn)}
-            {x.bill.from && !x.bill.whole ? " · " + dmy(x.bill.from) + "–" + dmy(x.bill.to) : ""}</div>
-          <div className="vz-meta">
-            {x.manual ? "Added by hand · " : x.bill.invNo ? "Invoiced " : "Not invoiced yet · "}{inr(x.bill.total)}{x.manual ? "" : " · received " + inr(x.paid)}
-            {x.credited > 0 ? " · credited " + inr(x.credited) : ""}
-          </div>
-        </div>
-        <div style={{ textAlign:"right" }}>
-          <div className="vz-money">{inr(x.due)}</div>
-          <Chip c={x.daysLeft < 0 ? "c-red" : "c-blue"}>{x.daysLeft < 0 ? -x.daysLeft + "d over" : "in " + x.daysLeft + "d"}</Chip>
-        </div>
-      </div>
-    </button>
-  ));
+  const invoiceRow = (x) => {
+    const last = lastFollowup(db, x.o.id);
+    const delKey = x.o.id + ":" + x.bill.id;
+    return (
+      <tr key={delKey}>
+        <td style={{ fontWeight:600 }}>{x.v ? x.v.name : "—"}</td>
+        <td style={{ whiteSpace:"nowrap", color:"#5A6579" }}>{x.manual ? (x.bill.invNo ? "#" + x.bill.invNo : "Manual") : (x.bill.invNo ? "#" + x.bill.invNo : x.o.no)}</td>
+        <td style={{ color:"#5A6579", minWidth:120 }}>{x.o.title || "—"}</td>
+        <td style={{ whiteSpace:"nowrap", color:"#5A6579" }}>{dmy(x.dueOn)}</td>
+        <td className="num" style={{ fontWeight:700 }}>{inr(x.due)}</td>
+        <td style={{ whiteSpace:"nowrap" }}>{x.daysLeft < 0 ? <b style={{ color:"#B4262A" }}>{-x.daysLeft}d over</b> : <span style={{ color:"#5A6579" }}>in {x.daysLeft}d</span>}</td>
+        <td className="num" style={{ whiteSpace:"nowrap" }}>
+          <span style={{ display:"inline-flex", gap:6, justifyContent:"flex-end", flexWrap:"wrap" }}>
+            {x.manual ? <>
+              <button className="vz-chip c-blue" onClick={() => onEditManual && onEditManual(x.entry)}>Edit</button>
+              <button className="vz-chip c-red" onClick={() => onDeleteManual && onDeleteManual(x.entry.id)}>Delete</button>
+            </> : <>
+              <button className="vz-chip c-blue" onClick={() => onOpenOrder(x.o.id)}>Open</button>
+              <button className={"vz-chip " + (dueIds.has(x.o.id) ? "c-red" : "c-grey")} onClick={() => onFollowup(x)}>{last ? "Follow-up +" : "Follow-up"}</button>
+              {perm && perm.danger && onDeleteOrder && (delId === delKey
+                ? <button className="vz-chip c-red" onClick={() => { onDeleteOrder(x.o.id); setDelId(null); }}>Confirm</button>
+                : <button className="vz-chip" style={{ color:"#B4262A", borderColor:"#F2C0C2" }} onClick={() => setDelId(delKey)}>Delete</button>)}
+            </>}
+          </span>
+        </td>
+      </tr>
+    );
+  };
+
+  const invoiceTable = (rows) => (
+    <div className="vz-card" style={{ padding:0, overflowX:"auto" }}>
+      <table className="vz-ltable">
+        <thead><tr>
+          <th>Customer</th><th>Invoice</th><th>Campaign</th><th>Due</th>
+          <th className="num">Outstanding</th><th>Age</th><th></th>
+        </tr></thead>
+        <tbody>{rows.map(invoiceRow)}</tbody>
+      </table>
+    </div>
+  );
 
   const listFor = (rows) => rows.length === 0
     ? <div className="vz-meta" style={{ padding:"2px 2px 10px" }}>None right now.</div>
-    : (view === "customer" ? customerGroups(rows) : invoiceRows(rows));
+    : (view === "customer" ? customerGroups(rows) : invoiceTable(rows));
 
   const paidList = settled.length === 0
     ? <div className="vz-meta" style={{ padding:"2px 2px 10px" }}>None settled yet.</div>
-    : settled.map(s => (
-        <button className="vz-card vz-tapcard" key={s.o.id} onClick={() => onOpenOrder && onOpenOrder(s.o.id)}>
-          <div className="vz-row">
-            <div style={{ minWidth:0 }}>
-              <div className="vz-title">{s.v ? s.v.name : "—"}</div>
-              <div className="vz-meta">{s.o.title || s.o.no || "—"} · invoiced {inr(s.invoiced)}{s.credited > 0 ? " · credited " + inr(s.credited) : ""}</div>
-            </div>
-            <div style={{ textAlign:"right" }}>
-              <div className="vz-money" style={{ color:"#178951" }}>{inr(s.paid)}</div>
-              <Chip c="c-green">Paid in full</Chip>
-            </div>
-          </div>
-        </button>
-      ));
+    : (
+      <div className="vz-card" style={{ padding:0, overflowX:"auto" }}>
+        <table className="vz-ltable">
+          <thead><tr>
+            <th>Customer</th><th>Campaign</th><th className="num">Invoiced</th>
+            <th className="num">Received</th><th></th>
+          </tr></thead>
+          <tbody>
+            {settled.map(s => (
+              <tr key={s.o.id} style={{ cursor:"pointer" }} onClick={() => onOpenOrder && onOpenOrder(s.o.id)}>
+                <td style={{ fontWeight:600 }}>{s.v ? s.v.name : "—"}</td>
+                <td style={{ color:"#5A6579", minWidth:120 }}>{s.o.title || s.o.no || "—"}</td>
+                <td className="num" style={{ color:"#5A6579" }}>{inr(s.invoiced)}</td>
+                <td className="num" style={{ color:"#178951", fontWeight:700 }}>{inr(s.paid)}</td>
+                <td><span className="vz-chip c-green">Paid</span></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    );
 
   return (
     <Sheet title="Pending from customers" onClose={onClose}>
