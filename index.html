@@ -925,6 +925,19 @@ const effectiveWindow = (o) => {
   return { start, end: addDays(start, days - 1) };
 };
 
+/* The most sensible end date for a campaign that has none: its start plus the
+   length it was quoted for (months preferred, else days). Used to pre-fill the
+   "set end date" picker so the common case is one tap. "" when there is nothing
+   to go on. */
+const suggestEnd = (o) => {
+  if (!o) return "";
+  const start = o.start || o.created || "";
+  if (!start) return "";
+  if (+o.months) return addDays(addMonths(start, +o.months), -1);
+  if (+o.days) return addDays(start, +o.days - 1);
+  return "";
+};
+
 /* =====================================================================
    ERP 2.0 Phase 5 — Fleet: availability, compliance & maintenance
    ---------------------------------------------------------------------
@@ -10403,7 +10416,31 @@ function PaymentAlertsSheet({ list, onOpenOrder, onRecordPayment, onSend, onClos
   );
 }
 
-function ReceivablesSheet({ db, paidOn, perm, onOpenOrder, onSend, onFollowup, onAddManual, onEditManual, onDeleteManual, onDeleteOrder, onClose }) {
+/* One campaign that has no end date, with a picker to set one. Pre-filled from
+   the campaign's own length so the common case is a single tap to save. */
+function EndDateFixRow({ o, v, due, onSetEnd }) {
+  const [val, setVal] = useState(suggestEnd(o) || "");
+  return (
+    <div className="vz-card">
+      <div className="vz-row">
+        <div style={{ minWidth:0 }}>
+          <div className="vz-title">{v ? v.name : "—"}</div>
+          <div className="vz-meta">
+            {o.title || o.no || "—"} · {inr(due)} outstanding
+            {o.start ? " · started " + dmy(o.start) : ""}
+            {+o.months ? " · " + o.months + " month" + (+o.months === 1 ? "" : "s") : (+o.days ? " · " + o.days + " days" : (o.dayWise ? " · day-wise" : ""))}
+          </div>
+        </div>
+      </div>
+      <div className="vz-inline" style={{ gap:8, marginTop:8, flexWrap:"wrap", alignItems:"center" }}>
+        <input type="date" value={val} onChange={e => setVal(e.target.value)} style={{ maxWidth:170 }} />
+        <button className="vz-chip c-green" disabled={!val} onClick={() => val && onSetEnd && onSetEnd(o.id, val)}>Save end date</button>
+      </div>
+    </div>
+  );
+}
+
+function ReceivablesSheet({ db, paidOn, perm, onOpenOrder, onSend, onFollowup, onAddManual, onEditManual, onDeleteManual, onDeleteOrder, onSetEnd, onClose }) {
   const [view, setView] = useState("customer");     // customer | invoice
   const [delId, setDelId] = useState(null);         // row key awaiting a delete confirm (Super Admin)
   const r = receivables(db, paidOn);
@@ -10428,9 +10465,21 @@ function ReceivablesSheet({ db, paidOn, perm, onOpenOrder, onSend, onFollowup, o
   // amount is expected rather than overdue. Manual pending has no campaign of its
   // own — it is money owed now, so it chases alongside the finished ones.
   const isFinished = (row) => !!(row.manual || (row.o && row.o.end && row.o.end < today()));
-  const ongoingRows  = r.rows.filter(x => !isFinished(x));
+  const needsEndRow = (row) => !row.manual && row.o && !row.o.end;
   const finishedRows = r.rows.filter(x =>  isFinished(x));
+  const ongoingRows  = r.rows.filter(x => !isFinished(x) && !needsEndRow(x));
   const sumDue = (rows) => rows.reduce((s, x) => s + x.due, 0);
+
+  // Outstanding campaigns with no end date — can't be sorted into finished vs
+  // ongoing until one is set. One entry per campaign, carrying its total due.
+  const dueByOrder = {};
+  r.rows.forEach(row => { if (row.o) dueByOrder[row.o.id] = (dueByOrder[row.o.id] || 0) + row.due; });
+  const needsEnd = [];
+  const seenEnd = new Set();
+  r.rows.forEach(row => {
+    if (!needsEndRow(row) || seenEnd.has(row.o.id)) return;
+    seenEnd.add(row.o.id); needsEnd.push(row);
+  });
 
   // Fully-settled campaigns — invoiced and paid in full — shown for confirmation.
   const settled = [];
@@ -10607,6 +10656,14 @@ function ReceivablesSheet({ db, paidOn, perm, onOpenOrder, onSend, onFollowup, o
       <button className="vz-btn alt" style={{ marginTop:0 }} disabled={!r.rows.length} onClick={exportCsv}>Export for the accountant</button>
 
       {r.rows.length === 0 && settled.length === 0 && <div className="vz-card"><div className="vz-meta">Nothing is pending. Every invoice raised has been settled. Added one by hand? Use <b>Add pending manually</b> above.</div></div>}
+
+      {needsEnd.length > 0 && <>
+        <div className="vz-eyebrow" style={{ marginTop:14, color:"#B7791F" }}>Needs an end date · {needsEnd.length}</div>
+        <div className="vz-meta" style={{ marginTop:-4, marginBottom:6 }}>
+          No end date, so these can't be sorted into finished vs ongoing. Set one — it's pre-filled from the campaign's length.
+        </div>
+        {needsEnd.map(x => <EndDateFixRow key={x.o.id} o={x.o} v={x.v} due={dueByOrder[x.o.id] || x.due} onSetEnd={onSetEnd} />)}
+      </>}
 
       <div className="vz-eyebrow" style={{ marginTop:14 }}>Vehicle on campaign — ongoing{ongoingRows.length ? " · " + inr(sumDue(ongoingRows)) : ""}</div>
       {listFor(ongoingRows)}
@@ -16075,6 +16132,7 @@ function VibeCRM() {
           onAddManual={() => setSheet({ type:"manualrcv" })}
           onEditManual={(e) => setSheet({ type:"manualrcv", data:e })}
           onDeleteManual={(id) => { drop("manualReceivables", id); setToast("Pending amount removed"); }}
+          onSetEnd={(id, end) => { const o = (db.orders || []).find(x => x.id === id); if (!o) return; put("orders", { ...o, end }); logAudit("Campaign end date set", "order", id, (o.no || "") + " → " + dmy(end)); setToast("End date saved"); }}
           onDeleteOrder={(id) => { const o = (db.orders || []).find(x => x.id === id); drop("orders", id); logAudit("Campaign deleted (from Pending)", "order", id, o ? (o.no + " · " + (o.title || "")) : id); setToast("Entry deleted"); }} />
       )}
       {sheet?.type === "manualrcv" && (
