@@ -212,6 +212,8 @@ const CSS = `
 .vz-money { font-weight:700; font-variant-numeric: tabular-nums; letter-spacing:-.2px; }
 
 .vz-grid { display:grid; grid-template-columns:1fr 1fr; gap:9px; }
+.vz-cardgrid { display:grid; grid-template-columns:repeat(auto-fit, minmax(210px,1fr)); gap:9px; margin-bottom:9px; }
+.vz-cardgrid > .vz-card { margin-bottom:0; height:100%; }
 /* Compact, table-like metric rows — used by the Home dashboard. Two columns
    per row at wide widths so the list stays short and dense. */
 .vz-tbl { border:1px solid var(--line); border-radius:12px; overflow:hidden; display:grid; grid-template-columns:1fr; background:var(--card); }
@@ -13264,6 +13266,8 @@ function VibeCRM() {
         );
       })()}
 
+      <div className="vz-eyebrow">Quick actions</div>
+      <div className="vz-cardgrid">
       {(() => {
         const rd = remindersDue(db); const n = rd.festival.length + rd.service.length;
         return (
@@ -13318,6 +13322,7 @@ function VibeCRM() {
           </button>
         );
       })()}
+      </div>
 
       {stats.chase.length > 0 && <>
         <div className="vz-eyebrow">Quotations awaiting confirmation</div>
