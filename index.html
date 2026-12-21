@@ -10438,6 +10438,8 @@ function EndDateFixRow({ o, v, due, onSetEnd }) {
 function ReceivablesSheet({ db, paidOn, perm, onOpenOrder, onSend, onFollowup, onAddManual, onEditManual, onDeleteManual, onDeleteOrder, onSetEnd, onClose }) {
   const [view, setView] = useState("invoice");      // invoice (ledger-style table) | customer (grouped cards)
   const [delId, setDelId] = useState(null);         // row key awaiting a delete confirm (Super Admin)
+  const [paidFrom, setPaidFrom] = useState("");     // Paid-on date range for the settled table
+  const [paidTo, setPaidTo] = useState("");
   const r = receivables(db, paidOn);
   const dueToday = followupsDue(db);
   const dueIds = new Set(dueToday.map(f => f.orderId));
@@ -10493,6 +10495,13 @@ function ReceivablesSheet({ db, paidOn, perm, onOpenOrder, onSend, onFollowup, o
     }
   });
   settled.sort((a, b) => ((a.v && a.v.name) || "").localeCompare((b.v && b.v.name) || ""));
+  // Paid-on date-range filter for the settled table (dated rows only once a range is set).
+  const settledView = settled.filter(s => {
+    if (!s.paidDate) return !paidFrom && !paidTo;
+    if (paidFrom && s.paidDate < paidFrom) return false;
+    if (paidTo && s.paidDate > paidTo) return false;
+    return true;
+  });
 
   const exportCsv = () => {
     const rows = [["Customer", "Invoice No", "Campaign", "Period", "Invoice Date", "Due Date", "Invoiced", "Received", "Credited", "Balance", "Days overdue"]];
@@ -10624,6 +10633,8 @@ function ReceivablesSheet({ db, paidOn, perm, onOpenOrder, onSend, onFollowup, o
 
   const paidList = settled.length === 0
     ? <div className="vz-meta" style={{ padding:"2px 2px 10px" }}>None settled yet.</div>
+    : settledView.length === 0
+    ? <div className="vz-meta" style={{ padding:"2px 2px 10px" }}>No campaigns paid in that date range.</div>
     : (
       <div className="vz-card" style={{ padding:0, overflowX:"auto" }}>
         <table className="vz-ltable">
@@ -10632,7 +10643,7 @@ function ReceivablesSheet({ db, paidOn, perm, onOpenOrder, onSend, onFollowup, o
             <th className="num">Received</th><th>Paid on</th><th></th>
           </tr></thead>
           <tbody>
-            {settled.map(s => (
+            {settledView.map(s => (
               <tr key={s.o.id} style={{ cursor:"pointer" }} onClick={() => onOpenOrder && onOpenOrder(s.o.id)}>
                 <td style={{ fontWeight:600 }}>{s.v ? s.v.name : "—"}</td>
                 <td style={{ color:"#5A6579", minWidth:120 }}>{s.o.title || s.o.no || "—"}</td>
@@ -10644,9 +10655,9 @@ function ReceivablesSheet({ db, paidOn, perm, onOpenOrder, onSend, onFollowup, o
             ))}
           </tbody>
           <tfoot><tr>
-            <td colSpan={2} style={{ fontWeight:800, borderTop:"2px solid var(--ink)" }}>Total · {settled.length} campaign{settled.length === 1 ? "" : "s"}</td>
-            <td className="num" style={{ fontWeight:800, borderTop:"2px solid var(--ink)" }}>{inr(settled.reduce((s, x) => s + x.invoiced, 0))}</td>
-            <td className="num" style={{ fontWeight:800, color:"#178951", borderTop:"2px solid var(--ink)" }}>{inr(settled.reduce((s, x) => s + x.paid, 0))}</td>
+            <td colSpan={2} style={{ fontWeight:800, borderTop:"2px solid var(--ink)" }}>Total · {settledView.length} campaign{settledView.length === 1 ? "" : "s"}</td>
+            <td className="num" style={{ fontWeight:800, borderTop:"2px solid var(--ink)" }}>{inr(settledView.reduce((s, x) => s + x.invoiced, 0))}</td>
+            <td className="num" style={{ fontWeight:800, color:"#178951", borderTop:"2px solid var(--ink)" }}>{inr(settledView.reduce((s, x) => s + x.paid, 0))}</td>
             <td colSpan={2} style={{ borderTop:"2px solid var(--ink)" }}></td>
           </tr></tfoot>
         </table>
@@ -10722,6 +10733,15 @@ function ReceivablesSheet({ db, paidOn, perm, onOpenOrder, onSend, onFollowup, o
       {listFor(finishedRows)}
 
       <div className="vz-eyebrow" style={{ marginTop:16, color:"#178951" }}>Completed campaigns — paid in full{settled.length ? " · " + settled.length : ""}</div>
+      {settled.length > 0 && (
+        <div style={{ display:"flex", alignItems:"center", gap:8, flexWrap:"wrap", margin:"2px 2px 8px" }}>
+          <span className="vz-meta">Paid on</span>
+          <input type="date" value={paidFrom} max={paidTo || undefined} onChange={e => setPaidFrom(e.target.value)} style={{ maxWidth:150 }} />
+          <span className="vz-meta">to</span>
+          <input type="date" value={paidTo} min={paidFrom || undefined} onChange={e => setPaidTo(e.target.value)} style={{ maxWidth:150 }} />
+          {(paidFrom || paidTo) && <button className="vz-chip c-grey" onClick={() => { setPaidFrom(""); setPaidTo(""); }}>Clear</button>}
+        </div>
+      )}
       {paidList}
     </Sheet>
   );
