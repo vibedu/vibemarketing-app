@@ -15674,7 +15674,7 @@ function VibeCRM() {
                 {g.title && <div className="vz-navgroup">{g.title}</div>}
                 {items.map(it => (
                   <React.Fragment key={it.k}>
-                    <button data-on={tab === it.k ? "1" : "0"} onClick={() => { setTab(it.k); if (it.k === "money") setSheet({ type:"ledger" }); setQ(""); }}>
+                    <button data-on={tab === it.k ? "1" : "0"} onClick={() => { setTab(it.k); setSheet(it.k === "money" ? { type:"ledger" } : null); setQ(""); }}>
                       <Icon d={navIcon(it.k)} /><span>{it.l}</span>
                     </button>
                     {it.k === "money" && (() => { const onMoney = tab === "money"; return (
