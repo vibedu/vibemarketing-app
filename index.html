@@ -10411,15 +10411,43 @@ function ReceivablesSheet({ db, paidOn, perm, onOpenOrder, onSend, onFollowup, o
   const dueIds = new Set(dueToday.map(f => f.orderId));
 
   // Group by customer, worst first — that is the order they get chased in.
-  const byVendor = {};
-  r.rows.forEach(row => {
-    const k = row.v ? row.v.id : "_";
-    if (!byVendor[k]) byVendor[k] = { v: row.v, rows: [], due: 0, overdue: 0, oldest: 0 };
-    const g = byVendor[k];
-    g.rows.push(row); g.due += row.due;
-    if (row.daysLeft < 0) { g.overdue += row.due; g.oldest = Math.max(g.oldest, -row.daysLeft); }
+  const groupRows = (rows) => {
+    const by = {};
+    rows.forEach(row => {
+      const k = row.v ? row.v.id : "_";
+      if (!by[k]) by[k] = { v: row.v, rows: [], due: 0, overdue: 0, oldest: 0 };
+      const g = by[k];
+      g.rows.push(row); g.due += row.due;
+      if (row.daysLeft < 0) { g.overdue += row.due; g.oldest = Math.max(g.oldest, -row.daysLeft); }
+    });
+    return Object.values(by).sort((a, b) => (b.overdue - a.overdue) || (b.due - a.due));
+  };
+
+  // A campaign is "finished" once its run has ended: the vehicle is back and the
+  // money is now due to collect. Until then it is still on the road and the
+  // amount is expected rather than overdue. Manual pending has no campaign of its
+  // own — it is money owed now, so it chases alongside the finished ones.
+  const isFinished = (row) => !!(row.manual || (row.o && row.o.end && row.o.end < today()));
+  const ongoingRows  = r.rows.filter(x => !isFinished(x));
+  const finishedRows = r.rows.filter(x =>  isFinished(x));
+  const sumDue = (rows) => rows.reduce((s, x) => s + x.due, 0);
+
+  // Fully-settled campaigns — invoiced and paid in full — shown for confirmation.
+  const settled = [];
+  (db.orders || []).forEach(o => {
+    if (o.stage === "Proforma" && !o.invNo && !(o.parts || []).length) return;
+    const v = (db.vendors || []).find(x => x.id === o.vendorId);
+    const m = orderMath(o);
+    const bills = billsOf(o, v);
+    const invoiced = (bills.length ? bills : [{ total: m.total }]).reduce((s, b) => s + (+b.total || 0), 0)
+      + dnotesFor(db, o.id).reduce((s, d) => s + (+d.total || 0), 0);
+    const paid = paidOn(o.id);
+    const credited = creditedOn(db, o.id);
+    if (invoiced > 0 && paid > 0 && Math.round(invoiced - paid - credited) <= 0) {
+      settled.push({ o, v, invoiced, paid, credited });
+    }
   });
-  const groups = Object.values(byVendor).sort((a, b) => (b.overdue - a.overdue) || (b.due - a.due));
+  settled.sort((a, b) => ((a.v && a.v.name) || "").localeCompare((b.v && b.v.name) || ""));
 
   const exportCsv = () => {
     const rows = [["Customer", "Invoice No", "Campaign", "Period", "Invoice Date", "Due Date", "Invoiced", "Received", "Credited", "Balance", "Days overdue"]];
@@ -10433,6 +10461,113 @@ function ReceivablesSheet({ db, paidOn, perm, onOpenOrder, onSend, onFollowup, o
     AGE_BUCKETS.forEach(b => rows.push(["", "", "", "", "", b.label, "", "", "", r.buckets[b.k], ""]));
     downloadCsv("receivables-" + today() + ".csv", rows);
   };
+
+  const customerGroups = (rows) => groupRows(rows).map(g => (
+    <div className="vz-card" key={g.v ? g.v.id : "_"}>
+      <div className="vz-row">
+        <div style={{ minWidth:0 }}>
+          <div className="vz-title">{g.v ? g.v.name : "— no customer —"}</div>
+          <div className="vz-meta">
+            {g.rows.length} invoice{g.rows.length === 1 ? "" : "s"}
+            {g.v && creditDaysOf(g.v) > 0 ? " · " + creditDaysOf(g.v) + "-day terms" : " · pays on completion"}
+            {g.oldest > 0 ? " · oldest " + g.oldest + " days over" : ""}
+          </div>
+        </div>
+        <div style={{ textAlign:"right" }}>
+          <div className="vz-money">{inr(g.due)}</div>
+          {g.overdue > 0 && <Chip c="c-red">{inr(g.overdue)} overdue</Chip>}
+        </div>
+      </div>
+      {g.rows.map(x => {
+        const last = lastFollowup(db, x.o.id);
+        const oc = last ? (FOLLOWUP_OUTCOMES.find(o => o.k === last.outcome) || FOLLOWUP_OUTCOMES[4]) : null;
+        return (
+          <div key={x.o.id + ":" + x.bill.id}>
+            <div className="vz-kv">
+              <span>{x.manual ? (x.bill.invNo ? "#" + x.bill.invNo + " · manual" : "Manual entry")
+                           : (x.bill.invNo ? "#" + x.bill.invNo : x.o.no + " · not invoiced")} · due {dmy(x.dueOn)}
+                {x.daysLeft < 0 && <b style={{ color:"#B4262A" }}> · {-x.daysLeft}d over</b>}</span>
+              <b className="vz-money">{inr(x.due)}</b>
+            </div>
+            {last && (
+              <div className="vz-meta" style={{ marginTop:-2, marginBottom:6 }}>
+                <b>{oc.label}</b> {dmy(last.date)}{last.note ? " — " + last.note : ""}
+                {last.nextOn && <span style={{ color: last.nextOn <= today() ? "#B4262A" : "var(--muted)" }}>
+                  {" · call again " + dmy(last.nextOn)}</span>}
+              </div>
+            )}
+            {x.manual ? (
+              <div className="vz-inline" style={{ gap:8, marginBottom:8 }}>
+                <button className="vz-chip c-blue" onClick={() => onEditManual && onEditManual(x.entry)}>Edit</button>
+                <button className="vz-chip c-red" onClick={() => onDeleteManual && onDeleteManual(x.entry.id)}>Delete</button>
+              </div>
+            ) : (
+              <div className="vz-inline" style={{ gap:8, marginBottom:8, flexWrap:"wrap" }}>
+                <button className={"vz-chip " + (dueIds.has(x.o.id) ? "c-red" : "c-blue")}
+                  onClick={() => onFollowup(x)}>
+                  {last ? "Log another follow-up" : "Log a follow-up"}
+                </button>
+                {perm && perm.danger && onDeleteOrder && (
+                  delId === (x.o.id + ":" + x.bill.id)
+                    ? <>
+                        <button className="vz-chip c-red" onClick={() => { onDeleteOrder(x.o.id); setDelId(null); }}>Confirm delete</button>
+                        <button className="vz-chip" onClick={() => setDelId(null)}>Cancel</button>
+                      </>
+                    : <button className="vz-chip" style={{ color:"#B4262A", borderColor:"#F2C0C2" }}
+                        onClick={() => setDelId(x.o.id + ":" + x.bill.id)}>Delete</button>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })}
+      {g.v && (g.v.phone || g.v.email) && (
+        <button className="vz-chip c-green" style={{ marginTop:9 }} onClick={() => onSend(g)}>Send statement</button>
+      )}
+    </div>
+  ));
+
+  const invoiceRows = (rows) => rows.map(x => (
+    <button className="vz-card vz-tapcard" key={x.o.id + ":" + x.bill.id}
+      onClick={() => x.manual ? (onEditManual && onEditManual(x.entry)) : onOpenOrder(x.o.id)}>
+      <div className="vz-row">
+        <div style={{ minWidth:0 }}>
+          <div className="vz-title">{x.manual ? (x.bill.invNo ? "#" + x.bill.invNo : "Manual") : (x.bill.invNo ? "#" + x.bill.invNo : x.o.no)} · {x.v ? x.v.name : "—"}</div>
+          <div className="vz-meta">{x.o.title || "—"} · due {dmy(x.dueOn)}
+            {x.bill.from && !x.bill.whole ? " · " + dmy(x.bill.from) + "–" + dmy(x.bill.to) : ""}</div>
+          <div className="vz-meta">
+            {x.manual ? "Added by hand · " : x.bill.invNo ? "Invoiced " : "Not invoiced yet · "}{inr(x.bill.total)}{x.manual ? "" : " · received " + inr(x.paid)}
+            {x.credited > 0 ? " · credited " + inr(x.credited) : ""}
+          </div>
+        </div>
+        <div style={{ textAlign:"right" }}>
+          <div className="vz-money">{inr(x.due)}</div>
+          <Chip c={x.daysLeft < 0 ? "c-red" : "c-blue"}>{x.daysLeft < 0 ? -x.daysLeft + "d over" : "in " + x.daysLeft + "d"}</Chip>
+        </div>
+      </div>
+    </button>
+  ));
+
+  const listFor = (rows) => rows.length === 0
+    ? <div className="vz-meta" style={{ padding:"2px 2px 10px" }}>None right now.</div>
+    : (view === "customer" ? customerGroups(rows) : invoiceRows(rows));
+
+  const paidList = settled.length === 0
+    ? <div className="vz-meta" style={{ padding:"2px 2px 10px" }}>None settled yet.</div>
+    : settled.map(s => (
+        <button className="vz-card vz-tapcard" key={s.o.id} onClick={() => onOpenOrder && onOpenOrder(s.o.id)}>
+          <div className="vz-row">
+            <div style={{ minWidth:0 }}>
+              <div className="vz-title">{s.v ? s.v.name : "—"}</div>
+              <div className="vz-meta">{s.o.title || s.o.no || "—"} · invoiced {inr(s.invoiced)}{s.credited > 0 ? " · credited " + inr(s.credited) : ""}</div>
+            </div>
+            <div style={{ textAlign:"right" }}>
+              <div className="vz-money" style={{ color:"#178951" }}>{inr(s.paid)}</div>
+              <Chip c="c-green">Paid in full</Chip>
+            </div>
+          </div>
+        </button>
+      ));
 
   return (
     <Sheet title="Pending from customers" onClose={onClose}>
@@ -10471,95 +10606,16 @@ function ReceivablesSheet({ db, paidOn, perm, onOpenOrder, onSend, onFollowup, o
       <button className="vz-btn go" onClick={() => onAddManual && onAddManual()}>+ Add pending manually</button>
       <button className="vz-btn alt" style={{ marginTop:0 }} disabled={!r.rows.length} onClick={exportCsv}>Export for the accountant</button>
 
-      {r.rows.length === 0 && <div className="vz-card"><div className="vz-meta">Nothing is pending. Every invoice raised has been settled. Added one by hand? Use <b>Add pending manually</b> above.</div></div>}
+      {r.rows.length === 0 && settled.length === 0 && <div className="vz-card"><div className="vz-meta">Nothing is pending. Every invoice raised has been settled. Added one by hand? Use <b>Add pending manually</b> above.</div></div>}
 
-      {view === "customer" && groups.map(g => (
-        <div className="vz-card" key={g.v ? g.v.id : "_"}>
-          <div className="vz-row">
-            <div style={{ minWidth:0 }}>
-              <div className="vz-title">{g.v ? g.v.name : "— no customer —"}</div>
-              <div className="vz-meta">
-                {g.rows.length} invoice{g.rows.length === 1 ? "" : "s"}
-                {g.v && creditDaysOf(g.v) > 0 ? " · " + creditDaysOf(g.v) + "-day terms" : " · pays on completion"}
-                {g.oldest > 0 ? " · oldest " + g.oldest + " days over" : ""}
-              </div>
-            </div>
-            <div style={{ textAlign:"right" }}>
-              <div className="vz-money">{inr(g.due)}</div>
-              {g.overdue > 0 && <Chip c="c-red">{inr(g.overdue)} overdue</Chip>}
-            </div>
-          </div>
-          {g.rows.map(x => {
-            const last = lastFollowup(db, x.o.id);
-            const oc = last ? (FOLLOWUP_OUTCOMES.find(o => o.k === last.outcome) || FOLLOWUP_OUTCOMES[4]) : null;
-            return (
-              <div key={x.o.id + ":" + x.bill.id}>
-                <div className="vz-kv">
-                  <span>{x.manual ? (x.bill.invNo ? "#" + x.bill.invNo + " · manual" : "Manual entry")
-                               : (x.bill.invNo ? "#" + x.bill.invNo : x.o.no + " · not invoiced")} · due {dmy(x.dueOn)}
-                    {x.daysLeft < 0 && <b style={{ color:"#B4262A" }}> · {-x.daysLeft}d over</b>}</span>
-                  <b className="vz-money">{inr(x.due)}</b>
-                </div>
-                {/* What was said last time, so she is not ringing a man who
-                    already promised a cheque on Friday. */}
-                {last && (
-                  <div className="vz-meta" style={{ marginTop:-2, marginBottom:6 }}>
-                    <b>{oc.label}</b> {dmy(last.date)}{last.note ? " — " + last.note : ""}
-                    {last.nextOn && <span style={{ color: last.nextOn <= today() ? "#B4262A" : "var(--muted)" }}>
-                      {" · call again " + dmy(last.nextOn)}</span>}
-                  </div>
-                )}
-                {x.manual ? (
-                  <div className="vz-inline" style={{ gap:8, marginBottom:8 }}>
-                    <button className="vz-chip c-blue" onClick={() => onEditManual && onEditManual(x.entry)}>Edit</button>
-                    <button className="vz-chip c-red" onClick={() => onDeleteManual && onDeleteManual(x.entry.id)}>Delete</button>
-                  </div>
-                ) : (
-                  <div className="vz-inline" style={{ gap:8, marginBottom:8, flexWrap:"wrap" }}>
-                    <button className={"vz-chip " + (dueIds.has(x.o.id) ? "c-red" : "c-blue")}
-                      onClick={() => onFollowup(x)}>
-                      {last ? "Log another follow-up" : "Log a follow-up"}
-                    </button>
-                    {perm && perm.danger && onDeleteOrder && (
-                      delId === (x.o.id + ":" + x.bill.id)
-                        ? <>
-                            <button className="vz-chip c-red" onClick={() => { onDeleteOrder(x.o.id); setDelId(null); }}>Confirm delete</button>
-                            <button className="vz-chip" onClick={() => setDelId(null)}>Cancel</button>
-                          </>
-                        : <button className="vz-chip" style={{ color:"#B4262A", borderColor:"#F2C0C2" }}
-                            onClick={() => setDelId(x.o.id + ":" + x.bill.id)}>Delete</button>
-                    )}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-          {g.v && (g.v.phone || g.v.email) && (
-            <button className="vz-chip c-green" style={{ marginTop:9 }} onClick={() => onSend(g)}>Send statement</button>
-          )}
-        </div>
-      ))}
+      <div className="vz-eyebrow" style={{ marginTop:14 }}>Vehicle on campaign — ongoing{ongoingRows.length ? " · " + inr(sumDue(ongoingRows)) : ""}</div>
+      {listFor(ongoingRows)}
 
-      {view === "invoice" && r.rows.map(x => (
-        <button className="vz-card vz-tapcard" key={x.o.id + ":" + x.bill.id}
-          onClick={() => x.manual ? (onEditManual && onEditManual(x.entry)) : onOpenOrder(x.o.id)}>
-          <div className="vz-row">
-            <div style={{ minWidth:0 }}>
-              <div className="vz-title">{x.manual ? (x.bill.invNo ? "#" + x.bill.invNo : "Manual") : (x.bill.invNo ? "#" + x.bill.invNo : x.o.no)} · {x.v ? x.v.name : "—"}</div>
-              <div className="vz-meta">{x.o.title || "—"} · due {dmy(x.dueOn)}
-                {x.bill.from && !x.bill.whole ? " · " + dmy(x.bill.from) + "–" + dmy(x.bill.to) : ""}</div>
-              <div className="vz-meta">
-                {x.manual ? "Added by hand · " : x.bill.invNo ? "Invoiced " : "Not invoiced yet · "}{inr(x.bill.total)}{x.manual ? "" : " · received " + inr(x.paid)}
-                {x.credited > 0 ? " · credited " + inr(x.credited) : ""}
-              </div>
-            </div>
-            <div style={{ textAlign:"right" }}>
-              <div className="vz-money">{inr(x.due)}</div>
-              <Chip c={x.daysLeft < 0 ? "c-red" : "c-blue"}>{x.daysLeft < 0 ? -x.daysLeft + "d over" : "in " + x.daysLeft + "d"}</Chip>
-            </div>
-          </div>
-        </button>
-      ))}
+      <div className="vz-eyebrow" style={{ marginTop:16, color:"#B4262A" }}>Campaign finished — payment outstanding{finishedRows.length ? " · " + inr(sumDue(finishedRows)) : ""}</div>
+      {listFor(finishedRows)}
+
+      <div className="vz-eyebrow" style={{ marginTop:16, color:"#178951" }}>Paid — settled campaigns{settled.length ? " · " + settled.length : ""}</div>
+      {paidList}
     </Sheet>
   );
 }
