@@ -10488,7 +10488,8 @@ function ReceivablesSheet({ db, paidOn, perm, onOpenOrder, onSend, onFollowup, o
     const paid = paidOn(o.id);
     const credited = creditedOn(db, o.id);
     if (invoiced > 0 && paid > 0 && Math.round(invoiced - paid - credited) <= 0) {
-      settled.push({ o, v, invoiced, paid, credited });
+      const pays = (db.payments || []).filter(x => x.orderId === o.id && x.date).map(x => x.date).sort();
+      settled.push({ o, v, invoiced, paid, credited, paidDate: pays.length ? pays[pays.length - 1] : "" });
     }
   });
   settled.sort((a, b) => ((a.v && a.v.name) || "").localeCompare((b.v && b.v.name) || ""));
@@ -10628,7 +10629,7 @@ function ReceivablesSheet({ db, paidOn, perm, onOpenOrder, onSend, onFollowup, o
         <table className="vz-ltable">
           <thead><tr>
             <th>Customer</th><th>Campaign</th><th className="num">Invoiced</th>
-            <th className="num">Received</th><th></th>
+            <th className="num">Received</th><th>Paid on</th><th></th>
           </tr></thead>
           <tbody>
             {settled.map(s => (
@@ -10637,6 +10638,7 @@ function ReceivablesSheet({ db, paidOn, perm, onOpenOrder, onSend, onFollowup, o
                 <td style={{ color:"#5A6579", minWidth:120 }}>{s.o.title || s.o.no || "—"}</td>
                 <td className="num" style={{ color:"#5A6579" }}>{inr(s.invoiced)}</td>
                 <td className="num" style={{ color:"#178951", fontWeight:700 }}>{inr(s.paid)}</td>
+                <td style={{ whiteSpace:"nowrap", color:"#5A6579" }}>{s.paidDate ? dmy(s.paidDate) : "—"}</td>
                 <td><span className="vz-chip c-green">Paid</span></td>
               </tr>
             ))}
@@ -10645,7 +10647,7 @@ function ReceivablesSheet({ db, paidOn, perm, onOpenOrder, onSend, onFollowup, o
             <td colSpan={2} style={{ fontWeight:800, borderTop:"2px solid var(--ink)" }}>Total · {settled.length} campaign{settled.length === 1 ? "" : "s"}</td>
             <td className="num" style={{ fontWeight:800, borderTop:"2px solid var(--ink)" }}>{inr(settled.reduce((s, x) => s + x.invoiced, 0))}</td>
             <td className="num" style={{ fontWeight:800, color:"#178951", borderTop:"2px solid var(--ink)" }}>{inr(settled.reduce((s, x) => s + x.paid, 0))}</td>
-            <td style={{ borderTop:"2px solid var(--ink)" }}></td>
+            <td colSpan={2} style={{ borderTop:"2px solid var(--ink)" }}></td>
           </tr></tfoot>
         </table>
       </div>
