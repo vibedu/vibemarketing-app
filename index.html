@@ -10713,13 +10713,13 @@ function ReceivablesSheet({ db, paidOn, perm, onOpenOrder, onSend, onFollowup, o
         </div>
       </>}
 
-      <div className="vz-eyebrow" style={{ marginTop:14 }}>Vehicle on campaign — ongoing{ongoingRows.length ? " · " + inr(sumDue(ongoingRows)) : ""}</div>
+      <div className="vz-eyebrow" style={{ marginTop:14 }}>Ongoing campaigns — still running{ongoingRows.length ? " · " + inr(sumDue(ongoingRows)) : ""}</div>
       {listFor(ongoingRows)}
 
-      <div className="vz-eyebrow" style={{ marginTop:16, color:"#B4262A" }}>Campaign finished — payment outstanding{finishedRows.length ? " · " + inr(sumDue(finishedRows)) : ""}</div>
+      <div className="vz-eyebrow" style={{ marginTop:16, color:"#B4262A" }}>Completed campaigns — payment pending{finishedRows.length ? " · " + inr(sumDue(finishedRows)) : ""}</div>
       {listFor(finishedRows)}
 
-      <div className="vz-eyebrow" style={{ marginTop:16, color:"#178951" }}>Paid — settled campaigns{settled.length ? " · " + settled.length : ""}</div>
+      <div className="vz-eyebrow" style={{ marginTop:16, color:"#178951" }}>Completed campaigns — paid in full{settled.length ? " · " + settled.length : ""}</div>
       {paidList}
     </Sheet>
   );
