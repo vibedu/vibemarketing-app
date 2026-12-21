@@ -7825,7 +7825,7 @@ function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
             {tiles.map((t, i) => {
               const yellow = i % 2 === 0;
               return <Kpi key={t.label} label={t.label} value={t.value} was={t.was} delta={t.delta} icon={t.icon}
-                accent={yellow ? "#F2B531" : "#2E5FD0"} fg={yellow ? "#3A2C00" : undefined} go={t.go} />;
+                accent={yellow ? "#F2B531" : "#1E2A44"} fg={yellow ? "#3A2C00" : undefined} go={t.go} />;
             })}
           </div>
         );
