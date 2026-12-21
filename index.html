@@ -7821,7 +7821,7 @@ function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
               delta={mkDelta(fig.collected, prevCollected)}
               was={prevCollected ? "was " + inr(prevCollected) : "received " + dayWord}
               go={() => onGo && onGo("money")} />
-            <Kpi label="Expenses" value={inr(expenses)} accent="#EF8A2B" icon="trendDown"
+            <Kpi label="Expenses" value={inr(expenses)} accent="#F2B531" fg="#3A2C00" icon="trendDown"
               delta={mkDelta(expenses, prevExpenses, true)}
               was={prevExpenses ? "was " + inr(prevExpenses) : (fig.spend.length + " " + dayWord)}
               go={() => onGo && onGo("money")} />
