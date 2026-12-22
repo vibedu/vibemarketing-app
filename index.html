@@ -4127,6 +4127,43 @@ function MergeCustomerSheet({ dup, others, campaignsOf, onMerge, onClose }) {
   );
 }
 
+/* Fold a whole duplicate set into one. `members` is every record that matched by
+   name, phone or GSTIN; pick the one to keep (the rest are removed and everything
+   on them moves across). Defaults to the record with the most campaigns. */
+function MergeGroupSheet({ members, campaignsOf, onMerge, onClose }) {
+  const sorted = (members || []).slice().sort((a, b) => campaignsOf(b.id) - campaignsOf(a.id));
+  const [keep, setKeep] = useState((sorted[0] || {}).id || "");
+  const total = (members || []).reduce((s, v) => s + campaignsOf(v.id), 0);
+  const keeper = (members || []).find(v => v.id === keep);
+  return (
+    <Sheet title="Merge duplicate clients" onClose={onClose}>
+      <div className="vz-meta" style={{ marginTop:2, marginBottom:8 }}>
+        These {members.length} records look like the same client ({total} campaign{total === 1 ? "" : "s"} in all).
+        Pick the one to <b>keep</b> — the others are removed and their campaigns, payments, follow-ups and documents
+        move onto it, with any missing detail filled in. This cannot be undone.
+      </div>
+      {sorted.map(v => (
+        <button key={v.id} className="vz-card vz-tapcard"
+          style={keep === v.id ? { borderColor:"#178951", background:"#F3FBF6" } : undefined}
+          onClick={() => setKeep(v.id)}>
+          <div className="vz-row">
+            <div style={{ minWidth:0 }}>
+              <div className="vz-title">{v.name}{keep === v.id ? " · ✓ keep" : ""}</div>
+              <div className="vz-meta">{[v.person, v.phone, v.area].filter(Boolean).join(" · ") || "no other details"}</div>
+            </div>
+            <div className="vz-meta" style={{ whiteSpace:"nowrap" }}>{campaignsOf(v.id)} campaign{campaignsOf(v.id) === 1 ? "" : "s"}</div>
+          </div>
+        </button>
+      ))}
+      {keeper && (
+        <button className="vz-btn" onClick={() => onMerge((members || []).map(v => v.id), keep)}>
+          Keep {keeper.name} · merge the other {members.length - 1}
+        </button>
+      )}
+    </Sheet>
+  );
+}
+
 /* The buy side: who Vibe Marketing pays, not who pays Vibe Marketing.
    Named "suppliers"/"SupplierForm" internally so nothing here collides with
    the existing db.vendors (which is the ad-space customer, kept as-is to
@@ -12569,6 +12606,50 @@ function VibeCRM() {
     setToast("Merged " + dup.name + " into " + surv.name + (moved ? " · " + moved + " campaign(s) moved" : ""));
   };
 
+  /* Fold a whole set of duplicates into one kept record in a single step — used
+     by the "possible duplicates" banner, where a client typed several ways is
+     one group. survId is the record to keep; every other id in the set has its
+     campaigns, payments, follow-ups, converted leads and documents repointed to
+     it, missing details are filled in from them, and each is tombstoned. */
+  const mergeGroup = (ids, survId) => {
+    const dupIds = (ids || []).filter(id => id && id !== survId);
+    if (!dupIds.length || !survId) { setSheet(null); return; }
+    const dset = new Set(dupIds);
+    const survName = (db.vendors.find(v => v.id === survId) || {}).name || "the client";
+    const movedCamps = db.orders.filter(o => dset.has(o.vendorId)).length;
+    setDb(d => {
+      const sv = (d.vendors || []).find(v => v.id === survId);
+      if (!sv) return d;
+      const stamp = new Date().toISOString();
+      const dups = (d.vendors || []).filter(v => dset.has(v.id));
+      const FILL = ["person", "phone", "email", "gst", "area", "note", "state", "cat"];
+      const filled = { ...sv };
+      dups.forEach(dd => FILL.forEach(k => { if ((filled[k] === undefined || filled[k] === "") && dd[k] !== undefined && dd[k] !== "") filled[k] = dd[k]; }));
+      filled.mergedFrom = [...(sv.mergedFrom || []),
+        ...dups.map(dd => ({ id: dd.id, name: dd.name, at: stamp, by: d.adminName || "office", orders: (d.orders || []).filter(o => o.vendorId === dd.id).length }))];
+      filled.updatedAt = stamp;
+      return {
+        ...d,
+        vendors: (d.vendors || []).filter(v => !dset.has(v.id)).map(v => (v.id === survId ? filled : v)),
+        orders: (d.orders || []).map(o => (dset.has(o.vendorId) ? { ...o, vendorId: survId, updatedAt: stamp } : o)),
+        followups: (d.followups || []).map(fu => (dset.has(fu.vendorId) ? { ...fu, vendorId: survId, updatedAt: stamp } : fu)),
+        payments: (d.payments || []).map(p => (dset.has(p.vendorId) ? { ...p, vendorId: survId, updatedAt: stamp } : p)),
+        custDocs: (d.custDocs || []).map(cd => (dset.has(cd.vendorId) ? { ...cd, vendorId: survId, updatedAt: stamp } : cd)),
+        leads: (d.leads || []).map(l => {
+          if (!dset.has(l.vendorId) && !dset.has(l.clientId)) return l;
+          const nl = { ...l, updatedAt: stamp };
+          if (dset.has(l.vendorId)) nl.vendorId = survId;
+          if (dset.has(l.clientId)) nl.clientId = survId;
+          return nl;
+        }),
+        tombstones: [...(d.tombstones || []).filter(t => !(t.key === "vendors" && dset.has(t.id))),
+                     ...dupIds.map(id => ({ key: "vendors", id, updatedAt: stamp }))].slice(-500),
+      };
+    });
+    setSheet(null);
+    setToast("Merged " + dupIds.length + " record" + (dupIds.length === 1 ? "" : "s") + " into " + survName + (movedCamps ? " · " + movedCamps + " campaign(s) moved" : ""));
+  };
+
   /* Field-level audit trail. On every save of a customer or a campaign we
      compare the record as it was with what is being saved and keep a note of
      each field that moved — label, old value, new value — stamped with who and
@@ -13635,28 +13716,31 @@ function VibeCRM() {
     const list = db.vendors.filter(v => ((v.name || "") + (v.cat || "") + (v.area || "") + (v.gst || "") + (v.person || "") + (v.phone || "") + (v.email || "") + (v.state || "")).toLowerCase().includes(q.toLowerCase()));
     const cntOrders = (v) => db.orders.filter(o => o.vendorId === v.id).length;
     const totalCampaigns = list.reduce((s, v) => s + cntOrders(v), 0);
-    // Spot clients entered more than once — same name (ignoring case/spacing),
-    // phone or GSTIN — so they can be folded into one. Only shown to users who
-    // may merge.
+    // Spot clients entered more than once — matched by name (ignoring case and
+    // spacing), phone, or GSTIN — and fold every record that shares any of those
+    // into ONE set, so a client typed three slightly different ways still shows
+    // up once here. Only built for users who may merge.
     const dupeGroups = perm.del ? (() => {
       const nm = (s) => String(s || "").toLowerCase().replace(/\s+/g, " ").trim();
       const dg = (s) => String(s || "").replace(/\D/g, "");
       const gn = (s) => String(s || "").toUpperCase().replace(/\s+/g, "").trim();
-      const keyOf = (v) => "n:" + nm(v.name);
-      const by = {};
-      (db.vendors || []).forEach(v => { if (!nm(v.name)) return; (by[keyOf(v)] = by[keyOf(v)] || []).push(v); });
-      // also group by phone / GSTIN so differently-typed names still get caught
-      const extra = {};
-      (db.vendors || []).forEach(v => { const k = dg(v.phone) ? "p:" + dg(v.phone) : (gn(v.gst) ? "g:" + gn(v.gst) : ""); if (k) (extra[k] = extra[k] || []).push(v); });
-      const seen = new Set();
-      const groups = [];
-      [...Object.values(by), ...Object.values(extra)].forEach(g => {
-        if (g.length < 2) return;
-        const sig = g.map(v => v.id).sort().join("|");
-        if (seen.has(sig)) return; seen.add(sig);
-        groups.push(g);
+      const vs = db.vendors || [];
+      const parent = {};
+      vs.forEach(v => { parent[v.id] = v.id; });
+      const find = (x) => { while (parent[x] !== x) { parent[x] = parent[parent[x]]; x = parent[x]; } return x; };
+      const union = (a, b) => { const ra = find(a), rb = find(b); if (ra !== rb) parent[ra] = rb; };
+      const idx = {};
+      vs.forEach(v => {
+        [["n", nm(v.name)], ["p", dg(v.phone)], ["g", gn(v.gst)]].forEach(([t, val]) => {
+          if (!val) return;
+          const k = t + ":" + val;
+          if (idx[k] !== undefined) union(v.id, idx[k]); else idx[k] = v.id;
+        });
       });
-      return groups;
+      const comp = {};
+      vs.forEach(v => { const r = find(v.id); (comp[r] = comp[r] || []).push(v); });
+      return Object.values(comp).filter(g => g.length > 1)
+        .sort((a, b) => b.length - a.length);
     })() : [];
     const exportClients = () => {
       const rows = [["#", "Client", "Contact person", "Phone", "Email", "Address", "State", "GSTIN", "Category", "Campaigns"]];
@@ -13675,15 +13759,15 @@ function VibeCRM() {
             <div className="vz-title">⚠ {dupeGroups.length} possible duplicate client{dupeGroups.length === 1 ? "" : "s"}</div>
             <div className="vz-meta" style={{ marginBottom:6 }}>The same client is on file more than once. Merge each set into one — campaigns, payments, follow-ups and documents move across, nothing is lost.</div>
             {dupeGroups.map((g, gi) => {
-              const dup = g.slice().sort((a, b) => cntOrders(a) - cntOrders(b))[0];
               const camps = g.reduce((s, v) => s + cntOrders(v), 0);
+              const title = g.slice().sort((a, b) => cntOrders(b) - cntOrders(a))[0].name || g[0].name;
               return (
                 <div key={gi} className="vz-row" style={{ alignItems:"center", padding:"6px 0", borderTop: gi ? "1px solid #F0D5D5" : "none" }}>
                   <div style={{ minWidth:0 }}>
-                    <b>{g[0].name}</b>
+                    <b>{title}</b>
                     <div className="vz-meta">{g.length} records · {camps} campaign{camps === 1 ? "" : "s"}</div>
                   </div>
-                  <button className="vz-chip c-orange" onClick={() => setSheet({ type:"mergecustomer", data: dup })}>Merge</button>
+                  <button className="vz-chip c-orange" onClick={() => setSheet({ type:"mergegroup", data: g.map(v => v.id) })}>Merge</button>
                 </div>
               );
             })}
@@ -16593,6 +16677,12 @@ function VibeCRM() {
           campaignsOf={(id) => db.orders.filter(o => o.vendorId === id).length}
           onClose={() => setSheet({ type:"vendor", data: sheet.data })}
           onMerge={mergeCustomer} />
+      )}
+      {sheet?.type === "mergegroup" && (
+        <MergeGroupSheet members={(sheet.data || []).map(id => db.vendors.find(v => v.id === id)).filter(Boolean)}
+          campaignsOf={(id) => db.orders.filter(o => o.vendorId === id).length}
+          onClose={() => setSheet(null)}
+          onMerge={mergeGroup} />
       )}
       {sheet?.type === "order" && (
         <OrderForm init={sheet.data} vendors={db.vendors} settings={db.settings} onClose={() => setSheet(null)} presetVendorId={sheet.presetVendorId}
