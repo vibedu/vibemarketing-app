@@ -3017,7 +3017,7 @@ const seedData = () => {
 // Finance reports and ledgers fill the width ("wide"); forms sit in a centred
 // column so they don't pin to the left with empty space on a wide monitor; a few
 // tiny confirm-style dialogs stay a small centred card.
-const WIDE_SHEETS = new Set(["ledger","daybook","receivables","payables","pettycash","bankrecon","fuel","gst","attendance","creditnote","debitnote","forecast","pnl","profitability","vendor","supplier"]);
+const WIDE_SHEETS = new Set(["ledger","daybook","receivables","payables","pettycash","bankrecon","fuel","gst","attendance","creditnote","debitnote","forecast","pnl","profitability","vendor","supplier","vansout"]);
 const COMPACT_SHEETS = new Set(["confirm"]);
 const sheetMode = (t) => (!t || COMPACT_SHEETS.has(t)) ? "" : WIDE_SHEETS.has(t) ? "wide" : "form";
 const FullSheetCtx = React.createContext("");
@@ -7994,7 +7994,7 @@ function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
       </div>
       {(() => {
         const tiles = [
-          { label:"On the road", value:onRoad, was:P.single ? "vans out today" : (vanWord + " on campaigns"), icon:"fleet", go:() => onGo && onGo("daysheet") },
+          { label:"On the road", value:onRoad, was:P.single ? "vans out today" : (vanWord + " on campaigns"), icon:"fleet", go:() => (P.single && onSheet) ? onSheet({ type:"vansout", date: P.from }) : (onGo && onGo("daysheet")) },
           perm.money && { label:"On rent", value:inr(rentAmt), was:rentCount + " " + vanWord, icon:"wallet", go:() => onGo && onGo("daysheet") },
           { label:"Clients served", value:clientsServed, was:"vans ran " + dayWord, icon:"vendor", go:() => onGo && onGo("vendors") },
           perm.money && { label:"Collections", value:inr(fig.collected), icon:"money", delta:mkDelta(fig.collected, prevCollected), was:prevCollected ? "was " + inr(prevCollected) : "received " + dayWord, go:() => onGo && onGo("money") },
@@ -8636,6 +8636,74 @@ function PayFailsSheet({ db, onDismiss, onOpenOrder, onClose }) {
           </div>
         </div>
       ))}
+    </Sheet>
+  );
+}
+
+/* "On the road" drill-in — every van out on a client campaign on the chosen day,
+   with its driver, the client, how far into the campaign today is, and advance
+   paid vs still pending. Read-only: it reads the same day-sheet logs the tile
+   counts, so the list length matches the tile. Rent-outs are money, not a
+   campaign van, so they're left out here (they show under On rent). */
+function VansOutSheet({ db, date, onOpenOrder, onClose }) {
+  const d = String(date || today()).slice(0, 10);
+  const vehById = (id) => (db.vehicles || []).find(v => v.id === id) || {};
+  const clientName = (id) => ((db.vendors || []).find(c => c.id === id) || {}).name || "";
+  const drvName = (id) => ((db.drivers || []).find(x => x.id === id) || {}).name || "";
+  const paidOn = (oid) => (db.payments || []).filter(x => x.orderId === oid).reduce((s, x) => s + (+x.amount || 0) + (+x.tds || 0), 0);
+
+  const logs = (db.kmLogs || []).filter(x => x.out && String(x.date || "").slice(0, 10) === d && x.mode !== "rent");
+  const rows = logs.map(l => {
+    const v = vehById(l.vehicleId);
+    const o = (db.orders || []).find(x => x.id === l.orderId);
+    let driverId = l.driverId;
+    if (!driverId) { const att = (db.attendance || []).find(a => a.vehicleId === l.vehicleId && a.date === d); driverId = (att && att.driverId) || v.driverId; }
+    const clientId = l.clientId || (o && o.vendorId) || "";
+    let total = 0, paid = 0, days = 0, span = 0, win = null;
+    if (o) {
+      const m = orderMath(o);
+      total = m.total; days = m.days; paid = paidOn(o.id);
+      win = effectiveWindow(o);
+      span = spanDays(win.start, d);   // 1-based days from start to the chosen day; 0 if before start
+    }
+    return { l, v, o, driverId, clientId, total, paid, days, span, win };
+  });
+
+  return (
+    <Sheet title="Vans on the road" onClose={onClose}>
+      <div className="vz-meta" style={{ marginTop:0 }}>
+        {dmy(d)} &middot; {rows.length} van{rows.length === 1 ? "" : "s"} out on a client campaign. Driver, client, how far into the campaign, and what's paid vs still due.
+      </div>
+      {rows.length === 0 && <div className="vz-card"><div className="vz-meta">No vans out on a client campaign on this day.</div></div>}
+      {rows.map(({ l, v, o, driverId, clientId, total, paid, days, span, win }) => {
+        const pending = Math.max(0, total - paid);
+        const dayTxt = !o ? "" : span <= 0 ? "Not started" : "Day " + span;
+        const daySub = !o ? "" : !days ? "day-wise" : span <= 0 ? "starts " + (win && win.start ? dmy(win.start) : "—") : span > days ? (span - days) + " over " + days : "of " + days;
+        return (
+          <div className="vz-card" key={l.id || (l.vehicleId + "_" + d)}>
+            <div className="vz-row">
+              <div style={{ minWidth:0 }}>
+                <div className="vz-title">{v.plate || "Van"}{clientId ? " · " + clientName(clientId) : ""}</div>
+                <div className="vz-meta">
+                  Driver: <b>{drvName(driverId) || "— not set —"}</b>
+                  {o ? <> &middot; {o.title || "Campaign"}</> : <> &middot; ad-hoc run (no campaign linked)</>}
+                </div>
+              </div>
+            </div>
+            {o ? (
+              <div className="vz-grid" style={{ margin:"8px 0 0" }}>
+                <div className="vz-stat"><i>Campaign length</i><b style={{ fontSize:16 }}>{days ? days + " day" + (days === 1 ? "" : "s") : "day-wise"}</b><small>{win && win.start ? dmy(win.start) + (win.end ? " → " + dmy(win.end) : "") : "dates not set"}</small></div>
+                <div className="vz-stat"><i>Today is</i><b style={{ fontSize:16 }}>{dayTxt}</b><small>{daySub}</small></div>
+                <div className="vz-stat"><i>Advance / paid</i><b style={{ fontSize:16, color:"#178951" }}>{inr(paid)}</b><small>of {inr(total)}</small></div>
+                <div className="vz-stat"><i>Pending</i><b style={{ fontSize:16, color: pending > 0 ? "#E5484D" : "#178951" }}>{inr(pending)}</b><small>{pending > 0 ? "still due" : "fully paid"}</small></div>
+              </div>
+            ) : (
+              <div className="vz-meta" style={{ marginTop:6 }}>No campaign linked on the day sheet, so there's nothing to show for days or payment. Link it on the Day sheet to track progress and dues here.</div>
+            )}
+            {o && <div className="vz-inline" style={{ marginTop:8, gap:8 }}><button className="vz-chip" onClick={() => onOpenOrder && onOpenOrder(o.id)}>Open campaign</button></div>}
+          </div>
+        );
+      })}
     </Sheet>
   );
 }
@@ -16516,6 +16584,10 @@ function VibeCRM() {
           }}
           onSetCampaign={onSetCampaign} onSetBatta={onSetBatta} onClose={onClose} />;
       })()}
+      {sheet?.type === "vansout" && (
+        <VansOutSheet db={db} date={sheet.date} onClose={() => setSheet(null)}
+          onOpenOrder={(id) => { setSheet(null); setOpenOrder(id); }} />
+      )}
       {sheet?.type === "receivables" && (
         <ReceivablesSheet db={db} paidOn={paidOn} perm={perm} onClose={() => setSheet(null)}
           onOpenOrder={(id) => { setSheet(null); setOpenOrder(id); }}
