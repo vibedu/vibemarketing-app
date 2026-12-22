@@ -7960,7 +7960,7 @@ function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
       <div className="vz-kpi-h">{label}</div>
       <div className="vz-kpi-v" style={vfg ? { color: vfg } : undefined}>{value}</div>
       {delta
-        ? <div className="vz-kpi-d">{delta.arrow} {delta.txt} <span style={{ opacity: .8 }}>{was}</span></div>
+        ? <div className="vz-kpi-d"><span style={vfg ? { color: vfg } : undefined}>{delta.arrow} {delta.txt}</span> <span style={{ opacity: .8 }}>{was}</span></div>
         : <div className="vz-kpi-d" style={{ opacity: .85 }}>{was}</div>}
     </div>
   );
