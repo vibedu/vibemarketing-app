@@ -3017,7 +3017,7 @@ const seedData = () => {
 // Finance reports and ledgers fill the width ("wide"); forms sit in a centred
 // column so they don't pin to the left with empty space on a wide monitor; a few
 // tiny confirm-style dialogs stay a small centred card.
-const WIDE_SHEETS = new Set(["ledger","daybook","receivables","payables","pettycash","bankrecon","fuel","gst","attendance","creditnote","debitnote","forecast","pnl","profitability","vendor","supplier","vansout"]);
+const WIDE_SHEETS = new Set(["ledger","daybook","receivables","payables","pettycash","bankrecon","fuel","gst","attendance","creditnote","debitnote","forecast","pnl","profitability","vendor","supplier"]);
 const COMPACT_SHEETS = new Set(["confirm"]);
 const sheetMode = (t) => (!t || COMPACT_SHEETS.has(t)) ? "" : WIDE_SHEETS.has(t) ? "wide" : "form";
 const FullSheetCtx = React.createContext("");
@@ -8670,7 +8670,12 @@ function VansOutSheet({ db, date, onOpenOrder, onClose }) {
   });
 
   return (
-    <Sheet title={"Vans on the road \u00B7 " + rows.length} onClose={onClose}>
+    <div className="vz-scrim" onClick={onClose}>
+      <div className="vz-sheet" style={{ maxWidth:880 }} onClick={(e) => e.stopPropagation()}>
+        <div className="vz-sheethd">
+          <h3 style={{ flex:1 }}>{"Vans on the road \u00B7 " + rows.length}</h3>
+          <button className="vz-backbtn" onClick={onClose} aria-label="Close">{"\u2715 Close"}</button>
+        </div>
       <div className="vz-meta" style={{ marginTop:0, marginBottom:8 }}>
         {dmy(d)} &middot; {rows.length} van{rows.length === 1 ? "" : "s"} out on a client campaign. Driver, client, how far into the campaign, and what's paid vs still due.
       </div>
@@ -8708,7 +8713,8 @@ function VansOutSheet({ db, date, onOpenOrder, onClose }) {
             </table>
           </div>
         )}
-    </Sheet>
+      </div>
+    </div>
   );
 }
 
