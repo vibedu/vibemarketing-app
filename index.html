@@ -8985,7 +8985,7 @@ function ReceivablesPopSheet({ db, paidOn, onOpenOrder, onOpenFull, onClose }) {
                   return (
                     <tr key={((r.o && r.o.id) || "") + "_" + ((r.bill && r.bill.id) || i)} onClick={clickable ? () => onOpenOrder && onOpenOrder(r.o.id) : undefined} style={clickable ? { cursor:"pointer" } : undefined}>
                       <td style={{ fontWeight:700 }}>{(r.v && r.v.name) || "\u2014"}</td>
-                      <td style={clickable ? { color:"#2C6FD1", fontWeight:600 } : undefined}>{forTxt}{r.manual ? <span style={{ color:"var(--muted)" }}> \u00B7 manual</span> : null}</td>
+                      <td style={clickable ? { color:"#2C6FD1", fontWeight:600 } : undefined}>{forTxt}{r.manual ? <span style={{ color:"var(--muted)" }}>{" \u00B7 manual"}</span> : null}</td>
                       <td style={{ whiteSpace:"nowrap" }}>{dmy(String(r.dueOn).slice(0, 10))}</td>
                       <td style={{ whiteSpace:"nowrap" }}>{statusCell(r.daysLeft)}</td>
                       <td className="num" style={{ color:"#E5484D", fontWeight:600 }}>{inr(r.due)}</td>
