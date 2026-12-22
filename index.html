@@ -12020,6 +12020,7 @@ function VibeCRM() {
   const [fieldView, setFieldView] = useState("photos");
   const [q, setQ] = useState("");
   const [openOrder, setOpenOrder] = useState(null);
+  const [oview, setOview] = useState("cards");       // Orders tab: cards | table (campaign ledger)
   const [openProof, setOpenProof] = useState(null);
   const [toast, setToast] = useState("");
   const [loaded, setLoaded] = useState(false);
@@ -13608,6 +13609,82 @@ function VibeCRM() {
     const STAGE_HEX = { Proforma:"#9AA6BE", Confirmed:"#2C6FD1", "Advance paid":"#FFC629", Running:"#178951", Completed:"#12192A" };
     const monthValue = db.orders.filter(o => String(o.start || o.created || "").slice(0, 7) === mth)
       .reduce((s, o) => s + orderMath(o).total, 0);
+
+    // ---- Campaign ledger (table view) --------------------------------------
+    // One row per campaign, mirroring the brand-campaign sheet the team keeps:
+    // client billing + branding/flex vendor + settlement, all in one table.
+    const saveBrand = (o, patch) => { put("orders", { ...o, ...patch }); setToast("Saved"); };
+    const supName = (id) => ((db.suppliers || []).find(s => s.id === id) || {}).name || "";
+    const ordersData = db.orders.map(o => {
+      const v = vendorOf(o.vendorId), m = orderMath(o), paid = paidOn(o.id);
+      const bills = (db.bills || []).filter(b => b.orderId === o.id);
+      const vendors = Array.from(new Set(bills.map(b => supName(b.supplierId)).filter(Boolean)));
+      const vendorPay = bills.length === 0 ? "" : (bills.some(b => !b.paidOn) ? "Pending" : "Paid");
+      const pays = (db.payments || []).filter(p => p.orderId === o.id && p.date).sort((a, b) => a.date < b.date ? -1 : 1);
+      const lp = pays.length ? pays[pays.length - 1] : null;
+      const advPaid = (db.payments || []).filter(p => p.orderId === o.id && /adv/i.test(p.kind || "")).reduce((s, p) => s + (+p.amount || 0), 0);
+      const bal = Math.max(0, Math.round(m.total - paid));
+      const loc = (v && (v.city || v.campaignLoc)) || (((o.extraItems || [])[0] || {}).location) || "";
+      return { o, v, m, paid, vendors, vendorPay, brandInv: (+o.fabrication || 0) + (+o.flex || 0), lp, advPaid, bal, closed: o.stage === "Completed", loc };
+    });
+    const oSum = (f) => ordersData.reduce((s, r) => s + (+f(r) || 0), 0);
+    const ordersTable = (
+      <div className="vz-card" style={{ padding:0, overflowX:"auto" }}>
+        <table className="vz-ltable">
+          <thead><tr>
+            <th>Client</th><th className="num">Vans</th><th>Location</th><th>Start</th><th>End</th>
+            <th>Branding resp.</th><th className="num">Branding → client</th><th className="num">Paid by client</th>
+            <th>Flex vendor</th><th>Vendor payment</th>
+            <th className="num">Invoice</th><th className="num">Advance</th><th className="num">Received</th>
+            <th>Pay date</th><th>Pay type</th><th className="num">Balance</th><th>Status</th><th>Settled</th>
+          </tr></thead>
+          <tbody>
+            {ordersData.map(r => (
+              <tr key={r.o.id}>
+                <td style={{ fontWeight:600, whiteSpace:"nowrap", cursor:"pointer" }} onClick={() => setOpenOrder(r.o.id)}>{r.v ? r.v.name : "—"}</td>
+                <td className="num">{r.o.vehicles || "—"}</td>
+                <td style={{ whiteSpace:"nowrap", color:"#5A6579" }}>{r.loc || "—"}</td>
+                <td style={{ whiteSpace:"nowrap", color:"#5A6579" }}>{r.o.start ? dmy(r.o.start) : "—"}</td>
+                <td style={{ whiteSpace:"nowrap", color:"#5A6579" }}>{r.o.end ? dmy(r.o.end) : "—"}</td>
+                <td>{perm.campaign
+                  ? <select value={r.o.brandResp || ""} onChange={e => saveBrand(r.o, { brandResp: e.target.value })} style={{ fontSize:12, padding:"2px 4px" }}>
+                      <option value="">—</option><option>Yes</option><option>No</option><option>Partially</option>
+                    </select>
+                  : (r.o.brandResp || "—")}</td>
+                <td className="num" style={{ color:"#5A6579" }}>{r.brandInv ? inr(r.brandInv) : "—"}</td>
+                <td className="num">{perm.campaign
+                  ? <input type="number" defaultValue={r.o.brandPaidClient != null ? r.o.brandPaidClient : ""} placeholder="—" style={{ maxWidth:84, textAlign:"right" }}
+                      onBlur={e => { const val = e.target.value === "" ? undefined : +e.target.value; if ((r.o.brandPaidClient != null ? r.o.brandPaidClient : "") !== (val != null ? val : "")) saveBrand(r.o, { brandPaidClient: val }); }} />
+                  : (r.o.brandPaidClient != null ? inr(r.o.brandPaidClient) : "—")}</td>
+                <td style={{ whiteSpace:"nowrap", color:"#5A6579" }}>{r.vendors.length ? r.vendors.join(", ") : "—"}</td>
+                <td>{r.vendorPay ? <span className={"vz-chip " + (r.vendorPay === "Paid" ? "c-green" : "c-red")}>{r.vendorPay}</span> : "—"}</td>
+                <td className="num" style={{ fontWeight:600 }}>{inr(r.m.total)}</td>
+                <td className="num" style={{ color:"#5A6579" }}>{r.advPaid ? inr(r.advPaid) : "—"}</td>
+                <td className="num" style={{ color:"#178951", fontWeight:600 }}>{r.paid ? inr(r.paid) : "—"}</td>
+                <td style={{ whiteSpace:"nowrap", color:"#5A6579" }}>{r.lp ? dmy(r.lp.date) : "—"}</td>
+                <td style={{ whiteSpace:"nowrap", color:"#5A6579" }}>{r.lp ? (r.lp.mode || "—") : "—"}</td>
+                <td className="num" style={{ fontWeight:700, color: r.bal > 0 ? "#B4262A" : "#178951" }}>{inr(r.bal)}</td>
+                <td><span className={"vz-chip " + (r.closed ? "c-grey" : "c-green")}>{r.closed ? "Closed" : "Open"}</span></td>
+                <td><span className={"vz-chip " + (r.bal <= 0 ? "c-green" : "c-red")}>{r.bal <= 0 ? "Yes" : "No"}</span></td>
+              </tr>
+            ))}
+          </tbody>
+          <tfoot><tr>
+            <td colSpan={6} style={{ fontWeight:800, borderTop:"2px solid var(--ink)" }}>Total · {ordersData.length} campaign{ordersData.length === 1 ? "" : "s"}</td>
+            <td className="num" style={{ fontWeight:800, borderTop:"2px solid var(--ink)" }}>{inr(oSum(r => r.brandInv))}</td>
+            <td className="num" style={{ fontWeight:800, borderTop:"2px solid var(--ink)" }}>{inr(oSum(r => r.o.brandPaidClient))}</td>
+            <td colSpan={2} style={{ borderTop:"2px solid var(--ink)" }}></td>
+            <td className="num" style={{ fontWeight:800, borderTop:"2px solid var(--ink)" }}>{inr(oSum(r => r.m.total))}</td>
+            <td className="num" style={{ fontWeight:800, borderTop:"2px solid var(--ink)" }}>{inr(oSum(r => r.advPaid))}</td>
+            <td className="num" style={{ fontWeight:800, color:"#178951", borderTop:"2px solid var(--ink)" }}>{inr(oSum(r => r.paid))}</td>
+            <td colSpan={2} style={{ borderTop:"2px solid var(--ink)" }}></td>
+            <td className="num" style={{ fontWeight:800, color:"#B4262A", borderTop:"2px solid var(--ink)" }}>{inr(oSum(r => r.bal))}</td>
+            <td colSpan={2} style={{ borderTop:"2px solid var(--ink)" }}></td>
+          </tr></tfoot>
+        </table>
+      </div>
+    );
+
     return (
     <>
       {db.orders.length > 0 && (
@@ -13627,9 +13704,14 @@ function VibeCRM() {
           {perm.invoice && (
             <button className="vz-btn go" style={{ marginTop:0 }} onClick={() => setSheet({ type:"newinvoice" })}>+ Create tax invoice</button>
           )}
+          <div className="vz-seg" style={{ maxWidth:260, marginTop:10 }}>
+            <button data-on={oview === "cards" ? "1" : "0"} onClick={() => setOview("cards")}>Cards</button>
+            <button data-on={oview === "table" ? "1" : "0"} onClick={() => setOview("table")}>Table</button>
+          </div>
         </>
       )}
       {db.orders.length === 0 && <Empty head="No campaigns yet" sub="Create a campaign and send its quotation to start one." />}
+      {db.orders.length > 0 && oview === "table" ? ordersTable :
       <div className="vz-cards">{db.orders.map(o => {
         const v = vendorOf(o.vendorId), m = orderMath(o), paid = paidOn(o.id);
         // Whichever document went out last — quotation, proforma or tax invoice
@@ -13652,7 +13734,7 @@ function VibeCRM() {
             </div>
           </button>
         );
-      })}</div>
+      })}</div>}
     </>
     );
   };
