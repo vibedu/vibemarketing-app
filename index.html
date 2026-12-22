@@ -8000,7 +8000,7 @@ function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
           perm.money && { label:"Collections", value:inr(fig.collected), icon:"money", delta:mkDelta(fig.collected, prevCollected), was:prevCollected ? "was " + inr(prevCollected) : "received " + dayWord, go:() => onSheet ? onSheet({ type:"collections", from:P.from, to:P.to, label:P.label }) : (onGo && onGo("money")) },
           perm.money && { label:"Expenses", value:inr(expenses), icon:"trendDown", delta:mkDelta(expenses, prevExpenses, true), was:prevExpenses ? "was " + inr(prevExpenses) : (fig.spend.length + " " + dayWord), go:() => onSheet ? onSheet({ type:"expensespop", from:P.from, to:P.to, label:P.label }) : (onGo && onGo("money")) },
           perm.money && { label:"Net cash flow", value:inr(fig.collected - expenses), icon:"trendUp", delta:mkDelta(fig.collected - expenses, prevCollected - prevExpenses), was:"money in \u2212 out", go:() => onSheet ? onSheet({ type:"netcash", from:P.from, to:P.to, label:P.label }) : (onGo && onGo("money")) },
-          perm.money && { label:"Receivables due", value:inr(rec.total), icon:"calendar", was:"owed now", go:() => onSheet && onSheet({ type:"receivables" }) },
+          perm.money && { label:"Receivables due", value:inr(rec.total), icon:"calendar", was:"owed now", go:() => onSheet && onSheet({ type:"receivablespop" }) },
           (perm.leadsAll || perm.money) && { label:"New leads", value:newLeads, was:"added " + dayWord, icon:"user", go:() => onSheet ? onSheet({ type:"newleads", from:P.from, to:P.to, label:P.label }) : (onGo && onGo("leads")) },
         ].filter(Boolean);
         return (
@@ -8954,6 +8954,57 @@ function NewLeadsSheet({ db, from, to, label, onClose }) {
             </table>
           </div>
         )}
+    </PopSheet>
+  );
+}
+
+/* "Receivables due" — a compact read-only glance at what's owed now, matching the
+   other tile pop-ups. The full management screen (follow-ups, manual add, export)
+   stays one click away via "Open full view". */
+function ReceivablesPopSheet({ db, paidOn, onOpenOrder, onOpenFull, onClose }) {
+  const rec = receivables(db, paidOn);
+  const rows = rec.rows;
+  const statusCell = (d) => {
+    if (d < 0) return <span style={{ color:"#E5484D", fontWeight:600 }}>{"Overdue " + (-d) + "d"}</span>;
+    if (d === 0) return <span style={{ color:"#E5601F", fontWeight:600 }}>Due today</span>;
+    return <span style={{ color:"var(--muted)" }}>{"in " + d + "d"}</span>;
+  };
+  return (
+    <PopSheet title={"Receivables due \u00B7 " + inr(rec.total)} maxWidth={880} onClose={onClose}
+      sub={rows.length + " invoice" + (rows.length === 1 ? "" : "s") + " owed" + (rec.overdue > 0 ? " \u00B7 " + inr(rec.overdue) + " overdue" : "") + "."}>
+      {rows.length === 0
+        ? <div className="vz-card"><div className="vz-meta">Nothing owed right now.</div></div>
+        : (
+          <div className="vz-card" style={{ padding:0, overflowX:"auto" }}>
+            <table className="vz-ltable">
+              <thead><tr><th>Client</th><th>For</th><th>Due</th><th>Status</th><th className="num">Amount</th></tr></thead>
+              <tbody>
+                {rows.map((r, i) => {
+                  const clickable = !r.manual && r.o && r.o.id;
+                  const forTxt = (r.o && (r.o.title || r.o.no)) || (r.bill && r.bill.invNo ? "Invoice " + r.bill.invNo : "\u2014");
+                  return (
+                    <tr key={((r.o && r.o.id) || "") + "_" + ((r.bill && r.bill.id) || i)} onClick={clickable ? () => onOpenOrder && onOpenOrder(r.o.id) : undefined} style={clickable ? { cursor:"pointer" } : undefined}>
+                      <td style={{ fontWeight:700 }}>{(r.v && r.v.name) || "\u2014"}</td>
+                      <td style={clickable ? { color:"#2C6FD1", fontWeight:600 } : undefined}>{forTxt}{r.manual ? <span style={{ color:"var(--muted)" }}> \u00B7 manual</span> : null}</td>
+                      <td style={{ whiteSpace:"nowrap" }}>{dmy(String(r.dueOn).slice(0, 10))}</td>
+                      <td style={{ whiteSpace:"nowrap" }}>{statusCell(r.daysLeft)}</td>
+                      <td className="num" style={{ color:"#E5484D", fontWeight:600 }}>{inr(r.due)}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+              <tfoot><tr>
+                <td colSpan={4} style={{ fontWeight:800, borderTop:"2px solid var(--ink)" }}>Total owed</td>
+                <td className="num" style={{ fontWeight:800, borderTop:"2px solid var(--ink)", color:"#E5484D" }}>{inr(rec.total)}</td>
+              </tr></tfoot>
+            </table>
+          </div>
+        )}
+      {onOpenFull ? (
+        <div style={{ marginTop:10, textAlign:"right" }}>
+          <button className="vz-chip c-blue" onClick={onOpenFull}>{"Open full view (follow-ups, add, export) \u2192"}</button>
+        </div>
+      ) : null}
     </PopSheet>
   );
 }
@@ -16857,6 +16908,11 @@ function VibeCRM() {
       )}
       {sheet?.type === "newleads" && (
         <NewLeadsSheet db={db} from={sheet.from} to={sheet.to} label={sheet.label} onClose={() => setSheet(null)} />
+      )}
+      {sheet?.type === "receivablespop" && (
+        <ReceivablesPopSheet db={db} paidOn={paidOn}
+          onOpenOrder={(id) => { setSheet(null); setOpenOrder(id); }}
+          onOpenFull={() => setSheet({ type:"receivables" })} onClose={() => setSheet(null)} />
       )}
       {sheet?.type === "receivables" && (
         <ReceivablesSheet db={db} paidOn={paidOn} perm={perm} onClose={() => setSheet(null)}
