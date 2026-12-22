@@ -335,9 +335,12 @@ const CSS = `
 .vz-sheet h3 { margin:0 0 14px; font-size:17px; letter-spacing:-.3px; }
 .vz-sheethd { position:sticky; top:0; z-index:5; background:#fff; display:flex; align-items:center; gap:10px; margin:0 -16px 12px; padding:2px 12px 10px; border-bottom:1px solid #EEF1F6; }
 .vz-sheethd h3 { margin:0; flex:1; }
-/* Full-screen sheet: fills the content area (keeps the left rail), no popup card. */
-.vz-scrim.full { background:#fff; padding:0; align-items:stretch; left:var(--rail); }
-.vz-sheet.full { max-width:none; width:100%; min-height:100%; max-height:none; border-radius:0; box-shadow:none; padding:16px 16px 44px; }
+/* Full-screen sheet: its own screen (keeps the left rail), no popup card or dim
+   backdrop. Forms sit in a centred column so they stay balanced on a wide
+   monitor; "wide" sheets (ledgers, reports) fill the whole content area. */
+.vz-scrim.full { background:#fff; padding:0; align-items:stretch; justify-content:center; left:var(--rail); }
+.vz-sheet.full { max-width:640px; width:100%; min-height:100%; max-height:none; border-radius:0; box-shadow:none; padding:16px 20px 44px; }
+.vz-sheet.full.wide { max-width:none; }
 .vz-sheet.full .vz-sheethd { margin:0 0 14px; padding:4px 0 12px; }
 /* Spreadsheet-style ledger table */
 .vz-ltable { width:100%; border-collapse:collapse; font-size:13px; }
@@ -2972,16 +2975,21 @@ const seedData = () => {
 };
 
 /* ---------------------------- small UI ---------------------------- */
-// Every sheet opens full-width (its own screen), read from context so every
-// <Sheet> gets it without threading a prop through each component. A few tiny
-// confirm-style dialogs stay as a small centred card — list them here.
+// Sheets open full-screen (their own screen, no popup card), the mode read from
+// context so every <Sheet> gets it without threading a prop through each component.
+// Finance reports and ledgers fill the width ("wide"); forms sit in a centred
+// column so they don't pin to the left with empty space on a wide monitor; a few
+// tiny confirm-style dialogs stay a small centred card.
+const WIDE_SHEETS = new Set(["ledger","daybook","receivables","payables","pettycash","bankrecon","fuel","gst","attendance","creditnote","debitnote","forecast","pnl","profitability"]);
 const COMPACT_SHEETS = new Set(["confirm"]);
-const FullSheetCtx = React.createContext(false);
+const sheetMode = (t) => (!t || COMPACT_SHEETS.has(t)) ? "" : WIDE_SHEETS.has(t) ? "wide" : "form";
+const FullSheetCtx = React.createContext("");
 const Sheet = ({ title, onClose, children, full }) => {
-  const isFull = full || React.useContext(FullSheetCtx);
+  const mode = (full ? "wide" : "") || React.useContext(FullSheetCtx);
+  const isFull = !!mode;
   return (
   <div className={"vz-scrim" + (isFull ? " full" : "")} onClick={onClose}>
-    <div className={"vz-sheet" + (isFull ? " full" : "")} onClick={(e) => e.stopPropagation()}>
+    <div className={"vz-sheet" + (isFull ? " full" : "") + (mode === "wide" ? " wide" : "")} onClick={(e) => e.stopPropagation()}>
       <div className="vz-sheethd">
         <button className="vz-backbtn" onClick={onClose} aria-label="Back">← Back</button>
         <h3>{title}</h3>
@@ -15780,7 +15788,7 @@ function VibeCRM() {
   }[tab];
 
   return (
-    <FullSheetCtx.Provider value={!!sheet?.type && !COMPACT_SHEETS.has(sheet.type)}>
+    <FullSheetCtx.Provider value={sheetMode(sheet?.type)}>
     <div className="vz">
       <style>{CSS}</style>
 
