@@ -377,6 +377,13 @@ const CSS = `
   align-items:center; justify-content:center; font-size:17px; line-height:1; opacity:.5; }
 .vz-pw-eye:hover { opacity:.9; }
 .vz-2 { display:grid; grid-template-columns:1fr 1fr; gap:10px; align-items:start; }
+/* Full-width form layout — the client and vendor forms spread their main field
+   block into as many readable columns as the window allows, instead of a single
+   centred ribbon. Auto-collapses to one column on a phone. */
+.vz-formgrid { display:grid; grid-template-columns:repeat(auto-fill, minmax(240px, 1fr)); gap:0 22px; align-items:start; }
+.vz-formgrid .vz-2 { display:contents; }
+.vz-formgrid > .vz-meta { grid-column:1 / -1; margin-bottom:8px; }
+.vz-sheet .vz-formgrid .vz-f { max-width:none; }
 .vz-btn { width:100%; background:var(--ink); color:#fff; padding:14px; border-radius:11px; font-weight:700; font-size:15px; margin-top:6px; }
 .vz-btn.alt { background:#EDEFF3; color:var(--ink); }
 .vz-btn.warn { background:var(--red); color:#fff; }
@@ -3010,7 +3017,7 @@ const seedData = () => {
 // Finance reports and ledgers fill the width ("wide"); forms sit in a centred
 // column so they don't pin to the left with empty space on a wide monitor; a few
 // tiny confirm-style dialogs stay a small centred card.
-const WIDE_SHEETS = new Set(["ledger","daybook","receivables","payables","pettycash","bankrecon","fuel","gst","attendance","creditnote","debitnote","forecast","pnl","profitability"]);
+const WIDE_SHEETS = new Set(["ledger","daybook","receivables","payables","pettycash","bankrecon","fuel","gst","attendance","creditnote","debitnote","forecast","pnl","profitability","vendor","supplier"]);
 const COMPACT_SHEETS = new Set(["confirm"]);
 const sheetMode = (t) => (!t || COMPACT_SHEETS.has(t)) ? "" : WIDE_SHEETS.has(t) ? "wide" : "form";
 const FullSheetCtx = React.createContext("");
@@ -3960,6 +3967,7 @@ function VendorForm({ init, canDel = true, docs = [], orders = [], canSeeMoney =
           ))}
         </div>
       )}
+      <div className="vz-formgrid">
       <F label="Shop name"><input value={f.name} onChange={u("name")} placeholder="Vasan Thanga Maligai" /></F>
       <div className="vz-2">
         <F label="Category"><select value={f.cat} onChange={u("cat")}>{CATEGORIES.map(c => <option key={c}>{c}</option>)}</select></F>
@@ -4001,6 +4009,7 @@ function VendorForm({ init, canDel = true, docs = [], orders = [], canSeeMoney =
           : ""}
       </div>
       <F label="Notes"><textarea rows={2} value={f.note} onChange={u("note")} /></F>
+      </div>
 
       <div className="vz-meta" style={{ marginTop:8, fontWeight:700, color:"#12192A" }}>More people at this customer</div>
       <div className="vz-meta" style={{ marginTop:-2 }}>
@@ -4175,9 +4184,11 @@ function SupplierForm({ init, onSave, onDelete, onClose }) {
   const u = (k) => (e) => set({ ...f, [k]: e.target.value });
   return (
     <Sheet title={init ? "Edit vendor" : "New vendor"} onClose={onClose}>
+      <div className="vz-formgrid">
       <F label="Vendor name"><input value={f.name} onChange={u("name")} placeholder="Sakthi Auto Paints" /></F>
       <F label="Address"><textarea rows={2} value={f.address} onChange={u("address")} /></F>
       <F label="GST number"><input value={f.gst} onChange={u("gst")} placeholder="33AAICH2636Q1Z7" style={{ textTransform:"uppercase" }} /></F>
+      </div>
       <button className="vz-btn" disabled={!f.name.trim()} onClick={() => onSave({ ...f, id: f.id || uid(), name: f.name.trim() })}>Save vendor</button>
       {init && <button className="vz-btn warn" onClick={() => onDelete(init.id)}>Delete vendor</button>}
     </Sheet>
