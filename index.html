@@ -7954,11 +7954,11 @@ function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
     const up = pct >= 0;
     return { arrow: up ? "\u25B2" : "\u25BC", txt: Math.abs(pct).toFixed(1) + "%", good: lowerBetter ? !up : up };
   };
-  const Kpi = ({ label, value, accent, fg, icon, delta, was, go }) => (
+  const Kpi = ({ label, value, accent, fg, vfg, icon, delta, was, go }) => (
     <div className="vz-kpi" style={{ background: accent, color: fg || "#fff" }} onClick={go}>
       {icon && <div className="vz-kpi-ic" style={{ background: fg ? "rgba(0,0,0,.10)" : "rgba(255,255,255,.18)" }}><Icon d={ICONS[icon]} /></div>}
       <div className="vz-kpi-h">{label}</div>
-      <div className="vz-kpi-v">{value}</div>
+      <div className="vz-kpi-v" style={vfg ? { color: vfg } : undefined}>{value}</div>
       {delta
         ? <div className="vz-kpi-d">{delta.arrow} {delta.txt} <span style={{ opacity: .8 }}>{was}</span></div>
         : <div className="vz-kpi-d" style={{ opacity: .85 }}>{was}</div>}
@@ -7995,20 +7995,22 @@ function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
       {(() => {
         const tiles = [
           { label:"On the road", value:onRoad, was:P.single ? "vans out today" : (vanWord + " on campaigns"), icon:"fleet", go:() => (P.single && onSheet) ? onSheet({ type:"vansout", date: P.from }) : (onGo && onGo("daysheet")) },
-          perm.money && { label:"On rent", value:inr(rentAmt), was:rentCount + " " + vanWord, icon:"wallet", go:() => (P.single && onSheet) ? onSheet({ type:"vansrent", date: P.from }) : (onGo && onGo("daysheet")) },
+          perm.money && { label:"On rent", value:inr(rentAmt), vtone:"in", was:rentCount + " " + vanWord, icon:"wallet", go:() => (P.single && onSheet) ? onSheet({ type:"vansrent", date: P.from }) : (onGo && onGo("daysheet")) },
           { label:"Clients served", value:clientsServed, was:"vans ran " + dayWord, icon:"vendor", go:() => onSheet ? onSheet({ type:"clientsserved", from:P.from, to:P.to, label:P.label }) : (onGo && onGo("vendors")) },
-          perm.money && { label:"Collections", value:inr(fig.collected), icon:"money", delta:mkDelta(fig.collected, prevCollected), was:prevCollected ? "was " + inr(prevCollected) : "received " + dayWord, go:() => onSheet ? onSheet({ type:"collections", from:P.from, to:P.to, label:P.label }) : (onGo && onGo("money")) },
-          perm.money && { label:"Expenses", value:inr(expenses), icon:"trendDown", delta:mkDelta(expenses, prevExpenses, true), was:prevExpenses ? "was " + inr(prevExpenses) : (fig.spend.length + " " + dayWord), go:() => onSheet ? onSheet({ type:"expensespop", from:P.from, to:P.to, label:P.label }) : (onGo && onGo("money")) },
-          perm.money && { label:"Net cash flow", value:inr(fig.collected - expenses), icon:"trendUp", delta:mkDelta(fig.collected - expenses, prevCollected - prevExpenses), was:"money in \u2212 out", go:() => onSheet ? onSheet({ type:"netcash", from:P.from, to:P.to, label:P.label }) : (onGo && onGo("money")) },
-          perm.money && { label:"Receivables due", value:inr(rec.total), icon:"calendar", was:"owed now", go:() => onSheet && onSheet({ type:"receivablespop" }) },
+          perm.money && { label:"Collections", value:inr(fig.collected), vtone:"in", icon:"money", delta:mkDelta(fig.collected, prevCollected), was:prevCollected ? "was " + inr(prevCollected) : "received " + dayWord, go:() => onSheet ? onSheet({ type:"collections", from:P.from, to:P.to, label:P.label }) : (onGo && onGo("money")) },
+          perm.money && { label:"Expenses", value:inr(expenses), vtone:"out", icon:"trendDown", delta:mkDelta(expenses, prevExpenses, true), was:prevExpenses ? "was " + inr(prevExpenses) : (fig.spend.length + " " + dayWord), go:() => onSheet ? onSheet({ type:"expensespop", from:P.from, to:P.to, label:P.label }) : (onGo && onGo("money")) },
+          perm.money && { label:"Net cash flow", value:inr(fig.collected - expenses), vtone:(fig.collected - expenses) >= 0 ? "in" : "out", icon:"trendUp", delta:mkDelta(fig.collected - expenses, prevCollected - prevExpenses), was:"money in \u2212 out", go:() => onSheet ? onSheet({ type:"netcash", from:P.from, to:P.to, label:P.label }) : (onGo && onGo("money")) },
+          perm.money && { label:"Receivables due", value:inr(rec.total), vtone:"out", icon:"calendar", was:"owed now", go:() => onSheet && onSheet({ type:"receivablespop" }) },
           (perm.leadsAll || perm.money) && { label:"New leads", value:newLeads, was:"added " + dayWord, icon:"user", go:() => onSheet ? onSheet({ type:"newleads", from:P.from, to:P.to, label:P.label }) : (onGo && onGo("leads")) },
         ].filter(Boolean);
         return (
           <div className={"vz-kpis" + ((perm.money || perm.leadsAll) ? " rowall" : "")}>
             {tiles.map((t, i) => {
               const yellow = i % 2 === 0;
+              const vfg = t.vtone === "in" ? (yellow ? "#0F7A43" : "#4ED38A")
+                        : t.vtone === "out" ? (yellow ? "#A51D1D" : "#FF6B6B") : undefined;
               return <Kpi key={t.label} label={t.label} value={t.value} was={t.was} delta={t.delta} icon={t.icon}
-                accent={yellow ? "#F2B531" : "#1E2A44"} fg={yellow ? "#3A2C00" : undefined} go={t.go} />;
+                accent={yellow ? "#F2B531" : "#1E2A44"} fg={yellow ? "#3A2C00" : undefined} vfg={vfg} go={t.go} />;
             })}
           </div>
         );
