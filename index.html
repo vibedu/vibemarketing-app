@@ -2974,7 +2974,7 @@ const seedData = () => {
 /* ---------------------------- small UI ---------------------------- */
 // These screens open full-width (no popup card). One flag, read from context so
 // every matching <Sheet> gets it without threading a prop through each component.
-const FULL_SHEETS = new Set(["ledger","daybook","receivables","payables","pettycash","bankrecon","fuel","gst","attendance","creditnote","debitnote","forecast","pnl","profitability","vendor","order"]);
+const FULL_SHEETS = new Set(["ledger","daybook","receivables","payables","pettycash","bankrecon","fuel","gst","attendance","creditnote","debitnote","forecast","pnl","profitability","vendor","order","lead"]);
 const FullSheetCtx = React.createContext(false);
 const Sheet = ({ title, onClose, children, full }) => {
   const isFull = full || React.useContext(FullSheetCtx);
