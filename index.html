@@ -2972,9 +2972,10 @@ const seedData = () => {
 };
 
 /* ---------------------------- small UI ---------------------------- */
-// These screens open full-width (no popup card). One flag, read from context so
-// every matching <Sheet> gets it without threading a prop through each component.
-const FULL_SHEETS = new Set(["ledger","daybook","receivables","payables","pettycash","bankrecon","fuel","gst","attendance","creditnote","debitnote","forecast","pnl","profitability","vendor","order","lead"]);
+// Every sheet opens full-width (its own screen), read from context so every
+// <Sheet> gets it without threading a prop through each component. A few tiny
+// confirm-style dialogs stay as a small centred card — list them here.
+const COMPACT_SHEETS = new Set(["confirm"]);
 const FullSheetCtx = React.createContext(false);
 const Sheet = ({ title, onClose, children, full }) => {
   const isFull = full || React.useContext(FullSheetCtx);
@@ -15779,7 +15780,7 @@ function VibeCRM() {
   }[tab];
 
   return (
-    <FullSheetCtx.Provider value={FULL_SHEETS.has(sheet?.type)}>
+    <FullSheetCtx.Provider value={!!sheet?.type && !COMPACT_SHEETS.has(sheet.type)}>
     <div className="vz">
       <style>{CSS}</style>
 
