@@ -13624,7 +13624,7 @@ function VibeCRM() {
       const lp = pays.length ? pays[pays.length - 1] : null;
       const advPaid = (db.payments || []).filter(p => p.orderId === o.id && /adv/i.test(p.kind || "")).reduce((s, p) => s + (+p.amount || 0), 0);
       const bal = Math.max(0, Math.round(m.total - paid));
-      const loc = (v && (v.city || v.campaignLoc)) || (((o.extraItems || [])[0] || {}).location) || "";
+      const loc = (v && (v.city || v.campaignLoc)) || (((o.extraItems || [])[0] || {}).location) || (o.route || "").trim() || "";
       return { o, v, m, paid, vendors, vendorPay, brandInv: (+o.fabrication || 0) + (+o.flex || 0), lp, advPaid, bal, closed: o.stage === "Completed", loc };
     });
     const oSum = (f) => ordersData.reduce((s, r) => s + (+f(r) || 0), 0);
