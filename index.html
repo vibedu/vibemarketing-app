@@ -8670,40 +8670,44 @@ function VansOutSheet({ db, date, onOpenOrder, onClose }) {
   });
 
   return (
-    <Sheet title="Vans on the road" onClose={onClose}>
-      <div className="vz-meta" style={{ marginTop:0 }}>
+    <Sheet title={"Vans on the road \u00B7 " + rows.length} onClose={onClose}>
+      <div className="vz-meta" style={{ marginTop:0, marginBottom:8 }}>
         {dmy(d)} &middot; {rows.length} van{rows.length === 1 ? "" : "s"} out on a client campaign. Driver, client, how far into the campaign, and what's paid vs still due.
       </div>
-      {rows.length === 0 && <div className="vz-card"><div className="vz-meta">No vans out on a client campaign on this day.</div></div>}
-      {rows.map(({ l, v, o, driverId, clientId, total, paid, days, span, win }) => {
-        const pending = Math.max(0, total - paid);
-        const dayTxt = !o ? "" : span <= 0 ? "Not started" : "Day " + span;
-        const daySub = !o ? "" : !days ? "day-wise" : span <= 0 ? "starts " + (win && win.start ? dmy(win.start) : "—") : span > days ? (span - days) + " over " + days : "of " + days;
-        return (
-          <div className="vz-card" key={l.id || (l.vehicleId + "_" + d)}>
-            <div className="vz-row">
-              <div style={{ minWidth:0 }}>
-                <div className="vz-title">{v.plate || "Van"}{clientId ? " · " + clientName(clientId) : ""}</div>
-                <div className="vz-meta">
-                  Driver: <b>{drvName(driverId) || "— not set —"}</b>
-                  {o ? <> &middot; {o.title || "Campaign"}</> : <> &middot; ad-hoc run (no campaign linked)</>}
-                </div>
-              </div>
-            </div>
-            {o ? (
-              <div className="vz-grid" style={{ margin:"8px 0 0" }}>
-                <div className="vz-stat"><i>Campaign length</i><b style={{ fontSize:16 }}>{days ? days + " day" + (days === 1 ? "" : "s") : "day-wise"}</b><small>{win && win.start ? dmy(win.start) + (win.end ? " → " + dmy(win.end) : "") : "dates not set"}</small></div>
-                <div className="vz-stat"><i>Today is</i><b style={{ fontSize:16 }}>{dayTxt}</b><small>{daySub}</small></div>
-                <div className="vz-stat"><i>Advance / paid</i><b style={{ fontSize:16, color:"#178951" }}>{inr(paid)}</b><small>of {inr(total)}</small></div>
-                <div className="vz-stat"><i>Pending</i><b style={{ fontSize:16, color: pending > 0 ? "#E5484D" : "#178951" }}>{inr(pending)}</b><small>{pending > 0 ? "still due" : "fully paid"}</small></div>
-              </div>
-            ) : (
-              <div className="vz-meta" style={{ marginTop:6 }}>No campaign linked on the day sheet, so there's nothing to show for days or payment. Link it on the Day sheet to track progress and dues here.</div>
-            )}
-            {o && <div className="vz-inline" style={{ marginTop:8, gap:8 }}><button className="vz-chip" onClick={() => onOpenOrder && onOpenOrder(o.id)}>Open campaign</button></div>}
+      {rows.length === 0
+        ? <div className="vz-card"><div className="vz-meta">No vans out on a client campaign on this day.</div></div>
+        : (
+          <div className="vz-card" style={{ padding:0, overflowX:"auto" }}>
+            <table className="vz-ltable">
+              <thead><tr>
+                <th>Van</th><th>Client</th><th>Driver</th><th>Campaign</th><th>Day</th>
+                <th className="num">Advance / paid</th><th className="num">Pending</th>
+              </tr></thead>
+              <tbody>
+                {rows.map(({ l, v, o, driverId, clientId, total, paid, days, span, win }) => {
+                  const pending = Math.max(0, total - paid);
+                  const dayCell = !o ? "\u2014"
+                    : span <= 0 ? "Not started"
+                    : days ? "Day " + span + " / " + days + (span > days ? " (over)" : "")
+                    : "Day " + span + " \u00B7 day-wise";
+                  return (
+                    <tr key={l.id || (l.vehicleId + "_" + d)}
+                      onClick={o ? () => onOpenOrder && onOpenOrder(o.id) : undefined}
+                      style={o ? { cursor:"pointer" } : undefined}>
+                      <td style={{ fontWeight:700 }}>{v.plate || "Van"}</td>
+                      <td>{clientId ? clientName(clientId) : "\u2014"}</td>
+                      <td>{drvName(driverId) || <span style={{ color:"#B4262A" }}>not set</span>}</td>
+                      <td style={o ? { color:"#2C6FD1", fontWeight:600 } : { color:"var(--muted)" }}>{o ? (o.title || "Campaign") : "ad-hoc (no campaign)"}</td>
+                      <td style={{ whiteSpace:"nowrap" }}>{dayCell}</td>
+                      <td className="num" style={{ color: o ? "#178951" : "var(--muted)", fontWeight:600 }}>{o ? inr(paid) : "\u2014"}</td>
+                      <td className="num" style={{ color: !o ? "var(--muted)" : pending > 0 ? "#E5484D" : "#178951", fontWeight:600 }}>{o ? (pending > 0 ? inr(pending) : "Paid") : "\u2014"}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
-        );
-      })}
+        )}
     </Sheet>
   );
 }
