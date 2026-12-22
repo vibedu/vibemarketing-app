@@ -7995,7 +7995,7 @@ function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
       {(() => {
         const tiles = [
           { label:"On the road", value:onRoad, was:P.single ? "vans out today" : (vanWord + " on campaigns"), icon:"fleet", go:() => (P.single && onSheet) ? onSheet({ type:"vansout", date: P.from }) : (onGo && onGo("daysheet")) },
-          perm.money && { label:"On rent", value:inr(rentAmt), was:rentCount + " " + vanWord, icon:"wallet", go:() => onGo && onGo("daysheet") },
+          perm.money && { label:"On rent", value:inr(rentAmt), was:rentCount + " " + vanWord, icon:"wallet", go:() => (P.single && onSheet) ? onSheet({ type:"vansrent", date: P.from }) : (onGo && onGo("daysheet")) },
           { label:"Clients served", value:clientsServed, was:"vans ran " + dayWord, icon:"vendor", go:() => onGo && onGo("vendors") },
           perm.money && { label:"Collections", value:inr(fig.collected), icon:"money", delta:mkDelta(fig.collected, prevCollected), was:prevCollected ? "was " + inr(prevCollected) : "received " + dayWord, go:() => onGo && onGo("money") },
           perm.money && { label:"Expenses", value:inr(expenses), icon:"trendDown", delta:mkDelta(expenses, prevExpenses, true), was:prevExpenses ? "was " + inr(prevExpenses) : (fig.spend.length + " " + dayWord), go:() => onGo && onGo("money") },
@@ -8713,6 +8713,56 @@ function VansOutSheet({ db, date, onOpenOrder, onClose }) {
             </table>
           </div>
         )}
+      </div>
+    </div>
+  );
+}
+
+/* "On rent" drill-in — every van hired out (rent mode) on the chosen day, who
+   it was rented to and the rent taken. Same centered pop-up as the on-the-road
+   one. Read-only. */
+function VansRentSheet({ db, date, onClose }) {
+  const d = String(date || today()).slice(0, 10);
+  const vehById = (id) => (db.vehicles || []).find(v => v.id === id) || {};
+  const logs = (db.kmLogs || []).filter(x => x.out && String(x.date || "").slice(0, 10) === d && x.mode === "rent");
+  const total = logs.reduce((s, x) => s + (+x.rentAmount || 0), 0);
+  return (
+    <div className="vz-scrim" onClick={onClose}>
+      <div className="vz-sheet" style={{ maxWidth:720 }} onClick={(e) => e.stopPropagation()}>
+        <div className="vz-sheethd">
+          <h3 style={{ flex:1 }}>{"Vans on rent \u00B7 " + logs.length}</h3>
+          <button className="vz-backbtn" onClick={onClose} aria-label="Close">{"\u2715 Close"}</button>
+        </div>
+        <div className="vz-meta" style={{ marginTop:0, marginBottom:8 }}>
+          {dmy(d)} &middot; {logs.length} van{logs.length === 1 ? "" : "s"} hired out &middot; {inr(total)} rent in.
+        </div>
+        {logs.length === 0
+          ? <div className="vz-card"><div className="vz-meta">No vans on rent on this day.</div></div>
+          : (
+            <div className="vz-card" style={{ padding:0, overflowX:"auto" }}>
+              <table className="vz-ltable">
+                <thead><tr>
+                  <th>Van</th><th>Rented to</th><th className="num">Rent</th>
+                </tr></thead>
+                <tbody>
+                  {logs.map(l => {
+                    const v = vehById(l.vehicleId);
+                    return (
+                      <tr key={l.id || (l.vehicleId + "_" + d)}>
+                        <td style={{ fontWeight:700 }}>{v.plate || "Van"}</td>
+                        <td>{(l.rentTo && String(l.rentTo).trim()) || <span style={{ color:"var(--muted)" }}>&mdash;</span>}</td>
+                        <td className="num" style={{ color:"#178951", fontWeight:600 }}>{inr(+l.rentAmount || 0)}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+                <tfoot><tr>
+                  <td colSpan={2} style={{ fontWeight:800, borderTop:"2px solid var(--ink)" }}>Total</td>
+                  <td className="num" style={{ fontWeight:800, borderTop:"2px solid var(--ink)", color:"#178951" }}>{inr(total)}</td>
+                </tr></tfoot>
+              </table>
+            </div>
+          )}
       </div>
     </div>
   );
@@ -16597,6 +16647,9 @@ function VibeCRM() {
       {sheet?.type === "vansout" && (
         <VansOutSheet db={db} date={sheet.date} onClose={() => setSheet(null)}
           onOpenOrder={(id) => { setSheet(null); setOpenOrder(id); }} />
+      )}
+      {sheet?.type === "vansrent" && (
+        <VansRentSheet db={db} date={sheet.date} onClose={() => setSheet(null)} />
       )}
       {sheet?.type === "receivables" && (
         <ReceivablesSheet db={db} paidOn={paidOn} perm={perm} onClose={() => setSheet(null)}
