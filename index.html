@@ -12890,6 +12890,20 @@ function VibeCRM() {
      Once they pay, Razorpay calls our webhook and the payment appears here by itself. */
   const [payBusy, setPayBusy] = useState(false);
   const [invAsk, setInvAsk] = useState(null); // "how far did it run?" before an invoice
+  const [killOrder, setKillOrder] = useState(null); // campaign pending delete confirmation
+  // Delete a campaign with an in-app confirm (window.confirm is dead in the app
+  // webview). Same guards as before: payments must be cleared first and a filed
+  // GST period can't be disturbed.
+  const removeOrder = (o) => {
+    if (!o) { setKillOrder(null); return; }
+    const got = db.payments.filter(p => p.orderId === o.id);
+    if (got.length) { setToast("Delete the " + got.length + " payment(s) on this campaign first"); setKillOrder(null); return; }
+    const lockedBill = billsOf(o, vendorOf(o.vendorId)).map(b => filingCovering(db, "gstr1", b.date)).find(Boolean);
+    if (lockedBill) { setToast(filedLockMsg(lockedBill)); setKillOrder(null); return; }
+    drop("orders", o.id);
+    logAudit("Campaign deleted", "order", o.id, (o.no || "") + " · " + (o.title || ""));
+    setKillOrder(null); setOpenOrder(null); setToast("Campaign deleted");
+  };
   const [doc, setDoc] = useState(null);      // generated quotation / invoice image
   const [docBusy, setDocBusy] = useState(false);
   const [payDoc, setPayDoc] = useState(null); // generated payroll report PDF
@@ -14096,14 +14110,7 @@ function VibeCRM() {
         <div className="vz-inline" style={{ marginTop:14 }}>
           <button className="vz-btn alt" onClick={() => { setOpenOrder(null); setSheet({ type:"order", data:o }); }}>Edit</button>
           {(o.docVersions || []).length > 0 && <button className="vz-btn alt" onClick={() => { setOpenOrder(null); setSheet({ type:"docversions", id:o.id }); }}>Documents sent · {(o.docVersions || []).length}</button>}
-          {perm.del && <button className="vz-btn warn" onClick={() => {
-            const got = db.payments.filter(p => p.orderId === o.id);
-            if (got.length) { setToast("Delete the " + got.length + " payment(s) on this campaign first"); return; }
-            const lockedBill = billsOf(o, vendorOf(o.vendorId)).map(b => filingCovering(db, "gstr1", b.date)).find(Boolean);
-            if (lockedBill) { setToast(filedLockMsg(lockedBill)); return; }
-            if (!window.confirm("Delete campaign " + o.no + " (" + o.title + ")? This cannot be undone.")) return;
-            drop("orders", o.id); setOpenOrder(null); setToast("Campaign deleted");
-          }}>Delete</button>}
+          {perm.del && <button className="vz-btn warn" onClick={() => setKillOrder(o)}>Delete campaign</button>}
         </div>
       </Sheet>
     );
@@ -16003,6 +16010,19 @@ function VibeCRM() {
       {toast && <div className="vz-toast">{toast}</div>}
 
       {openOrder && OrderDetail()}
+
+      {killOrder && (
+        <Sheet title="Delete campaign?" onClose={() => setKillOrder(null)}>
+          <div className="vz-card"><div className="vz-meta" style={{ marginTop:0 }}>
+            Delete <b>{killOrder.no || "this campaign"}</b>{killOrder.title ? " · " + killOrder.title : ""}? This cannot be undone.
+            Any payments on it must be removed first, and an invoice already filed to GST can't be disturbed.
+          </div></div>
+          <div className="vz-inline" style={{ marginTop:12 }}>
+            <button className="vz-btn warn" onClick={() => removeOrder(killOrder)}>Delete campaign</button>
+            <button className="vz-btn alt" onClick={() => setKillOrder(null)}>Cancel</button>
+          </div>
+        </Sheet>
+      )}
       {openProof && ProofDetail()}
 
       {sheet?.type === "settings" && Settings()}
