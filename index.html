@@ -13498,41 +13498,52 @@ function VibeCRM() {
   );
 
   const Vendors = () => {
-    const list = db.vendors.filter(v => (v.name + v.cat + v.area).toLowerCase().includes(q.toLowerCase()));
-    const valueOf = (v) => db.orders.filter(o => o.vendorId === v.id).reduce((s, o) => s + orderMath(o).total, 0);
-    const top = db.vendors.length ? db.vendors.reduce((best, v) => (valueOf(v) > valueOf(best) ? v : best), db.vendors[0]) : null;
-    const runningCount = db.orders.filter(o => o.stage === "Running").length;
+    const list = db.vendors.filter(v => ((v.name || "") + (v.cat || "") + (v.area || "") + (v.gst || "") + (v.person || "") + (v.phone || "") + (v.email || "") + (v.state || "")).toLowerCase().includes(q.toLowerCase()));
+    const cntOrders = (v) => db.orders.filter(o => o.vendorId === v.id).length;
+    const totalCampaigns = list.reduce((s, v) => s + cntOrders(v), 0);
+    const exportClients = () => {
+      const rows = [["#", "Client", "Contact person", "Phone", "Email", "Address", "State", "GSTIN", "Category", "Campaigns"]];
+      list.forEach((v, i) => rows.push([i + 1, v.name || "", v.person || "", v.phone || "", v.email || "", v.area || "", v.state || "", v.gst || "", v.cat || "", cntOrders(v)]));
+      downloadCsv("clients-" + today() + ".csv", rows);
+    };
     return (
       <>
-        {db.vendors.length > 0 && (
-          <div className="vz-grid" style={{ marginBottom:10 }}>
-            <IconStat icon="vendor" label="Clients" value={db.vendors.length} sub="on file" />
-            <IconStat icon="order" c="orange" label="Running" value={runningCount} sub="campaigns right now" />
-            <IconStat icon="wallet" c="green" label="Total value" value={inr(db.orders.reduce((s, o) => s + orderMath(o).total, 0))} sub="all campaigns" />
-            {top && <IconStat icon="trendUp" c="blue" label="Top client" value={top.name} sub={inr(valueOf(top))} />}
+        <div className="vz-row" style={{ alignItems:"center", margin:"0 2px 10px", gap:8 }}>
+          <div className="vz-eyebrow" style={{ margin:0 }}>{db.vendors.length} client{db.vendors.length === 1 ? "" : "s"} on file</div>
+          {db.vendors.length > 0 && <button className="vz-chip c-green" onClick={exportClients}>⬇ Export Excel</button>}
+        </div>
+        <input className="vz-search" placeholder="Search clients — name, GST, phone, email…" value={q} onChange={e => setQ(e.target.value)} />
+        {list.length === 0 && <Empty head="No clients yet" sub="Add the shops you run campaigns for." />}
+        {list.length > 0 && (
+          <div className="vz-card" style={{ padding:0, overflowX:"auto" }}>
+            <table className="vz-ltable">
+              <thead><tr>
+                <th className="num">#</th><th>Client</th><th>Contact person</th><th>Phone</th><th>Email</th>
+                <th>Address</th><th>State</th><th>GSTIN</th><th>Category</th><th className="num">Campaigns</th>
+              </tr></thead>
+              <tbody>
+                {list.map((v, i) => (
+                  <tr key={v.id}>
+                    <td className="num" style={{ color:"#5A6579" }}>{i + 1}</td>
+                    <td style={{ fontWeight:600, whiteSpace:"nowrap", cursor:"pointer" }} onClick={() => setSheet({ type:"vendor", data:v })}>{v.name}</td>
+                    <td style={{ whiteSpace:"nowrap" }}>{v.person || "—"}</td>
+                    <td style={{ whiteSpace:"nowrap" }}>{v.phone || "—"}</td>
+                    <td style={{ whiteSpace:"nowrap", color:"#5A6579" }}>{v.email || "—"}</td>
+                    <td style={{ minWidth:200, color:"#5A6579" }}>{v.area || "—"}</td>
+                    <td style={{ whiteSpace:"nowrap", color:"#5A6579" }}>{v.state || "—"}</td>
+                    <td style={{ whiteSpace:"nowrap", fontFamily:"var(--mono)", fontSize:12 }}>{v.gst || "—"}</td>
+                    <td style={{ whiteSpace:"nowrap" }}>{v.cat ? <span className="vz-chip c-blue">{v.cat}</span> : "—"}</td>
+                    <td className="num">{cntOrders(v)}</td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot><tr>
+                <td colSpan={9} style={{ fontWeight:800, borderTop:"2px solid var(--ink)" }}>Total · {list.length} client{list.length === 1 ? "" : "s"}</td>
+                <td className="num" style={{ fontWeight:800, borderTop:"2px solid var(--ink)" }}>{totalCampaigns}</td>
+              </tr></tfoot>
+            </table>
           </div>
         )}
-        <input className="vz-search" placeholder="Search clients" value={q} onChange={e => setQ(e.target.value)} />
-        {list.length === 0 && <Empty head="No clients yet" sub="Add the shops you run campaigns for." />}
-        <div className="vz-cards">{list.map(v => {
-          const orders = db.orders.filter(o => o.vendorId === v.id);
-          const value = orders.reduce((s, o) => s + orderMath(o).total, 0);
-          return (
-            <button className="vz-card vz-tapcard" key={v.id} onClick={() => setSheet({ type:"vendor", data:v })}>
-              <div className="vz-row">
-                <div>
-                  <div className="vz-title">{v.name}</div>
-                  <div className="vz-meta">{v.person ? v.person + " · " : ""}{v.phone}{v.email ? <><br />{v.email}</> : null}<br />{v.area}</div>
-                </div>
-                <div style={{ textAlign:"right" }}>
-                  <Chip c="c-blue">{v.cat}</Chip>
-                  <div className="vz-meta" style={{ marginTop:6 }}>{orders.length} campaigns</div>
-                  <div className="vz-money" style={{ fontSize:13 }}>{inr(value)}</div>
-                </div>
-              </div>
-            </button>
-          );
-        })}</div>
       </>
     );
   };
