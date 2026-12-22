@@ -7996,12 +7996,12 @@ function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
         const tiles = [
           { label:"On the road", value:onRoad, was:P.single ? "vans out today" : (vanWord + " on campaigns"), icon:"fleet", go:() => (P.single && onSheet) ? onSheet({ type:"vansout", date: P.from }) : (onGo && onGo("daysheet")) },
           perm.money && { label:"On rent", value:inr(rentAmt), was:rentCount + " " + vanWord, icon:"wallet", go:() => (P.single && onSheet) ? onSheet({ type:"vansrent", date: P.from }) : (onGo && onGo("daysheet")) },
-          { label:"Clients served", value:clientsServed, was:"vans ran " + dayWord, icon:"vendor", go:() => onGo && onGo("vendors") },
-          perm.money && { label:"Collections", value:inr(fig.collected), icon:"money", delta:mkDelta(fig.collected, prevCollected), was:prevCollected ? "was " + inr(prevCollected) : "received " + dayWord, go:() => onGo && onGo("money") },
-          perm.money && { label:"Expenses", value:inr(expenses), icon:"trendDown", delta:mkDelta(expenses, prevExpenses, true), was:prevExpenses ? "was " + inr(prevExpenses) : (fig.spend.length + " " + dayWord), go:() => onGo && onGo("money") },
-          perm.money && { label:"Net cash flow", value:inr(fig.collected - expenses), icon:"trendUp", delta:mkDelta(fig.collected - expenses, prevCollected - prevExpenses), was:"money in \u2212 out", go:() => onGo && onGo("money") },
+          { label:"Clients served", value:clientsServed, was:"vans ran " + dayWord, icon:"vendor", go:() => onSheet ? onSheet({ type:"clientsserved", from:P.from, to:P.to, label:P.label }) : (onGo && onGo("vendors")) },
+          perm.money && { label:"Collections", value:inr(fig.collected), icon:"money", delta:mkDelta(fig.collected, prevCollected), was:prevCollected ? "was " + inr(prevCollected) : "received " + dayWord, go:() => onSheet ? onSheet({ type:"collections", from:P.from, to:P.to, label:P.label }) : (onGo && onGo("money")) },
+          perm.money && { label:"Expenses", value:inr(expenses), icon:"trendDown", delta:mkDelta(expenses, prevExpenses, true), was:prevExpenses ? "was " + inr(prevExpenses) : (fig.spend.length + " " + dayWord), go:() => onSheet ? onSheet({ type:"expensespop", from:P.from, to:P.to, label:P.label }) : (onGo && onGo("money")) },
+          perm.money && { label:"Net cash flow", value:inr(fig.collected - expenses), icon:"trendUp", delta:mkDelta(fig.collected - expenses, prevCollected - prevExpenses), was:"money in \u2212 out", go:() => onSheet ? onSheet({ type:"netcash", from:P.from, to:P.to, label:P.label }) : (onGo && onGo("money")) },
           perm.money && { label:"Receivables due", value:inr(rec.total), icon:"calendar", was:"owed now", go:() => onSheet && onSheet({ type:"receivables" }) },
-          (perm.leadsAll || perm.money) && { label:"New leads", value:newLeads, was:"added " + dayWord, icon:"user", go:() => onGo && onGo("leads") },
+          (perm.leadsAll || perm.money) && { label:"New leads", value:newLeads, was:"added " + dayWord, icon:"user", go:() => onSheet ? onSheet({ type:"newleads", from:P.from, to:P.to, label:P.label }) : (onGo && onGo("leads")) },
         ].filter(Boolean);
         return (
           <div className={"vz-kpis" + ((perm.money || perm.leadsAll) ? " rowall" : "")}>
@@ -8765,6 +8765,196 @@ function VansRentSheet({ db, date, onClose }) {
           )}
       </div>
     </div>
+  );
+}
+
+/* Shared shell for the dashboard tile pop-ups — a centered modal card over a dim
+   backdrop, title + Close, matching the on-the-road / on-rent pop-ups. */
+function PopSheet({ title, sub, maxWidth, onClose, children }) {
+  return (
+    <div className="vz-scrim" onClick={onClose}>
+      <div className="vz-sheet" style={{ maxWidth: maxWidth || 720 }} onClick={(e) => e.stopPropagation()}>
+        <div className="vz-sheethd">
+          <h3 style={{ flex:1 }}>{title}</h3>
+          <button className="vz-backbtn" onClick={onClose} aria-label="Close">{"\u2715 Close"}</button>
+        </div>
+        {sub ? <div className="vz-meta" style={{ marginTop:0, marginBottom:8 }}>{sub}</div> : null}
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/* "Clients served" — the distinct clients whose vans ran in the period, with the
+   vans and campaigns that ran for them. Read-only. */
+function ClientsServedSheet({ db, from, to, label, onOpenOrder, onClose }) {
+  const inR = (s) => { const x = String(s || "").slice(0, 10); return !!x && x >= from && x <= to; };
+  const vehPlate = (id) => ((db.vehicles || []).find(v => v.id === id) || {}).plate || "";
+  const clientName = (id) => ((db.vendors || []).find(c => c.id === id) || {}).name || "";
+  const orderById = (id) => (db.orders || []).find(o => o.id === id);
+  const logs = (db.kmLogs || []).filter(x => x.out && x.mode !== "rent" && x.clientId && inR(x.date));
+  const byClient = {};
+  logs.forEach(l => { const g = (byClient[l.clientId] = byClient[l.clientId] || { vans:new Set(), orders:new Set() }); if (l.vehicleId) g.vans.add(l.vehicleId); if (l.orderId) g.orders.add(l.orderId); });
+  const rows = Object.keys(byClient).map(cid => ({ cid, vans:[...byClient[cid].vans], orders:[...byClient[cid].orders].map(orderById).filter(Boolean) }))
+    .sort((a, b) => clientName(a.cid).localeCompare(clientName(b.cid)));
+  return (
+    <PopSheet title={"Clients served \u00B7 " + rows.length} maxWidth={760} onClose={onClose}
+      sub={(label ? label + " \u00B7 " : "") + rows.length + " client" + (rows.length === 1 ? "" : "s") + " whose vans ran."}>
+      {rows.length === 0
+        ? <div className="vz-card"><div className="vz-meta">No clients served in this period.</div></div>
+        : (
+          <div className="vz-card" style={{ padding:0, overflowX:"auto" }}>
+            <table className="vz-ltable">
+              <thead><tr><th>Client</th><th>Van(s)</th><th>Campaign(s)</th></tr></thead>
+              <tbody>
+                {rows.map(r => {
+                  const one = r.orders.length === 1 ? r.orders[0] : null;
+                  return (
+                    <tr key={r.cid} onClick={one ? () => onOpenOrder && onOpenOrder(one.id) : undefined} style={one ? { cursor:"pointer" } : undefined}>
+                      <td style={{ fontWeight:700 }}>{clientName(r.cid) || "Client"}</td>
+                      <td>{r.vans.map(vehPlate).filter(Boolean).join(", ") || "\u2014"}</td>
+                      <td style={r.orders.length ? { color:"#2C6FD1", fontWeight:600 } : { color:"var(--muted)" }}>{r.orders.length ? r.orders.map(o => o.title || "Campaign").join(", ") : "ad-hoc"}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+    </PopSheet>
+  );
+}
+
+/* "Collections" — every payment received in the period. */
+function CollectionsSheet({ db, from, to, label, onOpenOrder, onClose }) {
+  const inR = (s) => { const x = String(s || "").slice(0, 10); return !!x && x >= from && x <= to; };
+  const orderById = (id) => (db.orders || []).find(o => o.id === id);
+  const clientName = (id) => ((db.vendors || []).find(c => c.id === id) || {}).name || "";
+  const rows = (db.payments || []).filter(p => inR(p.date)).sort((a, b) => String(b.date).localeCompare(String(a.date)));
+  const total = rows.reduce((s, p) => s + (+p.amount || 0), 0);
+  return (
+    <PopSheet title={"Collections \u00B7 " + inr(total)} maxWidth={820} onClose={onClose}
+      sub={(label ? label + " \u00B7 " : "") + rows.length + " payment" + (rows.length === 1 ? "" : "s") + " received."}>
+      {rows.length === 0
+        ? <div className="vz-card"><div className="vz-meta">No payments received in this period.</div></div>
+        : (
+          <div className="vz-card" style={{ padding:0, overflowX:"auto" }}>
+            <table className="vz-ltable">
+              <thead><tr><th>Date</th><th>For</th><th>Mode</th><th className="num">Amount</th></tr></thead>
+              <tbody>
+                {rows.map(p => {
+                  const o = p.orderId ? orderById(p.orderId) : null;
+                  const forTxt = o ? ((o.title || "Campaign") + (o.vendorId ? " \u00B7 " + clientName(o.vendorId) : "")) : (p.note || (p.ledgerIncome ? "Other income" : "\u2014"));
+                  return (
+                    <tr key={p.id || (p.date + "_" + p.amount)} onClick={o ? () => onOpenOrder && onOpenOrder(o.id) : undefined} style={o ? { cursor:"pointer" } : undefined}>
+                      <td style={{ whiteSpace:"nowrap" }}>{dmy(String(p.date).slice(0, 10))}</td>
+                      <td style={o ? { color:"#2C6FD1", fontWeight:600 } : undefined}>{forTxt}</td>
+                      <td style={{ whiteSpace:"nowrap" }}>{(p.mode || "\u2014") + (p.kind ? " \u00B7 " + p.kind : "")}</td>
+                      <td className="num" style={{ color:"#178951", fontWeight:600 }}>{inr(+p.amount || 0)}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+              <tfoot><tr>
+                <td colSpan={3} style={{ fontWeight:800, borderTop:"2px solid var(--ink)" }}>Total</td>
+                <td className="num" style={{ fontWeight:800, borderTop:"2px solid var(--ink)", color:"#178951" }}>{inr(total)}</td>
+              </tr></tfoot>
+            </table>
+          </div>
+        )}
+    </PopSheet>
+  );
+}
+
+/* "Expenses" — every expense in the period. */
+function ExpensesPopSheet({ db, from, to, label, onClose }) {
+  const inR = (s) => { const x = String(s || "").slice(0, 10); return !!x && x >= from && x <= to; };
+  const rows = (db.expenses || []).filter(e => inR(e.date)).sort((a, b) => String(b.date).localeCompare(String(a.date)));
+  const total = rows.reduce((s, e) => s + (+e.amount || 0), 0);
+  return (
+    <PopSheet title={"Expenses \u00B7 " + inr(total)} maxWidth={820} onClose={onClose}
+      sub={(label ? label + " \u00B7 " : "") + rows.length + " expense" + (rows.length === 1 ? "" : "s") + "."}>
+      {rows.length === 0
+        ? <div className="vz-card"><div className="vz-meta">No expenses in this period.</div></div>
+        : (
+          <div className="vz-card" style={{ padding:0, overflowX:"auto" }}>
+            <table className="vz-ltable">
+              <thead><tr><th>Date</th><th>Category</th><th>Note</th><th className="num">Amount</th></tr></thead>
+              <tbody>
+                {rows.map(e => (
+                  <tr key={e.id || (e.date + "_" + e.amount)}>
+                    <td style={{ whiteSpace:"nowrap" }}>{dmy(String(e.date).slice(0, 10))}</td>
+                    <td style={{ fontWeight:600 }}>{e.cat || "Other"}</td>
+                    <td>{e.note || "\u2014"}</td>
+                    <td className="num" style={{ color:"#E5484D", fontWeight:600 }}>{inr(+e.amount || 0)}</td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot><tr>
+                <td colSpan={3} style={{ fontWeight:800, borderTop:"2px solid var(--ink)" }}>Total</td>
+                <td className="num" style={{ fontWeight:800, borderTop:"2px solid var(--ink)", color:"#E5484D" }}>{inr(total)}</td>
+              </tr></tfoot>
+            </table>
+          </div>
+        )}
+    </PopSheet>
+  );
+}
+
+/* "Net cash flow" — money in vs money out for the period. */
+function NetCashSheet({ db, from, to, label, onClose }) {
+  const inR = (s) => { const x = String(s || "").slice(0, 10); return !!x && x >= from && x <= to; };
+  const cin = (db.payments || []).filter(p => inR(p.date)).reduce((s, p) => s + (+p.amount || 0), 0);
+  const cout = (db.expenses || []).filter(e => inR(e.date)).reduce((s, e) => s + (+e.amount || 0), 0);
+  const net = cin - cout;
+  return (
+    <PopSheet title={"Net cash flow \u00B7 " + inr(net)} maxWidth={560} onClose={onClose}
+      sub={(label ? label + " \u00B7 " : "") + "money in minus money out."}>
+      <div className="vz-card" style={{ padding:0, overflowX:"auto" }}>
+        <table className="vz-ltable">
+          <tbody>
+            <tr><td>Money in (collections)</td><td className="num" style={{ color:"#178951", fontWeight:600 }}>{inr(cin)}</td></tr>
+            <tr><td>Money out (expenses)</td><td className="num" style={{ color:"#E5484D", fontWeight:600 }}>{inr(cout)}</td></tr>
+          </tbody>
+          <tfoot><tr>
+            <td style={{ fontWeight:800, borderTop:"2px solid var(--ink)" }}>Net cash flow</td>
+            <td className="num" style={{ fontWeight:800, borderTop:"2px solid var(--ink)", color: net >= 0 ? "#178951" : "#E5484D" }}>{inr(net)}</td>
+          </tr></tfoot>
+        </table>
+      </div>
+    </PopSheet>
+  );
+}
+
+/* "New leads" — leads added in the period. */
+function NewLeadsSheet({ db, from, to, label, onClose }) {
+  const inR = (s) => { const x = String(s || "").slice(0, 10); return !!x && x >= from && x <= to; };
+  const nm = (l) => (l.company || l.person) || "\u2014";
+  const rows = (db.leads || []).filter(l => inR(l.created)).sort((a, b) => String(b.created).localeCompare(String(a.created)));
+  return (
+    <PopSheet title={"New leads \u00B7 " + rows.length} maxWidth={820} onClose={onClose}
+      sub={(label ? label + " \u00B7 " : "") + rows.length + " lead" + (rows.length === 1 ? "" : "s") + " added."}>
+      {rows.length === 0
+        ? <div className="vz-card"><div className="vz-meta">No new leads in this period.</div></div>
+        : (
+          <div className="vz-card" style={{ padding:0, overflowX:"auto" }}>
+            <table className="vz-ltable">
+              <thead><tr><th>Added</th><th>Name</th><th>Phone</th><th>Source</th><th>Owner</th></tr></thead>
+              <tbody>
+                {rows.map(l => (
+                  <tr key={l.id || (l.created + "_" + nm(l))}>
+                    <td style={{ whiteSpace:"nowrap" }}>{dmy(localDay(l.created))}</td>
+                    <td style={{ fontWeight:700 }}>{nm(l)}</td>
+                    <td style={{ whiteSpace:"nowrap" }}>{l.phone || "\u2014"}</td>
+                    <td>{l.source || "\u2014"}</td>
+                    <td>{l.ownerName || <span style={{ color:"var(--muted)" }}>Unassigned</span>}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+    </PopSheet>
   );
 }
 
@@ -16650,6 +16840,23 @@ function VibeCRM() {
       )}
       {sheet?.type === "vansrent" && (
         <VansRentSheet db={db} date={sheet.date} onClose={() => setSheet(null)} />
+      )}
+      {sheet?.type === "clientsserved" && (
+        <ClientsServedSheet db={db} from={sheet.from} to={sheet.to} label={sheet.label}
+          onOpenOrder={(id) => { setSheet(null); setOpenOrder(id); }} onClose={() => setSheet(null)} />
+      )}
+      {sheet?.type === "collections" && (
+        <CollectionsSheet db={db} from={sheet.from} to={sheet.to} label={sheet.label}
+          onOpenOrder={(id) => { setSheet(null); setOpenOrder(id); }} onClose={() => setSheet(null)} />
+      )}
+      {sheet?.type === "expensespop" && (
+        <ExpensesPopSheet db={db} from={sheet.from} to={sheet.to} label={sheet.label} onClose={() => setSheet(null)} />
+      )}
+      {sheet?.type === "netcash" && (
+        <NetCashSheet db={db} from={sheet.from} to={sheet.to} label={sheet.label} onClose={() => setSheet(null)} />
+      )}
+      {sheet?.type === "newleads" && (
+        <NewLeadsSheet db={db} from={sheet.from} to={sheet.to} label={sheet.label} onClose={() => setSheet(null)} />
       )}
       {sheet?.type === "receivables" && (
         <ReceivablesSheet db={db} paidOn={paidOn} perm={perm} onClose={() => setSheet(null)}
