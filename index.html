@@ -12552,6 +12552,15 @@ function VibeCRM() {
         vendors: (d.vendors || []).filter(v => v.id !== dupId).map(v => (v.id === survId ? filled : v)),
         orders: (d.orders || []).map(o => (o.vendorId === dupId ? { ...o, vendorId: survId, updatedAt: stamp } : o)),
         followups: (d.followups || []).map(fu => (fu.vendorId === dupId ? { ...fu, vendorId: survId, updatedAt: stamp } : fu)),
+        payments: (d.payments || []).map(p => (p.vendorId === dupId ? { ...p, vendorId: survId, updatedAt: stamp } : p)),
+        custDocs: (d.custDocs || []).map(cd => (cd.vendorId === dupId ? { ...cd, vendorId: survId, updatedAt: stamp } : cd)),
+        leads: (d.leads || []).map(l => {
+          if (l.vendorId !== dupId && l.clientId !== dupId) return l;
+          const nl = { ...l, updatedAt: stamp };
+          if (l.vendorId === dupId) nl.vendorId = survId;
+          if (l.clientId === dupId) nl.clientId = survId;
+          return nl;
+        }),
         tombstones: [...(d.tombstones || []).filter(t => !(t.key === "vendors" && t.id === dupId)),
                      { key: "vendors", id: dupId, updatedAt: stamp }].slice(-500),
       };
@@ -12990,6 +12999,7 @@ function VibeCRM() {
   const [payBusy, setPayBusy] = useState(false);
   const [invAsk, setInvAsk] = useState(null); // "how far did it run?" before an invoice
   const [killOrder, setKillOrder] = useState(null); // campaign pending delete confirmation
+  const [killClient, setKillClient] = useState(null); // client pending delete confirmation (id)
   // Delete a campaign with an in-app confirm (window.confirm is dead in the app
   // webview). Same guards as before: payments must be cleared first and a filed
   // GST period can't be disturbed.
@@ -13625,6 +13635,29 @@ function VibeCRM() {
     const list = db.vendors.filter(v => ((v.name || "") + (v.cat || "") + (v.area || "") + (v.gst || "") + (v.person || "") + (v.phone || "") + (v.email || "") + (v.state || "")).toLowerCase().includes(q.toLowerCase()));
     const cntOrders = (v) => db.orders.filter(o => o.vendorId === v.id).length;
     const totalCampaigns = list.reduce((s, v) => s + cntOrders(v), 0);
+    // Spot clients entered more than once — same name (ignoring case/spacing),
+    // phone or GSTIN — so they can be folded into one. Only shown to users who
+    // may merge.
+    const dupeGroups = perm.del ? (() => {
+      const nm = (s) => String(s || "").toLowerCase().replace(/\s+/g, " ").trim();
+      const dg = (s) => String(s || "").replace(/\D/g, "");
+      const gn = (s) => String(s || "").toUpperCase().replace(/\s+/g, "").trim();
+      const keyOf = (v) => "n:" + nm(v.name);
+      const by = {};
+      (db.vendors || []).forEach(v => { if (!nm(v.name)) return; (by[keyOf(v)] = by[keyOf(v)] || []).push(v); });
+      // also group by phone / GSTIN so differently-typed names still get caught
+      const extra = {};
+      (db.vendors || []).forEach(v => { const k = dg(v.phone) ? "p:" + dg(v.phone) : (gn(v.gst) ? "g:" + gn(v.gst) : ""); if (k) (extra[k] = extra[k] || []).push(v); });
+      const seen = new Set();
+      const groups = [];
+      [...Object.values(by), ...Object.values(extra)].forEach(g => {
+        if (g.length < 2) return;
+        const sig = g.map(v => v.id).sort().join("|");
+        if (seen.has(sig)) return; seen.add(sig);
+        groups.push(g);
+      });
+      return groups;
+    })() : [];
     const exportClients = () => {
       const rows = [["#", "Client", "Contact person", "Phone", "Email", "Address", "State", "GSTIN", "Category", "Campaigns"]];
       list.forEach((v, i) => rows.push([i + 1, v.name || "", v.person || "", v.phone || "", v.email || "", v.area || "", v.state || "", v.gst || "", v.cat || "", cntOrders(v)]));
@@ -13637,6 +13670,25 @@ function VibeCRM() {
           {db.vendors.length > 0 && <button className="vz-chip c-green" onClick={exportClients}>⬇ Export Excel</button>}
         </div>
         <input className="vz-search" placeholder="Search clients — name, GST, phone, email…" value={q} onChange={e => setQ(e.target.value)} />
+        {dupeGroups.length > 0 && (
+          <div className="vz-card" style={{ borderColor:"#F2C9C9", background:"#FFF6F6", marginBottom:10 }}>
+            <div className="vz-title">⚠ {dupeGroups.length} possible duplicate client{dupeGroups.length === 1 ? "" : "s"}</div>
+            <div className="vz-meta" style={{ marginBottom:6 }}>The same client is on file more than once. Merge each set into one — campaigns, payments, follow-ups and documents move across, nothing is lost.</div>
+            {dupeGroups.map((g, gi) => {
+              const dup = g.slice().sort((a, b) => cntOrders(a) - cntOrders(b))[0];
+              const camps = g.reduce((s, v) => s + cntOrders(v), 0);
+              return (
+                <div key={gi} className="vz-row" style={{ alignItems:"center", padding:"6px 0", borderTop: gi ? "1px solid #F0D5D5" : "none" }}>
+                  <div style={{ minWidth:0 }}>
+                    <b>{g[0].name}</b>
+                    <div className="vz-meta">{g.length} records · {camps} campaign{camps === 1 ? "" : "s"}</div>
+                  </div>
+                  <button className="vz-chip c-orange" onClick={() => setSheet({ type:"mergecustomer", data: dup })}>Merge</button>
+                </div>
+              );
+            })}
+          </div>
+        )}
         {list.length === 0 && <Empty head="No clients yet" sub="Add the shops you run campaigns for." />}
         {list.length > 0 && (
           <div className="vz-card" style={{ padding:0, overflowX:"auto" }}>
@@ -16126,6 +16178,20 @@ function VibeCRM() {
           </div>
         </Sheet>
       )}
+      {killClient && (() => {
+        const cn = (db.vendors.find(x => x.id === killClient) || {}).name || "this client";
+        return (
+          <Sheet title="Delete client?" onClose={() => setKillClient(null)}>
+            <div className="vz-card"><div className="vz-meta" style={{ marginTop:0 }}>
+              Delete <b>{cn}</b>? It moves to Trash and can be restored for 30 days.
+            </div></div>
+            <div className="vz-inline" style={{ marginTop:12 }}>
+              <button className="vz-btn warn" onClick={() => { drop("vendors", killClient); logAudit("Client deleted", "vendor", killClient, cn); setKillClient(null); setSheet(null); setToast("Client deleted"); }}>Delete client</button>
+              <button className="vz-btn alt" onClick={() => setKillClient(null)}>Cancel</button>
+            </div>
+          </Sheet>
+        );
+      })()}
       {openProof && ProofDetail()}
 
       {sheet?.type === "settings" && Settings()}
@@ -16473,7 +16539,7 @@ function VibeCRM() {
           onSave={(f) => doRenew(sheet.data, f)} />
       )}
       {sheet?.type === "vendor" && (
-        <VendorForm init={sheet.data} canDel={perm.del} docs={db.custDocs}
+        <VendorForm init={sheet.data} canDel={perm.danger} docs={db.custDocs}
           canSeeMoney={perm.money} inr={inr}
           onOpenOrder={(id) => { setSheet(null); setOpenOrder(id); }}
           orders={(() => {
@@ -16496,6 +16562,20 @@ function VibeCRM() {
           onClose={() => setSheet(null)}
           onSave={(x) => {
             const isNew = !sheet.data;
+            // Don't let the same client go on file twice. A new record that matches
+            // an existing one by name, phone or GSTIN is refused with a message
+            // naming the one already there — merge is for folding together any that
+            // slipped through before this check.
+            if (isNew) {
+              const nm = (s) => String(s || "").toLowerCase().replace(/\s+/g, " ").trim();
+              const dg = (s) => String(s || "").replace(/\D/g, "");
+              const gn = (s) => String(s || "").toUpperCase().replace(/\s+/g, "").trim();
+              const exists = (db.vendors || []).find(v =>
+                (nm(x.name) && nm(v.name) === nm(x.name)) ||
+                (dg(x.phone) && dg(v.phone) === dg(x.phone)) ||
+                (gn(x.gst) && gn(v.gst) === gn(x.gst)));
+              if (exists) { setToast('A client "' + exists.name + '" already exists — open that one instead of adding it again'); return; }
+            }
             // New client records carry who added them and when, so the Sales
             // screen can count this month's clients and those from the team.
             const rec = isNew ? { ...x, created: x.created || new Date().toISOString(), addedBy: x.addedBy || meId.name, addedByEmail: x.addedByEmail || meId.email } : x;
@@ -16504,10 +16584,8 @@ function VibeCRM() {
           }}
           onMerge={perm.del && db.vendors.length > 1 ? ((dup) => setSheet({ type:"mergecustomer", data: dup })) : null}
           onDelete={(id) => {
-            if (db.orders.some(o => o.vendorId === id)) { setToast("This customer has campaigns — merge it into another customer, or delete those campaigns first"); return; }
-            const vn = (db.vendors.find(x => x.id === id) || {}).name || "this customer";
-            if (!window.confirm("Delete " + vn + "? This cannot be undone.")) return;
-            drop("vendors", id); setSheet(null); setToast("Customer deleted");
+            if (db.orders.some(o => o.vendorId === id)) { setToast("This client has campaigns — merge it into another client, or delete those campaigns first"); return; }
+            setSheet(null); setKillClient(id);
           }} />
       )}
       {sheet?.type === "mergecustomer" && (
