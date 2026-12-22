@@ -1725,7 +1725,7 @@ const docPages = async ({ kind, s, v, o, m }) => {
 
   h2.fillStyle = DOC_ORANGE; F2("800", 19); h2.fillText("BANK DETAILS", M, y2); y2 += 16;
   [["Bank name", s.bankName], ["Account holder", s.bankHolder], ["Account number", s.bankAcNo],
-   ["IFSC", s.bankIFSC], ["Branch", s.bankBranch], ["Account type", s.bankAcType]]
+   ["IFSC", s.bankIFSC], ["Branch", s.bankBranch], ["Account type", s.bankAcType], ["SWIFT", s.bankSwift]]
     .filter(r => r[1]).forEach((r, i) => {
       const hh = 42;
       h2.fillStyle = i % 2 ? "#FAFBFC" : "#F2F3F5"; h2.fillRect(M, y2, RIGHT - M, hh);
@@ -1801,7 +1801,7 @@ const inrWords = (amount) => {
 /* Vibe Marketing's own bank accounts for invoices/quotations. Stored as
    settings.bankAccounts (an array of accounts, one marked default). Older data
    kept a single account in flat settings fields, so fall back to that. */
-const BANK_FIELDS = ["bankName", "bankHolder", "bankAcNo", "bankIFSC", "bankBranch", "bankAcType"];
+const BANK_FIELDS = ["bankName", "bankHolder", "bankAcNo", "bankIFSC", "bankBranch", "bankAcType", "bankSwift"];
 const bankAccountsOf = (s) => {
   const list = (s && Array.isArray(s.bankAccounts)) ? s.bankAccounts : [];
   if (list.length) return list;
@@ -2083,7 +2083,7 @@ const taxInvoicePages = async ({ s, v, o, m }) => {
   T("Company's Bank Details", RX + 14, signTop + 30, { w:"800", size:17, color:DOC_ORANGE });
   let by2 = signTop + 60;
   [["A/c Holder's Name", s.bankHolder || s.company || ""], ["Bank Name", s.bankName], ["A/c No.", s.bankAcNo],
-   ["Branch & IFS Code", [s.bankBranch, s.bankIFSC].filter(Boolean).join(" & ")]]
+   ["Branch & IFS Code", [s.bankBranch, s.bankIFSC].filter(Boolean).join(" & ")], ["SWIFT Code", s.bankSwift]]
     .filter(r => r[1]).forEach(r => {
       T(r[0], RX + 14, by2, { size:17, color:DOC_MUTE });
       T(": " + r[1], RX + 200, by2, { w:"700", size:fit(": " + r[1], X1 - RX - 214, 18) });
@@ -3041,7 +3041,7 @@ const F = ({ label, children }) => (<div className="vz-f"><label>{label}</label>
 /* Manage Vibe Marketing's own bank accounts (for invoices). A real component so
    it can hold its own edit state — Settings is called as a function and can't.
    onSave is given the new accounts array; the parent stores it in settings. */
-const BLANK_BANK = () => ({ id: uid(), label: "", bankName: "", bankHolder: "", bankAcNo: "", bankIFSC: "", bankBranch: "", bankAcType: "", isDefault: false });
+const BLANK_BANK = () => ({ id: uid(), label: "", bankName: "", bankHolder: "", bankAcNo: "", bankIFSC: "", bankBranch: "", bankAcType: "", bankSwift: "", isDefault: false });
 function BankAccounts({ accounts, onSave }) {
   const list = accounts || [];
   const [editing, setEditing] = useState(null);
@@ -3093,10 +3093,11 @@ function BankAccounts({ accounts, onSave }) {
         </div>
         <div className="vz-2">
           <F label="Account type"><input value={editing.bankAcType} onChange={u("bankAcType")} placeholder="Current / Savings" /></F>
-          <div className="vz-tog" style={{ marginTop: 22 }}>
-            <p>Default for invoices<small>Used unless another is picked</small></p>
-            <Toggle on={editing.isDefault} onChange={v => setEditing({ ...editing, isDefault: v })} />
-          </div>
+          <F label="SWIFT code (overseas only)"><input value={editing.bankSwift || ""} onChange={e => setEditing({ ...editing, bankSwift: e.target.value.toUpperCase() })} style={{ textTransform: "uppercase" }} placeholder="IDFBINBBMUM" /></F>
+        </div>
+        <div className="vz-tog" style={{ marginTop: 4, marginBottom: 8 }}>
+          <p>Default for invoices<small>Used unless another is picked</small></p>
+          <Toggle on={editing.isDefault} onChange={v => setEditing({ ...editing, isDefault: v })} />
         </div>
         <div className="vz-inline" style={{ marginTop: 4 }}>
           <button className="vz-btn" style={{ maxWidth: 200 }} onClick={save}>Save account</button>
