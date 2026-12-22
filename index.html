@@ -1393,7 +1393,10 @@ const termsForOrder = (s, o) => {
   const amtMode = o && o.advanceMode === "amount";
   const pct = advanceRate(o);
   const advAmt = amtMode ? orderMath(o).advance : 0;
-  return String(s.invTerms || "").split("\n").map(t => t.trim()).filter(Boolean).map(line => {
+  const noGst = !!(o && o.gst === false);
+  return String(s.invTerms || "").split("\n").map(t => t.trim()).filter(Boolean)
+    .filter(line => !(noGst && /^1[.)]/.test(line)))  // drop the "rates exclusive of GST" term on a no-GST bill
+    .map(line => {
     if (!/^2[.)]/.test(line)) return (o && o.igst) ? line.replace(/\(9% CGST \+ 9% SGST\)/, "(IGST)") : line;
     if (amtMode) {
       if (advAmt <= 0) return "2. No advance is required for this campaign. The full amount is due on or before the last day of the campaign.";
@@ -1845,7 +1848,7 @@ const taxInvoicePages = async ({ s, v, o, m }) => {
     const lw = 400, lh = Math.round(lw * logo.height / logo.width);
     g.drawImage(logo, X0, 40, lw, lh);
   } else T((s.company || "Vibe Marketing").toUpperCase(), X0, 86, { w:"800", size:34 });
-  T(gstOn ? "TAX INVOICE" : "INVOICE", X1, 92, { w:"800", size:46, color:DOC_ORANGE, align:"right" });
+  T(gstOn ? "TAX INVOICE" : "BILL", X1, 92, { w:"800", size:46, color:DOC_ORANGE, align:"right" });
   // a small tag pill under the title
   const pillW = 232, pillH = 28, pillX = X1 - pillW, pillY = 106;
   g.fillStyle = "#F6DFD0"; g.fillRect(pillX, pillY, pillW, pillH);
@@ -1861,7 +1864,7 @@ const taxInvoicePages = async ({ s, v, o, m }) => {
   T(s.company || "Vibe Marketing", X0 + 14, ty, { w:"800", size:26 }); ty += 32;
   g.font = "500 18px " + DOC_FONT;
   [].concat(wrap(s.address || "", LW - 28),
-            s.gstin ? ["GSTIN/UIN: " + s.gstin] : [],
+            (gstOn && s.gstin) ? ["GSTIN/UIN: " + s.gstin] : [],
             ["State Name : " + seller.name + ", Code : " + seller.code],
             CONTACT.email ? ["E-Mail : " + CONTACT.email] : [])
     .forEach(l => { T(l, X0 + 14, ty, { size:18 }); ty += 25; });
@@ -1874,7 +1877,7 @@ const taxInvoicePages = async ({ s, v, o, m }) => {
   g.font = "500 19px " + DOC_FONT;
   [].concat(wrap((v && v.area) || "", LW - 28))
     .filter(Boolean).forEach(l => { T(l, X0 + 14, ty, { size:19 }); ty += 25; });
-  if (v && v.gst) { T("GSTIN/UIN", X0 + 14, ty, { size:19 }); T(": " + v.gst, X0 + 150, ty, { size:19, w:"700" }); ty += 25; }
+  if (gstOn && v && v.gst) { T("GSTIN/UIN", X0 + 14, ty, { size:19 }); T(": " + v.gst, X0 + 150, ty, { size:19, w:"700" }); ty += 25; }
   T("State Name", X0 + 14, ty, { size:19 }); T(": " + buyer.name + ", Code : " + buyer.code, X0 + 150, ty, { size:19 }); ty += 25;
   if (v && v.person) { T("Attn", X0 + 14, ty, { size:19 }); T(": " + v.person, X0 + 150, ty, { size:19 }); ty += 25; }
 
@@ -14217,11 +14220,14 @@ function VibeCRM() {
   /* Raising an invoice asks for the extra kilometres first. They live on the
      campaign's edit screen, and an invoice is exactly the moment they are
      known — leaving it to memory means the running quietly goes unbilled. */
-  const openInvoice = (o) => setInvAsk({ order: o, km: o.outKm ? String(o.outKm) : "" });
+  const openInvoice = (o) => setInvAsk({ order: o, km: o.outKm ? String(o.outKm) : "",
+    withGst: o.gst !== false, bankAcctId: (defaultBankAccount(db.settings) || {}).id || "" });
 
   /* Number the invoice only now, so backing out of the question above doesn't
      burn an invoice number, then build the same two-page PDF as the quotation. */
-  const raiseInvoice = (o, km) => {
+  const raiseInvoice = (o, km, opts = {}) => {
+    const withGst = opts.withGst !== false;   // "without GST" bills the base only, as a BILL
+    const bankAcctId = opts.bankAcctId || o.bankAcctId || "";
     const locked = filingCovering(db, "gstr1", today());
     if (locked) { setToast(filedLockMsg(locked)); setInvAsk(null); return; }
     const v = effVendor(vendorOf(o.vendorId), o);
@@ -14238,7 +14244,7 @@ function VibeCRM() {
     const commitInvNo = () => { setSetting("nextInvNo", invN + 1); setSetting("invSeqFy", invFy); };
     // Re-read the customer at the moment of invoicing: their state and credit
     // terms may have been corrected since the campaign was first raised.
-    let ord = { ...o, outKm: km || 0, igst: isInterstate(v, db.settings) };
+    let ord = { ...o, outKm: km || 0, gst: withGst, bankAcctId, igst: withGst && isInterstate(v, db.settings) };
 
     /* Billed month by month: each raise takes the next unbilled slice and gives
        it its own number, period and due date. The flex and fabrication ride on
@@ -16693,7 +16699,27 @@ function VibeCRM() {
         const km = +invAsk.km || 0;
         const extra = Math.round(rate * km);
         return (
-          <Sheet title="Extra kilometres run" onClose={() => setInvAsk(null)}>
+          <Sheet title="Raise invoice" onClose={() => setInvAsk(null)}>
+            <F label="Invoice type">
+              <div className="vz-seg">
+                <button data-on={invAsk.withGst ? "1" : "0"} onClick={() => setInvAsk({ ...invAsk, withGst: true })}>With GST · tax invoice</button>
+                <button data-on={!invAsk.withGst ? "1" : "0"} onClick={() => setInvAsk({ ...invAsk, withGst: false })}>Without GST · bill</button>
+              </div>
+            </F>
+            <div className="vz-meta" style={{ marginTop:-4, marginBottom:10 }}>
+              {invAsk.withGst
+                ? "A tax invoice — 18% GST (CGST + SGST, or IGST) is added and the GSTIN is shown."
+                : "A plain bill — no GST is charged, so the total is the base amount only and no GSTIN is shown."}
+            </div>
+            {bankAccountsOf(db.settings).length > 1 && (
+              <F label="Bank account to show on this document">
+                <select value={invAsk.bankAcctId} onChange={e => setInvAsk({ ...invAsk, bankAcctId: e.target.value })}>
+                  {bankAccountsOf(db.settings).map(a => (
+                    <option key={a.id} value={a.id}>{(a.label || a.bankName || "Account") + (a.bankAcNo ? " · " + a.bankAcNo : "")}</option>
+                  ))}
+                </select>
+              </F>
+            )}
             <div className="vz-meta" style={{ marginBottom:12 }}>
               Outstation running is charged at {inr(rate)} per kilometre. Enter the total
               extra kilometres for this campaign, or leave it blank if there were none.
@@ -16707,9 +16733,10 @@ function VibeCRM() {
               const v = vendorOf(o.vendorId);
               const monthly = billingOf(o, v) === "monthly";
               const slice = monthly ? nextSlice({ ...o, outKm: km }, v) : null;
+              const oForCalc = { ...o, gst: invAsk.withGst, igst: invAsk.withGst && isInterstate(v, db.settings) };
               const total = monthly
-                ? (slice ? cnMath(o, slice.sub).total : 0)
-                : orderMath({ ...o, outKm: km }).total;
+                ? (slice ? cnMath(oForCalc, slice.sub).total : 0)
+                : orderMath({ ...oForCalc, outKm: km }).total;
               return (
                 <>
                   <div className="vz-card" style={{ background:"#FAFBFC" }}>
@@ -16738,10 +16765,12 @@ function VibeCRM() {
                       This bills one month only. The outstation running is added to the final month's invoice.
                     </div>
                   )}
-                  <button className="vz-btn" disabled={monthly && !slice} onClick={() => raiseInvoice(o, km)}>
+                  <button className="vz-btn" disabled={monthly && !slice} onClick={() => raiseInvoice(o, km, { withGst: invAsk.withGst, bankAcctId: invAsk.bankAcctId })}>
                     {monthly
-                      ? (slice ? "Raise invoice for " + dmy(slice.from) + " – " + dmy(slice.to) : "Nothing left to invoice")
-                      : (km ? "Raise tax invoice with " + km + " km" : "Raise tax invoice — no extra running")}
+                      ? (slice ? (invAsk.withGst ? "Raise invoice for " : "Raise bill for ") + dmy(slice.from) + " – " + dmy(slice.to) : "Nothing left to invoice")
+                      : (invAsk.withGst
+                          ? (km ? "Raise tax invoice with " + km + " km" : "Raise tax invoice — no extra running")
+                          : (km ? "Raise bill with " + km + " km" : "Raise bill — no extra running"))}
                   </button>
                 </>
               );
