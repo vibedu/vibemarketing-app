@@ -1788,6 +1788,33 @@ const inrWords = (amount) => {
   return "INR " + wholeWords(r) + (ps ? " and " + w99(ps) + " paise" : "") + " Only";
 };
 
+/* Vibe Marketing's own bank accounts for invoices/quotations. Stored as
+   settings.bankAccounts (an array of accounts, one marked default). Older data
+   kept a single account in flat settings fields, so fall back to that. */
+const BANK_FIELDS = ["bankName", "bankHolder", "bankAcNo", "bankIFSC", "bankBranch", "bankAcType"];
+const bankAccountsOf = (s) => {
+  const list = (s && Array.isArray(s.bankAccounts)) ? s.bankAccounts : [];
+  if (list.length) return list;
+  if (s && (s.bankName || s.bankAcNo)) return [{ id: "legacy", label: "", isDefault: true,
+    bankName: s.bankName || "", bankHolder: s.bankHolder || "", bankAcNo: s.bankAcNo || "",
+    bankIFSC: s.bankIFSC || "", bankBranch: s.bankBranch || "", bankAcType: s.bankAcType || "" }];
+  return [];
+};
+const defaultBankAccount = (s) => {
+  const list = bankAccountsOf(s);
+  return list.find(a => a.isDefault) || list[0] || null;
+};
+const bankAccountById = (s, id) => bankAccountsOf(s).find(a => a.id === id) || null;
+/* Merge a chosen bank account's fields over a settings copy, so the document
+   builders (which read s.bankName etc.) print that account without any change. */
+const withBankAccount = (s, acct) => {
+  const a = acct || defaultBankAccount(s);
+  if (!a) return s;
+  const out = { ...s };
+  BANK_FIELDS.forEach(f => { out[f] = a[f] || ""; });
+  return out;
+};
+
 const taxInvoicePages = async ({ s, v, o, m }) => {
   const logo = await inkLogo();
   const P = newDocPage(), g = P.g, wrap = P.wrap;
@@ -3000,6 +3027,75 @@ const Sheet = ({ title, onClose, children, full }) => {
   );
 };
 const F = ({ label, children }) => (<div className="vz-f"><label>{label}</label>{children}</div>);
+
+/* Manage Vibe Marketing's own bank accounts (for invoices). A real component so
+   it can hold its own edit state — Settings is called as a function and can't.
+   onSave is given the new accounts array; the parent stores it in settings. */
+const BLANK_BANK = () => ({ id: uid(), label: "", bankName: "", bankHolder: "", bankAcNo: "", bankIFSC: "", bankBranch: "", bankAcType: "", isDefault: false });
+function BankAccounts({ accounts, onSave }) {
+  const list = accounts || [];
+  const [editing, setEditing] = useState(null);
+  const u = (k) => (e) => setEditing({ ...editing, [k]: e.target.value });
+  const save = () => {
+    const e = editing; if (!e) return;
+    if (!(e.bankName || e.bankAcNo)) { setEditing(null); return; }
+    let next = list.some(a => a.id === e.id) ? list.map(a => (a.id === e.id ? e : a)) : [...list, e];
+    if (e.isDefault) next = next.map(a => ({ ...a, isDefault: a.id === e.id }));
+    if (!next.some(a => a.isDefault) && next.length) next = next.map((a, i) => ({ ...a, isDefault: i === 0 }));
+    onSave(next); setEditing(null);
+  };
+  const remove = (id) => {
+    let next = list.filter(a => a.id !== id);
+    if (next.length && !next.some(a => a.isDefault)) next = next.map((a, i) => ({ ...a, isDefault: i === 0 }));
+    onSave(next);
+  };
+  const makeDefault = (id) => onSave(list.map(a => ({ ...a, isDefault: a.id === id })));
+  return (<>
+    {list.length === 0 && <div className="vz-meta" style={{ marginBottom: 8 }}>No bank account yet. Add the account(s) that should print on invoices.</div>}
+    {list.map(a => (
+      <div className="vz-card" key={a.id} style={{ padding: "10px 12px", marginBottom: 6 }}>
+        <div className="vz-title" style={{ fontSize: 13.5 }}>
+          {a.label || a.bankName || "Bank account"}
+          {a.isDefault && <span className="vz-chip c-green" style={{ marginLeft: 8 }}>Default</span>}
+        </div>
+        <div className="vz-meta">{[a.bankName, a.bankAcNo && ("A/c " + a.bankAcNo), a.bankIFSC].filter(Boolean).join(" · ") || "—"}</div>
+        <div className="vz-inline" style={{ marginTop: 7, flexWrap: "wrap" }}>
+          <button className="vz-chip c-grey" onClick={() => setEditing({ ...a })}>Edit</button>
+          {!a.isDefault && <button className="vz-chip c-blue" onClick={() => makeDefault(a.id)}>Make default</button>}
+          {!a.isDefault && <button className="vz-chip c-red" onClick={() => remove(a.id)}>Remove</button>}
+        </div>
+      </div>
+    ))}
+    {!editing && <button className="vz-btn alt" style={{ marginTop: 2 }} onClick={() => setEditing({ ...BLANK_BANK(), isDefault: list.length === 0 })}>+ Add bank account</button>}
+    {editing && (
+      <div className="vz-card" style={{ marginTop: 6 }}>
+        <div className="vz-2">
+          <F label="Label (e.g. Current A/c)"><input value={editing.label} onChange={u("label")} placeholder="Current A/c" /></F>
+          <F label="Bank name"><input value={editing.bankName} onChange={u("bankName")} /></F>
+        </div>
+        <div className="vz-2">
+          <F label="Account holder"><input value={editing.bankHolder} onChange={u("bankHolder")} /></F>
+          <F label="Account number"><input value={editing.bankAcNo} onChange={u("bankAcNo")} inputMode="numeric" /></F>
+        </div>
+        <div className="vz-2">
+          <F label="IFSC"><input value={editing.bankIFSC} onChange={e => setEditing({ ...editing, bankIFSC: e.target.value.toUpperCase() })} style={{ textTransform: "uppercase" }} /></F>
+          <F label="Branch"><input value={editing.bankBranch} onChange={u("bankBranch")} /></F>
+        </div>
+        <div className="vz-2">
+          <F label="Account type"><input value={editing.bankAcType} onChange={u("bankAcType")} placeholder="Current / Savings" /></F>
+          <div className="vz-tog" style={{ marginTop: 22 }}>
+            <p>Default for invoices<small>Used unless another is picked</small></p>
+            <Toggle on={editing.isDefault} onChange={v => setEditing({ ...editing, isDefault: v })} />
+          </div>
+        </div>
+        <div className="vz-inline" style={{ marginTop: 4 }}>
+          <button className="vz-btn" style={{ maxWidth: 200 }} onClick={save}>Save account</button>
+          <button className="vz-btn alt" style={{ maxWidth: 120 }} onClick={() => setEditing(null)}>Cancel</button>
+        </div>
+      </div>
+    )}
+  </>);
+}
 
 /* A password input with a show/hide eye. Pass the same props you'd give a plain
    <input> (value, onChange, autoComplete, placeholder…); it starts hidden and the
@@ -12916,7 +13012,9 @@ function VibeCRM() {
     if (kind === "proforma" && !isConfirmed(o0)) { setToast("Record the customer's confirmation before issuing a proforma invoice"); return; }
     const { rec: o, fresh } = withDocNo(o0, kind);
     if (fresh) put("orders", o);
-    const v = effVendor(vendorOf(o.vendorId), o), m = orderMath(o), s = db.settings;
+    const v = effVendor(vendorOf(o.vendorId), o), m = orderMath(o);
+    // Print the chosen bank account (set when raising the invoice), else the default.
+    const s = withBankAccount(db.settings, o.bankAcctId ? bankAccountById(db.settings, o.bankAcctId) : null);
     setDocBusy(true);
     try {
       const pages = await docPages({ kind, s, v, o, m });
@@ -15435,19 +15533,18 @@ function VibeCRM() {
       </div>
       <F label="Email"><input value={db.settings.bizEmail || ""} onChange={e => setSetting("bizEmail", e.target.value)} /></F>
 
-      <div className="vz-eyebrow">Bank details (on invoices)</div>
-      <div className="vz-2">
-        <F label="Bank name"><input value={db.settings.bankName || ""} onChange={e => setSetting("bankName", e.target.value)} /></F>
-        <F label="Account holder"><input value={db.settings.bankHolder || ""} onChange={e => setSetting("bankHolder", e.target.value)} /></F>
+      <div className="vz-eyebrow">Bank accounts (on invoices)</div>
+      <div className="vz-meta" style={{ marginTop:-4, marginBottom:8 }}>
+        Add one or more Vibe Marketing accounts. The <b>default</b> prints on documents;
+        when raising a tax invoice you can pick which account to show.
       </div>
-      <div className="vz-2">
-        <F label="Account number"><input value={db.settings.bankAcNo || ""} onChange={e => setSetting("bankAcNo", e.target.value)} /></F>
-        <F label="IFSC"><input value={db.settings.bankIFSC || ""} onChange={e => setSetting("bankIFSC", e.target.value)} /></F>
-      </div>
-      <div className="vz-2">
-        <F label="Branch"><input value={db.settings.bankBranch || ""} onChange={e => setSetting("bankBranch", e.target.value)} /></F>
-        <F label="Account type"><input value={db.settings.bankAcType || ""} onChange={e => setSetting("bankAcType", e.target.value)} /></F>
-      </div>
+      <BankAccounts accounts={bankAccountsOf(db.settings)} onSave={list => {
+        setSetting("bankAccounts", list);
+        // Keep the legacy single-account fields in step with the default, so any
+        // older code path still reads the right account.
+        const def = list.find(a => a.isDefault) || list[0] || null;
+        BANK_FIELDS.forEach(f => setSetting(f, def ? (def[f] || "") : ""));
+      }} />
 
       <div className="vz-eyebrow">Invoice</div>
       <F label="Next tax invoice number"><input type="number" value={db.settings.nextInvNo || 1} onChange={e => setSetting("nextInvNo", +e.target.value)} inputMode="numeric" /></F>
