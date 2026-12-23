@@ -884,10 +884,18 @@ const orderMath = (o) => {
   // otherwise bill the running at zero.
   const outRate = +o.outRate || (outKm > 0 ? OUT_RATE_DEFAULT : 0);
   const outstation = Math.round(outRate * outKm);
+  /* Extra / shortage km reconciled against the daily allowance, billed at the
+     per-km rate: extra km is charged, shortage km is credited back. Both blank
+     on an existing campaign → zero → the totals are unchanged. */
+  const kmRate = +o.kmRate || KM_RATE_DEFAULT;
+  const extraKm = +o.extraKm || 0, shortageKm = +o.shortageKm || 0;
+  const extraKmAmt = Math.round(extraKm * kmRate);
+  const shortageKmAmt = Math.round(shortageKm * kmRate);
   // An agreed discount comes off the taxable amount (so GST is charged on the
   // net), never below zero. Existing campaigns have no discount → unchanged.
-  const discount = Math.max(0, Math.min(base + extras + outstation + extrasAdd, +o.discount || 0));
-  const sub = base + extras + outstation + extrasAdd - discount;
+  const billBeforeDisc = Math.max(0, base + extras + outstation + extrasAdd + extraKmAmt - shortageKmAmt);
+  const discount = Math.max(0, Math.min(billBeforeDisc, +o.discount || 0));
+  const sub = billBeforeDisc - discount;
   /* Out-of-state customers are charged the same 18%, but as one IGST line
      instead of the CGST/SGST pair. `igst` is stamped on the campaign from the
      customer's state when it is saved, so every screen that only has the
@@ -913,7 +921,7 @@ const orderMath = (o) => {
   const advance = o.advanceMode === "amount"
     ? Math.max(0, Math.min(total, Math.round(+o.advanceAmount || 0)))
     : Math.round((total * pct) / 100);
-  return { base, extras, extrasAdd, extraList, discount, sub, gst, cgst, sgst, igst, inter, total, roundOff, days, outRate, outKm, outstation, advance };
+  return { base, extras, extrasAdd, extraList, discount, sub, gst, cgst, sgst, igst, inter, total, roundOff, days, outRate, outKm, outstation, extraKm, shortageKm, extraKmAmt, shortageKmAmt, kmRate, advance };
 };
 
 /* A day-wise campaign ("quote for a number of days, no fixed dates") has no
@@ -1572,6 +1580,17 @@ const docPages = async ({ kind, s, v, o, m }) => {
     sac: s.sac || "998365",
     qty: (o.vehicles || 0) + " × " + m.days, amt: m.base,
   }];
+  /* Extra / shortage km reconciled against the daily allowance (see orderMath).
+     Like outstation, these are only known after the campaign, so they are blank
+     on a quotation and appear once the kilometres are filled in. */
+  if (m.extraKmAmt > 0) items.push({
+    name: "Extra KM", sub: [m.extraKm + " km × " + inr(m.kmRate) + " — over the daily allowance"],
+    sac: s.sac || "998365", qty: m.extraKm + " km", amt: m.extraKmAmt,
+  });
+  if (m.shortageKmAmt > 0) items.push({
+    name: "Shortage KM", sub: [m.shortageKm + " km × " + inr(m.kmRate) + " — under the daily allowance (credit)"],
+    sac: s.sac || "998365", qty: m.shortageKm + " km", amt: -m.shortageKmAmt,
+  });
   if (m.extras > 0) items.push({
     name: "Flex printing & fabrication", sub: [], sac: s.sacFlex || "998912",
     qty: "1", amt: m.extras,
@@ -1603,13 +1622,17 @@ const docPages = async ({ kind, s, v, o, m }) => {
   // share, and the last taxable line takes whatever the rounding left over.
   const totalGstP = o.gst ? Math.round((m.inter ? m.igst : m.gst) * 100) : 0;
   let gstLeftP = totalGstP;
-  const taxableLines = items.filter(it => it.amt > 0);
+  // A credit line (shortage km) carries a negative taxable and a negative GST,
+  // so every non-zero line — not only the positive ones — joins the split and
+  // the last of them absorbs the rounding remainder. Positive-only campaigns
+  // behave exactly as before.
+  const taxableLines = items.filter(it => it.amt !== 0);
   items.forEach((it) => {
     const isLastTaxable = it === taxableLines[taxableLines.length - 1];
-    const shareP = !o.gst || it.amt <= 0 ? 0
+    const shareP = !o.gst || it.amt === 0 ? 0
       : isLastTaxable ? gstLeftP
-      : Math.round((it.amt / m.sub) * totalGstP);
-    if (o.gst && it.amt > 0 && !isLastTaxable) gstLeftP -= shareP;
+      : (m.sub ? Math.round((it.amt / m.sub) * totalGstP) : 0);
+    if (o.gst && it.amt !== 0 && !isLastTaxable) gstLeftP -= shareP;
     it.gst = shareP / 100;
     it.total = r2(it.amt + it.gst);
   });
@@ -1937,6 +1960,14 @@ const taxInvoicePages = async ({ s, v, o, m }) => {
             veh > 1 ? "No of Vehicle - " + veh + " Nos" : "",
             "Per Day - " + numTrim(o.rate) + (veh > 1 ? " per vehicle" : "")].filter(Boolean),
     sac: hsnMain, qty: veh === 1 ? m.days + " Days" : veh + " × " + m.days, rate: numTrim(o.rate), per: "Day", amt: m.base });
+  if (m.extraKmAmt > 0) items.push({
+    title: "Extra KM",
+    lines: [m.extraKm + " km × " + numTrim(m.kmRate) + " — usage over the daily allowance"],
+    sac: hsnMain, qty: m.extraKm + " KM", rate: numTrim(m.kmRate), per: "KM", amt: m.extraKmAmt });
+  if (m.shortageKmAmt > 0) items.push({
+    title: "Shortage KM",
+    lines: [m.shortageKm + " km × " + numTrim(m.kmRate) + " — usage under the daily allowance (credit)"],
+    sac: hsnMain, qty: m.shortageKm + " KM", rate: numTrim(m.kmRate), per: "KM", amt: -m.shortageKmAmt });
   if (m.extras > 0) {
     const each = veh > 0 ? m.extras / veh : 0;
     const even = veh > 0 && Number.isInteger(each);
@@ -2472,6 +2503,8 @@ const _proformaLines = (o, v, m, k, head) =>
    o.fabrication ? "Fabrication work: " + inr(o.fabrication) : "",
    o.flex ? "Flex printing: " + inr(o.flex) : "",
    m.outstation ? "Extra kilometres run (outstation): " + m.outKm + " km x " + inr(m.outRate) + " = " + inr(m.outstation) : "",
+   m.extraKmAmt > 0 ? "Extra km (over daily allowance): " + m.extraKm + " km x " + inr(m.kmRate) + " = " + inr(m.extraKmAmt) : "",
+   m.shortageKmAmt > 0 ? "Shortage km (under daily allowance, credit): " + m.shortageKm + " km x " + inr(m.kmRate) + " = -" + inr(m.shortageKmAmt) : "",
    ...(m.extraList || []).map(it => (it.desc || "Additional charge") + (it.location ? " (" + it.location + ")" : "") + ": " + inr(it.amt)),
    o.gst ? "GST 18%: " + inr(m.gst) : "",
    "TOTAL: " + inr(m.total),
@@ -2521,11 +2554,13 @@ const setContact = (s) => {
     company: s.company      || CONTACT.company,
   };
   OUT_RATE_DEFAULT = +s.outRateDefault || OUT_RATE_DEFAULT;
+  KM_RATE_DEFAULT = +s.kmRateDefault || KM_RATE_DEFAULT;
 };
 /* The standing outstation rate, printed on every quotation whether or not a
    campaign carries one of its own. Held out here for the same reason as
    CONTACT: the message templates cannot reach settings. */
 let OUT_RATE_DEFAULT = 15;
+let KM_RATE_DEFAULT = 10;   // ₹/km for extra / shortage km reconciliation on the invoice
 /* What a quotation states per kilometre: this campaign's rate if it has one,
    otherwise the standing rate. */
 const quotedOutRate = (o, s) =>
@@ -3421,7 +3456,7 @@ function RateCardSheet({ settings, onSet, onClose }) {
   const c = pricingCfg(settings);
   const [f, setF] = useState({
     minRental: c.minRental, rateLocal: c.rateLocal, rateOutstation: c.rateOutstation,
-    outRateDefault: settings.outRateDefault ?? 15, discountLimitMgr: c.discountLimitMgr,
+    outRateDefault: settings.outRateDefault ?? 15, kmRateDefault: settings.kmRateDefault ?? 10, discountLimitMgr: c.discountLimitMgr,
     expenseLimit: c.expenseLimit,
     fabOptions: settings.fabOptions ?? PRICING_DEFAULTS.fabOptions,
   });
@@ -3440,6 +3475,10 @@ function RateCardSheet({ settings, onSet, onClose }) {
       <div className="vz-eyebrow">Outstation running</div>
       <F label="Extra-kilometre charge — ₹ per km"><input type="number" inputMode="numeric" value={f.outRateDefault} onChange={u("outRateDefault")} /></F>
 
+      <div className="vz-eyebrow">Extra / shortage km reconciliation</div>
+      <F label="Rate for extra & shortage km — ₹ per km"><input type="number" inputMode="numeric" value={f.kmRateDefault} onChange={u("kmRateDefault")} /></F>
+      <div className="vz-meta" style={{ marginTop:-6 }}>Reconciles a campaign's actual running against its daily allowance — extra km is added to the invoice, shortage km is credited back.</div>
+
       <div className="vz-eyebrow">Fabrication — per-vehicle rate card</div>
       <F label="Quick-pick amounts (₹), comma separated"><input value={f.fabOptions} onChange={u("fabOptions")} placeholder="2000, 2200, 2300, 2400" /></F>
       <div className="vz-meta" style={{ marginTop:-6 }}>Offered as one-tap buttons when pricing fabrication. Each vehicle can still be given its own amount.</div>
@@ -3454,7 +3493,7 @@ function RateCardSheet({ settings, onSet, onClose }) {
 
       <button className="vz-btn" onClick={() => {
         onSet({ minRental: +f.minRental || 0, rateLocal: +f.rateLocal || 0, rateOutstation: +f.rateOutstation || 0,
-          outRateDefault: +f.outRateDefault || 0, discountLimitMgr: +f.discountLimitMgr || 0, expenseLimit: +f.expenseLimit || 0,
+          outRateDefault: +f.outRateDefault || 0, kmRateDefault: +f.kmRateDefault || 0, discountLimitMgr: +f.discountLimitMgr || 0, expenseLimit: +f.expenseLimit || 0,
           fabOptions: String(f.fabOptions).split(/[,\s]+/).map(x => +x).filter(x => x > 0).join(", ") });
         onClose();
       }}>Save rate card</button>
@@ -4292,6 +4331,7 @@ function OrderForm({ init, vendors, settings = {}, onSave, onClose, presetVendor
   const belowMin = pex.some(e => e.type === "belowmin");
   const bigDisc = pex.some(e => e.type === "discount");
   const stdOutRate = +settings.outRateDefault || OUT_RATE_DEFAULT;
+  const stdKmRate = +settings.kmRateDefault || KM_RATE_DEFAULT;
   return (
     <Sheet title={init ? "Edit campaign" : "New campaign"} onClose={onClose}>
       <F label="Campaign name"><input value={f.title} onChange={u("title")} placeholder="Aadi offer 25%" /></F>
@@ -4418,6 +4458,25 @@ function OrderForm({ init, vendors, settings = {}, onSave, onClose, presetVendor
         Every quotation states {inr(stdOutRate)} per km for outstation running. Fill the
         left box only to quote this customer a different rate.
       </div>
+
+      {/* Extra / shortage km reconciled against the daily allowance, billed at the
+          per-km rate. Extra km adds to the bill; shortage km is credited back. */}
+      <div className="vz-2">
+        <F label="Extra km — over the daily allowance">
+          <input type="number" value={f.extraKm === 0 ? "" : (f.extraKm ?? "")} onChange={num("extraKm")}
+            inputMode="numeric" min="0" placeholder="0" />
+        </F>
+        <F label="Shortage km — under the daily allowance">
+          <input type="number" value={f.shortageKm === 0 ? "" : (f.shortageKm ?? "")} onChange={num("shortageKm")}
+            inputMode="numeric" min="0" placeholder="0" />
+        </F>
+      </div>
+      <div className="vz-meta" style={{ marginTop:-6 }}>
+        Billed at {inr(stdKmRate)} per km. Extra km is added to the invoice; shortage km is credited back.
+        {(m.extraKmAmt > 0 || m.shortageKmAmt > 0)
+          ? " Net " + (m.extraKmAmt - m.shortageKmAmt >= 0 ? "+" : "−") + inr(Math.abs(m.extraKmAmt - m.shortageKmAmt)) + " on this invoice."
+          : ""}
+      </div>
       {/* ---- extra particulars: any number of lines, with quick-add presets ---- */}
       <div className="vz-eyebrow" style={{ marginTop:12 }}>Additional particulars</div>
       <div className="vz-meta" style={{ marginTop:0 }}>
@@ -4490,6 +4549,8 @@ function OrderForm({ init, vendors, settings = {}, onSave, onClose, presetVendor
             <b className="vz-money">{m.outstation ? inr(m.outstation) : "—"}</b>
           </div>
         )}
+        {m.extraKmAmt > 0 && <div className="vz-kv"><span>Extra km {m.extraKm} × {inr(m.kmRate)}</span><b className="vz-money">{inr(m.extraKmAmt)}</b></div>}
+        {m.shortageKmAmt > 0 && <div className="vz-kv"><span>Shortage km {m.shortageKm} × {inr(m.kmRate)}</span><b className="vz-money" style={{ color:"#B4262A" }}>−{inr(m.shortageKmAmt)}</b></div>}
         <div className="vz-kv"><span>GST</span><b className="vz-money">{inr(m.gst)}</b></div>
         <div className="vz-kv"><span style={{ fontWeight:700, color:"#12192A" }}>Quotation total</span><b className="vz-money" style={{ fontSize:16 }}>{inr(m.total)}</b></div>
         <div className="vz-kv"><span>Advance to start</span><b className="vz-money">{inr(m.advance)}</b></div>
@@ -14659,6 +14720,8 @@ function VibeCRM() {
           <div className="vz-kv"><span>Display charges</span><b className="vz-money">{inr(m.base)}</b></div>
           <div className="vz-kv"><span>Fabrication</span><b className="vz-money">{inr(o.fabrication)}</b></div>
           <div className="vz-kv"><span>Flex printing</span><b className="vz-money">{inr(o.flex)}</b></div>
+          {m.extraKmAmt > 0 && <div className="vz-kv"><span>Extra km {m.extraKm} × {inr(m.kmRate)}</span><b className="vz-money">{inr(m.extraKmAmt)}</b></div>}
+          {m.shortageKmAmt > 0 && <div className="vz-kv"><span>Shortage km {m.shortageKm} × {inr(m.kmRate)}</span><b className="vz-money" style={{ color:"#E5484D" }}>−{inr(m.shortageKmAmt)}</b></div>}
           <div className="vz-kv"><span>GST @ 18%</span><b className="vz-money">{inr(m.gst)}</b></div>
           <div className="vz-kv"><span style={{ fontWeight:700, color:"#12192A" }}>Invoice total</span><b className="vz-money" style={{ fontSize:16 }}>{inr(m.total)}</b></div>
           <div className="vz-kv"><span>Advance{advancePctLabel(o)}</span><b className="vz-money">{inr(m.advance)}</b></div>
