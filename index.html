@@ -632,6 +632,16 @@ const CSS = `
 
 /* ---------------------------- helpers ---------------------------- */
 const uid = () => Math.random().toString(36).slice(2, 9);
+/* A timestamp guaranteed to be at least as new as the version being changed, so
+   an edit or delete always wins the server's last-write-wins — even on a device
+   whose clock runs behind. A lagging clock used to make a login's changes push
+   "successfully" yet never take effect: its older timestamp lost every compare,
+   so the server kept the previous value and nothing it did showed up elsewhere. */
+const stampNewer = (prevIso) => {
+  const prev = prevIso ? Date.parse(prevIso) : 0;
+  const base = Date.now();
+  return new Date(prev && prev >= base ? prev + 1000 : base).toISOString();
+};
 const pad2 = (n) => String(n).padStart(2, "0");
 const localDay = (d) => { const x = d ? new Date(d) : new Date(); return x.getFullYear() + "-" + pad2(x.getMonth() + 1) + "-" + pad2(x.getDate()); };
 const today = () => localDay();
@@ -12795,8 +12805,13 @@ function VibeCRM() {
       (cur.tombstones || []).forEach(t => {
         push.push({ kind: SYNC_KEYS[t.key], id: t.id, updatedAt: t.updatedAt, deleted: true, data: {} });
       });
-      if (push.length) {
-        const pr = await apiPost("sync.php", { records: push });
+      // Send in chunks. The server rejects a whole push of more than 1000 records
+      // at once, so a device that built up a big backlog (e.g. its first sync, or
+      // one that kept failing) could never get ANY change out — every retry hit the
+      // same wall and nothing it did showed up on other logins. Batches of 500
+      // always get through, and the backlog drains across a few syncs.
+      for (let i = 0; i < push.length; i += 500) {
+        const pr = await apiPost("sync.php", { records: push.slice(i, i + 500) });
         if (!pr || !pr.ok) throw new Error((pr && pr.error) || "could not send changes");
       }
 
@@ -13089,7 +13104,7 @@ function VibeCRM() {
   const put = (key, item) => {
     setDb(d => {
       const arr = d[key] || [];
-      const rec = SYNC_KEYS[key] ? { ...item, updatedAt: new Date().toISOString() } : item;
+      const rec = SYNC_KEYS[key] ? { ...item, updatedAt: stampNewer(arr.find(x => x.id === item.id)?.updatedAt) } : item;
       return { ...d, [key]: arr.some(x => x.id === rec.id) ? arr.map(x => (x.id === rec.id ? rec : x)) : [rec, ...arr] };
     });
     if (SYNC_KEYS[key]) scheduleSync();
@@ -13099,7 +13114,7 @@ function VibeCRM() {
     const next = { ...d, [key]: (d[key] || []).filter(x => x.id !== id) };
     if (SYNC_KEYS[key]) {
       next.tombstones = [...(d.tombstones || []).filter(t => !(t.key === key && t.id === id)),
-                         { key, id, updatedAt: new Date().toISOString() }].slice(-500);
+                         { key, id, updatedAt: stampNewer(gone && gone.updatedAt) }].slice(-500);
       /* Keep a recoverable copy in Trash (local to this device) so a delete can be
          undone. Restoring re-stamps it newer than the tombstone, so it comes back
          everywhere. Kept 30 days, same as the tombstones. */
@@ -13120,7 +13135,8 @@ function VibeCRM() {
     const t = (d.trash || []).find(x => x.key === key && x.id === id);
     if (!t) return d;
     const arr = d[key] || [];
-    const rec = { ...t.data, id, updatedAt: new Date().toISOString() };
+    const tomb = (d.tombstones || []).find(x => x.key === key && x.id === id);
+    const rec = { ...t.data, id, updatedAt: stampNewer(tomb && tomb.updatedAt) };
     return {
       ...d,
       [key]: arr.some(x => x.id === id) ? arr.map(x => (x.id === id ? rec : x)) : [rec, ...arr],
