@@ -2858,7 +2858,7 @@ const blankData = () => ({
     serviceReminderDays: 90,
     // The Finance Dashboard's running balance starts counting from here —
     // whatever was actually in the bank/cash on this date, typed in once.
-    openingBalance: 0, openingBalanceDate: today(),
+    openingBalance: 0, openingBalanceDate: "",
     // Petty cash is tracked separately from the bank/overall balance above —
     // its own tin, topped up from the bank now and then. Same idea, own baseline.
     pettyBalance: 0, pettyBalanceDate: today(),
@@ -8351,7 +8351,14 @@ function AssistantSheet({ db, settings, perm, onClose, onGo, onSheet }) {
    what came after the baseline, since that is the only part that actually
    requires knowing where the count started. */
 const cashFlow = (db, fromISO, toISO) => {
-  const base = String(db.settings.openingBalanceDate || "1970-01-01");
+  // The baseline date only clamps the running balance when the owner has
+  // actually set an opening balance to carry forward. With none set (the
+  // default), count every recorded transaction from the beginning — otherwise
+  // the balance silently shows only transactions since each device's install
+  // day, which both understates it and differs from device to device.
+  const base = ((+db.settings.openingBalance || 0) !== 0 && db.settings.openingBalanceDate)
+    ? String(db.settings.openingBalanceDate)
+    : "1970-01-01";
   const inRange = (d, lo, hi) => d >= lo && d <= hi;
   const sumPayments = (lo, hi) => (db.payments || []).filter(p => inRange(String(p.date || ""), lo, hi)).reduce((s, p) => s + (+p.amount || 0), 0);
   const sumExpenses = (lo, hi) => (db.expenses || []).filter(e => inRange(String(e.date || ""), lo, hi)).reduce((s, e) => s + (+e.amount || 0), 0);
