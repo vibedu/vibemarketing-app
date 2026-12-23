@@ -979,7 +979,7 @@ const mergeDocOverride = (o, kind) => {
   const out = { ...o };
   DOC_OVERRIDE_FIELDS.forEach(k => { if (d[k] !== undefined) out[k] = d[k]; });
   if (kind === "proforma") { if (d.date) out.piDate = d.date; if (d.number) out.piNo = d.number; }
-  if (kind === "invoice")  { if (d.date) out.invDate = d.date; if (d.number) out.invNo = d.number; if (d.gst !== undefined) out.gst = d.gst; }
+  if (kind === "invoice")  { if (d.date) out.invDate = d.date; if (d.number) out.invNo = d.number; if (d.gst !== undefined) out.gst = d.gst; if (d.bankAcctId !== undefined) out.bankAcctId = d.bankAcctId; }
   if (d.terms != null && String(d.terms).trim() !== "") out._docTerms = d.terms;
   return out;
 };
@@ -4466,6 +4466,7 @@ function DocEditSheet({ kind, order, settings = {}, canEditNumber = true, onSave
       igst: base.igst, gst: isInv ? (prior && prior.gst !== undefined ? prior.gst : !!order.gst) : order.gst,
       extraItems: (Array.isArray(base.extraItems) ? base.extraItems : []).map(x => ({ ...x })),
       terms: (prior && prior.terms != null) ? prior.terms : (settings.invTerms || ""),
+      bankAcctId: isInv ? ((prior && prior.bankAcctId) || order.bankAcctId || (defaultBankAccount(settings) || {}).id || "") : "",
     };
   };
   const [f, set] = useState(seed);
@@ -4496,7 +4497,7 @@ function DocEditSheet({ kind, order, settings = {}, canEditNumber = true, onSave
       outRate: f.outRate, outKm: f.outKm, kmRate: f.kmRate, extraKm: f.extraKm, shortageKm: f.shortageKm,
       igst: f.igst, extraItems: extra, terms: f.terms, editedAt: new Date().toISOString(),
     };
-    if (isInv) doc.gst = f.gst;
+    if (isInv) { doc.gst = f.gst; doc.bankAcctId = f.bankAcctId || ""; }
     onSave(doc);
   };
   return (
@@ -4515,6 +4516,15 @@ function DocEditSheet({ kind, order, settings = {}, canEditNumber = true, onSave
             <button type="button" className={"vz-chip " + (f.gst ? "c-blue" : "c-grey")} onClick={() => set({ ...f, gst: true })}>With GST · tax invoice</button>
             <button type="button" className={"vz-chip " + (!f.gst ? "c-blue" : "c-grey")} onClick={() => set({ ...f, gst: false })}>Without GST · bill</button>
           </div>
+        </F>
+      )}
+      {isInv && bankAccountsOf(settings).length > 1 && (
+        <F label="Bank account on this invoice">
+          <select value={f.bankAcctId || ""} onChange={e => set({ ...f, bankAcctId: e.target.value })}>
+            {bankAccountsOf(settings).map(a => (
+              <option key={a.id} value={a.id}>{(a.label || a.bankName || "Account") + (a.bankAcNo ? " · " + a.bankAcNo : "")}</option>
+            ))}
+          </select>
         </F>
       )}
       <F label="Vehicles"><input inputMode="numeric" value={f.vehicles} onChange={num("vehicles")} /></F>
@@ -17634,6 +17644,9 @@ function VibeCRM() {
                 if (lock) { setToast(filedLockMsg(lock)); return; }
                 // The GST choice is the invoice's own (kept inside invoiceDoc); it
                 // must not flip the campaign or the quotation, so o.gst is left alone.
+                // Bank choice (like the GST choice) is the invoice's own, kept in
+                // invoiceDoc and applied by mergeDocOverride at invoice render only,
+                // so it never changes the quotation's or proforma's printed bank.
                 put("orders", { ...co, invoiceDoc: doc, invNo: doc.number || co.invNo, invDate: doc.date || co.invDate });
               } else {
                 put("orders", { ...co, proformaDoc: doc, piNo: doc.number || co.piNo, piDate: doc.date || co.piDate });
