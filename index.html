@@ -12703,7 +12703,6 @@ function VibeCRM() {
     syncingRef.current = true;
     if (!quiet) setSyncState(s => ({ ...s, busy: true, error: "" }));
     try {
-      const since = cur.lastSync || "";           // server clock — drives the pull
       // What to PUSH is measured against this device's own clock. Comparing our
       // timestamps to the server's would silently drop changes whenever the two
       // clocks disagree, which is exactly how a delete went missing in testing.
@@ -12730,13 +12729,33 @@ function VibeCRM() {
         if (!pr || !pr.ok) throw new Error((pr && pr.error) || "could not send changes");
       }
 
-      // 2. pull anything the server has that we haven't seen
-      const res = await apiGet("sync.php" + (since ? "?since=" + encodeURIComponent(since) : ""));
-      if (!res || !res.ok) throw new Error((res && res.error) || "could not fetch changes");
+      // 2. Pull the WHOLE book and merge, paging past the server's per-request cap.
+      //    Deliberately a full reconcile, NOT an incremental "since lastSync":
+      //    most records carry the moment they were last changed, which can predate
+      //    another device's last sync, so an incremental "updated_at > since" pull
+      //    skips them and two devices never agree (older campaigns/ledger rows went
+      //    missing on one login while new edits still synced). The book is small, so
+      //    re-pulling it each sync keeps every login identical. When it approaches
+      //    the server's 2000-row page cap, a server-side sequence cursor is the
+      //    proper long-term fix (see api/sync.php) — the paging below is the stopgap.
+      let pullCursor = "";
+      let serverNow = cur.lastSync || "";
+      const pulled = [];
+      for (let guard = 0; guard < 100; guard++) {
+        const res = await apiGet("sync.php" + (pullCursor ? "?since=" + encodeURIComponent(pullCursor) : ""));
+        if (!res || !res.ok) throw new Error((res && res.error) || "could not fetch changes");
+        const batch = res.records || [];
+        pulled.push(...batch);
+        serverNow = res.now || serverNow;
+        if (batch.length < 2000) break;                        // last page reached
+        const lastTs = batch[batch.length - 1].updatedAt;
+        if (!lastTs || lastTs === pullCursor) break;           // cannot advance — stop, never loop
+        pullCursor = lastTs;
+      }
 
       setDb(d => {
         const next = { ...d };
-        (res.records || []).forEach(r => {
+        pulled.forEach(r => {
           const key = SYNC_KEY_OF[r.kind];
           if (!key) return;
           const list = next[key] || [];
@@ -12765,7 +12784,7 @@ function VibeCRM() {
         // small, re-sent harmlessly, and expire after 30 days.
         const cutoff = new Date(Date.now() - 30 * 24 * 3600 * 1000).toISOString();
         next.tombstones = (d.tombstones || []).filter(t => t.updatedAt > cutoff);
-        next.lastSync = res.now || d.lastSync;
+        next.lastSync = serverNow || d.lastSync;
         next.lastPush = pushMark;
         return next;
       });
