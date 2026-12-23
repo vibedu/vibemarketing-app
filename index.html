@@ -716,10 +716,10 @@ const ROLES = {
   /* Finance opens on Money. Customers and Campaigns stay because a tax invoice
      cannot be raised without them. Fleet, Home and Field are view-only. */
   "Finance":     { tabs:["money","vendors","orders","fleet","home","field"], money:true,  settings:true,  users:false, danger:false, fleetEdit:false, del:true,  invoice:true,  campaign:true, renewals:false },
-  /* Sales: customers, campaigns, quotations and proformas. No money pages, no
-     tax invoices, no deleting, no fleet changes. Fleet is view-only, to see
-     what is free. */
-  "Salesperson": { tabs:["leads","orders","vendors","home","fleet"], leadsAll:false,                money:false, settings:false, users:false, danger:false, fleetEdit:false, del:false, invoice:false, campaign:true, renewals:false },
+  /* Sales: customers, campaigns, quotations, proformas and invoices (every
+     login may raise and edit invoices; only a System Admin changes the invoice
+     number). No money pages, no deleting, no fleet changes. Fleet is view-only. */
+  "Salesperson": { tabs:["leads","orders","vendors","home","fleet"], leadsAll:false,                money:false, settings:false, users:false, danger:false, fleetEdit:false, del:false, invoice:true,  campaign:true, renewals:false },
 };
 /* Names used before these levels existed. Accounts keep working unchanged. */
 const ROLE_ALIAS = { "Director":"Super Admin", "":"Super Admin", "Field manager":"Manager" };
@@ -738,7 +738,7 @@ const ROLE_HINT = {
   "Admin":       "everything except Admin logins and erasing data",
   "Manager":     "sales, invoices, money and fleet; no settings or logins",
   "Finance":     "customers, campaigns, money and GST; fleet view-only",
-  "Salesperson": "customers, campaigns, quotations and proformas only",
+  "Salesperson": "customers, campaigns, quotations, proformas and invoices",
 };
 
 /* ---- place of supply -------------------------------------------------------
@@ -1501,6 +1501,32 @@ const nextInvSeq = (db) => {
     if (k > used) used = k;
   }));
   return Math.max(base, used + 1);
+};
+
+/* Invoice numbering, two perpetual series the office sets the start of:
+   a GST tax invoice prints as VM/GI/071, a without-GST bill as VM/035. Each
+   counts up on its own and never resets by year. The next number is max of
+   the setting and one past the highest already used in that series, so two
+   logins raising at once can't land on the same number. */
+const invSeriesPrefix = (s, withGst) => {
+  const key = withGst ? "invGstPrefix" : "invNonGstPrefix";
+  const def = withGst ? "VM/GI/" : "VM/";
+  const p = s && s[key];
+  return (p != null && String(p).trim() !== "") ? String(p) : def;
+};
+const invNoPad = (s) => { const n = +(s && s.invNoPad); return n >= 1 && n <= 8 ? n : 3; };
+const nextVmInvoiceNo = (db, withGst) => {
+  const s = (db && db.settings) || {};
+  const nextKey = withGst ? "invGstNext" : "invNonGstNext";
+  const prefix = invSeriesPrefix(s, withGst);
+  const base = Math.max(1, +(s[nextKey]) || 1);
+  let used = 0;
+  (db.orders || []).forEach(o => [o.invNo].concat((o.parts || []).map(p => p.invNo)).forEach(no => {
+    const str = String(no || "");
+    if (prefix && str.indexOf(prefix) === 0) { const k = parseInt(str.slice(prefix.length), 10); if (k > used) used = k; }
+  }));
+  const n = Math.max(base, used + 1);
+  return { no: prefix + String(n).padStart(invNoPad(s), "0"), n, nextKey };
 };
 
 const DOC_KIND_PREFIX = { proforma: "Proforma# ", quotation: "Quotation# " };
@@ -2922,7 +2948,7 @@ const SYNC_KEY_OF = Object.fromEntries(Object.entries(SYNC_KEYS).map(([coll, kin
    record ("money", in the already-synced crmCfg collection) so a figure set on
    one login reaches them all. Only these keys sync; the rest of settings stays
    per-device. */
-const MONEY_SYNC_KEYS = ["openingBalance", "openingBalanceDate", "bankOpeningBalance", "bankOpeningDate", "pettyBalance", "pettyBalanceDate"];
+const MONEY_SYNC_KEYS = ["openingBalance", "openingBalanceDate", "bankOpeningBalance", "bankOpeningDate", "pettyBalance", "pettyBalanceDate", "invGstPrefix", "invGstNext", "invNonGstPrefix", "invNonGstNext", "invNoPad", "invTerms"];
 
 /* Festival / occasion campaigns to remind customers about ahead of time.
    Dates are approximate — the admin can edit or add more. Reminders fire at each offset. */
@@ -4483,6 +4509,14 @@ function DocEditSheet({ kind, order, settings = {}, canEditNumber = true, onSave
         <input value={f.number || ""} onChange={e => set({ ...f, number: e.target.value })} placeholder="auto" disabled={!canEditNumber} />
       </F>
       {!canEditNumber && <div className="vz-meta" style={{ marginTop: -6, marginBottom: 8 }}>Only a System Admin can change the invoice number.</div>}
+      {isInv && (
+        <F label="Invoice type">
+          <div className="vz-inline" style={{ gap: 8 }}>
+            <button type="button" className={"vz-chip " + (f.gst ? "c-blue" : "c-grey")} onClick={() => set({ ...f, gst: true })}>With GST · tax invoice</button>
+            <button type="button" className={"vz-chip " + (!f.gst ? "c-blue" : "c-grey")} onClick={() => set({ ...f, gst: false })}>Without GST · bill</button>
+          </div>
+        </F>
+      )}
       <F label="Vehicles"><input inputMode="numeric" value={f.vehicles} onChange={num("vehicles")} /></F>
       <F label="Rate / vehicle / day ₹"><input inputMode="numeric" value={f.rate} onChange={num("rate")} /></F>
       <F label="Days"><input inputMode="numeric" value={f.days} onChange={setDays} /></F>
@@ -7203,9 +7237,11 @@ const dayBook = (db, month) => {
 const billsOf = (o, v) => {
   if (o && (o.parts || []).length) return o.parts.slice().sort((a, b) => (a.date < b.date ? -1 : 1));
   if (o && o.invNo) {
-    const m = orderMath(o);
-    return [{ id: "whole", invNo: o.invNo, date: o.invDate || o.created, dueDate: dueDateOf(o, v),
-              from: o.start || "", to: o.end || "", sub: m.sub, gst: m.gst, cgst: m.cgst, sgst: m.sgst,
+    // If the invoice has been edited into its own document, its figures win.
+    const oi = mergeDocOverride(o, "invoice");
+    const m = orderMath(oi);
+    return [{ id: "whole", invNo: oi.invNo || o.invNo, date: oi.invDate || o.invDate || o.created, dueDate: dueDateOf(o, v),
+              from: oi.start || "", to: oi.end || "", sub: m.sub, gst: m.gst, cgst: m.cgst, sgst: m.sgst,
               igst: m.igst, inter: m.inter, total: m.total, roundOff: m.roundOff, whole: true }];
   }
   return [];
@@ -14816,9 +14852,13 @@ function VibeCRM() {
           tone={bills.length ? (more ? "c-yellow" : "c-green") : gate.ok ? "c-blue" : "c-grey"}>
           {bills.map(b => (
             <div className="vz-row" key={b.id} style={{ alignItems:"center", padding:"5px 0" }}>
-              <div className="vz-meta" style={{ marginTop:0 }}><b style={{ color:"var(--ink)" }}>{b.invNo}</b> · {dmy(b.date)} · {inr(b.total)}</div>
-              {perm.invoice && <button className="vz-chip c-blue" disabled={docBusy}
-                onClick={() => openDoc(b.whole ? o : partDoc(b), "invoice")}>View / PDF</button>}
+              <div className="vz-meta" style={{ marginTop:0 }}><b style={{ color:"var(--ink)" }}>{b.invNo}</b> · {dmy(b.date)} · {inr(b.total)}{(b.whole && o.invoiceDoc && o.invoiceDoc.use) ? " · edited" : ""}</div>
+              {perm.invoice && <div className="vz-inline" style={{ gap:6 }}>
+                <button className="vz-chip c-blue" disabled={docBusy}
+                  onClick={() => openDoc(b.whole ? o : partDoc(b), "invoice")}>View / PDF</button>
+                {b.whole && <button className="vz-chip c-grey"
+                  onClick={() => { setOpenOrder(null); setSheet({ type:"docedit", kind:"invoice", orderId:o.id }); }}>Edit invoice</button>}
+              </div>}
             </div>
           ))}
           {!bills.length && !gate.ok && <div className="vz-meta">{gate.why}</div>}
@@ -15150,13 +15190,11 @@ function VibeCRM() {
     // document that reaches GSTR-1, so nothing may raise it early.
     const gate = hasInvoice(o) && billingOf(o, v) !== "monthly" ? { ok:true } : invoiceGate(orderOf(o.id) || o, v);
     if (!gate.ok) { setToast(gate.why); setInvAsk(null); return; }
-    /* The tax-invoice series follows the financial year, like the Tally one
-       ("26-27/42"). It restarts at 1 each April; until then it carries on from
-       the number in Settings, so set that to the next number in your Tally. */
-    const invFy = fyLabel(today());
-    const invN = nextInvSeq(db);   // never below a number an invoice already carries
-    const invLabel = invFy + "/" + invN;
-    const commitInvNo = () => { setSetting("nextInvNo", invN + 1); setSetting("invSeqFy", invFy); };
+    /* Two perpetual series set in Settings: a GST tax invoice is VM/GI/071,
+       a without-GST bill is VM/035. The number is committed only on raise. */
+    const vm = nextVmInvoiceNo(db, withGst);
+    const invLabel = vm.no;
+    const commitInvNo = () => { setSetting(vm.nextKey, vm.n + 1); };
     // Re-read the customer at the moment of invoicing: their state and credit
     // terms may have been corrected since the campaign was first raised.
     const xtraKm = opts.extraKm != null ? Math.max(0, +opts.extraKm || 0) : (+o.extraKm || 0);
@@ -16479,12 +16517,14 @@ function VibeCRM() {
         BANK_FIELDS.forEach(f => setSetting(f, def ? (def[f] || "") : ""));
       }} />
 
-      <div className="vz-eyebrow">Invoice</div>
-      <F label="Next tax invoice number"><input type="number" value={db.settings.nextInvNo || 1} onChange={e => setSetting("nextInvNo", +e.target.value)} inputMode="numeric" /></F>
+      <div className="vz-eyebrow">Invoice numbers</div>
+      <F label="GST tax-invoice prefix"><input value={db.settings.invGstPrefix ?? "VM/GI/"} onChange={e => setSetting("invGstPrefix", e.target.value)} placeholder="VM/GI/" /></F>
+      <F label="Next GST tax-invoice number"><input type="number" inputMode="numeric" min="1" value={db.settings.invGstNext || 1} onChange={e => setSetting("invGstNext", Math.max(1, Math.floor(+e.target.value || 1)))} /></F>
+      <F label="Without-GST bill prefix"><input value={db.settings.invNonGstPrefix ?? "VM/"} onChange={e => setSetting("invNonGstPrefix", e.target.value)} placeholder="VM/" /></F>
+      <F label="Next without-GST bill number"><input type="number" inputMode="numeric" min="1" value={db.settings.invNonGstNext || 1} onChange={e => setSetting("invNonGstNext", Math.max(1, Math.floor(+e.target.value || 1)))} /></F>
       <div className="vz-meta" style={{ marginTop:-4, marginBottom:8 }}>
-        The next invoice prints as <b>{fyLabel(today())}/{nextInvSeq(db)}</b> —
-        the financial year, then this number, the same way your Tally invoices are numbered. It restarts at 1 each April.
-        Set it to the next number in your Tally so the two never clash.
+        A GST tax invoice prints as <b>{nextVmInvoiceNo(db, true).no}</b>, a without-GST bill as <b>{nextVmInvoiceNo(db, false).no}</b>.
+        Each series counts up on its own and never resets by year — set the next number to carry on from your books. Only a System Admin should change these.
       </div>
       <F label="Outstation charge ₹ per km — fills in new campaigns, change it per customer">
         <input type="number" value={db.settings.outRateDefault ?? ""} inputMode="numeric" min="0" placeholder="15"
@@ -17588,9 +17628,16 @@ function VibeCRM() {
           <DocEditSheet kind={sheet.kind} order={co} settings={db.settings} canEditNumber={canEditNumber}
             onClose={() => { setSheet(null); setOpenOrder(co.id); }}
             onSave={(doc) => {
-              const key = isInv ? "invoiceDoc" : "proformaDoc";
-              const also = isInv ? {} : { piNo: doc.number || co.piNo, piDate: doc.date || co.piDate };
-              put("orders", { ...co, [key]: doc, ...also });
+              if (isInv) {
+                // An invoice already inside a filed GSTR-1 must not be edited.
+                const lock = filingCovering(db, "gstr1", doc.date || co.invDate || today());
+                if (lock) { setToast(filedLockMsg(lock)); return; }
+                // The GST choice is the invoice's own (kept inside invoiceDoc); it
+                // must not flip the campaign or the quotation, so o.gst is left alone.
+                put("orders", { ...co, invoiceDoc: doc, invNo: doc.number || co.invNo, invDate: doc.date || co.invDate });
+              } else {
+                put("orders", { ...co, proformaDoc: doc, piNo: doc.number || co.piNo, piDate: doc.date || co.piDate });
+              }
               setSheet(null); setOpenOrder(co.id);
               setToast((isInv ? "Invoice" : "Proforma") + " saved");
             }} />
