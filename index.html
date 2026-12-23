@@ -14497,6 +14497,7 @@ function VibeCRM() {
               <div>
                 <div className="vz-title">{o.title}</div>
                 <div className="vz-meta">{v ? v.name : "—"} · {o.no}<br />{o.vehicles} vehicles · {o.dayWise || !o.start || !o.end ? orderMath(o).days + " days (dates not set)" : dmy(o.start) + " → " + dmy(o.end)}</div>
+                {o.created && <div className="vz-meta" style={{ marginTop:2, color:"var(--muted)" }}>Created {istWhen(o.created)}</div>}
               </div>
               <Chip c={STAGE_COLOR[o.stage]}>{stageLabel(o.stage)}</Chip>
             </div>
@@ -17355,7 +17356,7 @@ function VibeCRM() {
             if (!x.no) { issued = nextOrderNo(); }
             // Stamp the tax treatment from the customer's state now, so every
             // later screen prints the right pair without needing the customer.
-            const rec = { ...x, no: x.no || issued.no, created: x.created || today(), sends: x.sends || [], vehicleIds: x.vehicleIds || [],
+            const rec = { ...x, no: x.no || issued.no, created: x.created || new Date().toISOString(), sends: x.sends || [], vehicleIds: x.vehicleIds || [],
               igst: isInterstate(effVendor(vendorOf(x.vendorId), x), db.settings), qtVersions, qtRevAt };
             if (issued) setSetting(issued.key, issued.n);
             const recH = withHistory("order", sheet.data, rec);
