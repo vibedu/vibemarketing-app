@@ -7,6 +7,7 @@
    GET    /api/admin_users.php                          -> [{id,email,name,role,created_at}]
    POST   /api/admin_users.php {email,password,name,role}-> create
    POST   /api/admin_users.php {rename_id,name}          -> change a login's display name
+   POST   /api/admin_users.php {username_id,username}     -> change a login's username (sign-in id)
    POST   /api/admin_users.php {delete_id}               -> remove that account
 */
 require __DIR__ . '/db.php';
@@ -70,6 +71,31 @@ if ($method === 'POST') {
     if ($id !== (int) $me['id'] && !in_array(role_norm($target['role']), $canSet, true)) fail('only a Super Admin can rename that login', 403);
     db()->prepare('UPDATE admins SET name = ? WHERE id = ?')->execute([$name, $id]);
     echo json_encode(['ok' => true]);
+    exit;
+  }
+
+  // ---- change an account's username (the sign-in id) ----
+  // The username lives in the `admins.email` column (see the create note below).
+  // Same validation as create, and it must stay unique. The display name and role
+  // are untouched. Sessions are keyed by admin id, not username, so the account
+  // stays signed in and simply uses the new username at the next sign-in.
+  if (isset($d['username_id'])) {
+    $id       = (int) $d['username_id'];
+    $username = strtolower(trim((string) ($d['username'] ?? '')));
+    if ($id <= 0) fail('which account?');
+    if (!preg_match('/^[a-z0-9._-]{2,40}$/', $username)) fail('username must be 2–40 characters: letters, numbers and . _ - only (no spaces or @)');
+    $row = db()->prepare('SELECT role FROM admins WHERE id = ? LIMIT 1');
+    $row->execute([$id]);
+    $target = $row->fetch();
+    if (!$target) fail('no such account', 404);
+    // You may change your own username, or that of any login whose level you manage.
+    if ($id !== (int) $me['id'] && !in_array(role_norm($target['role']), $canSet, true)) fail('only a Super Admin can change that login', 403);
+    // Usernames must be unique across all accounts.
+    $q = db()->prepare('SELECT id FROM admins WHERE email = ? AND id <> ? LIMIT 1');
+    $q->execute([$username, $id]);
+    if ($q->fetch()) fail('that username is already taken', 409);
+    db()->prepare('UPDATE admins SET email = ? WHERE id = ?')->execute([$username, $id]);
+    echo json_encode(['ok' => true, 'username' => $username]);
     exit;
   }
 
