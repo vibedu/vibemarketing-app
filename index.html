@@ -7022,7 +7022,10 @@ const nextSlice = (o, v) => {
   const extras = first ? (+o.fabrication || 0) + (+o.flex || 0) : 0;
   const outstation = last ? m.outstation : 0;
   const extrasAdd = first ? (m.extrasAdd || 0) : 0;
-  return { from: start, to, days, sub: base + extras + outstation + extrasAdd, first, last };
+  // Extra/shortage km, like the outstation running, are only settled at the end,
+  // so they ride on the final slice.
+  const kmAdj = last ? ((m.extraKmAmt || 0) - (m.shortageKmAmt || 0)) : 0;
+  return { from: start, to, days, sub: base + extras + outstation + extrasAdd + kmAdj, first, last };
 };
 
 /* ---------------------------- finance maths ----------------------------
@@ -14803,6 +14806,7 @@ function VibeCRM() {
      campaign's edit screen, and an invoice is exactly the moment they are
      known — leaving it to memory means the running quietly goes unbilled. */
   const openInvoice = (o) => setInvAsk({ order: o, km: o.outKm ? String(o.outKm) : "",
+    extraKm: o.extraKm ? String(o.extraKm) : "", shortageKm: o.shortageKm ? String(o.shortageKm) : "",
     withGst: o.gst !== false, bankAcctId: (defaultBankAccount(db.settings) || {}).id || "" });
 
   /* Number the invoice only now, so backing out of the question above doesn't
@@ -14826,7 +14830,9 @@ function VibeCRM() {
     const commitInvNo = () => { setSetting("nextInvNo", invN + 1); setSetting("invSeqFy", invFy); };
     // Re-read the customer at the moment of invoicing: their state and credit
     // terms may have been corrected since the campaign was first raised.
-    let ord = { ...o, outKm: km || 0, gst: withGst, bankAcctId, igst: withGst && isInterstate(v, db.settings) };
+    const xtraKm = opts.extraKm != null ? Math.max(0, +opts.extraKm || 0) : (+o.extraKm || 0);
+    const shrtKm = opts.shortageKm != null ? Math.max(0, +opts.shortageKm || 0) : (+o.shortageKm || 0);
+    let ord = { ...o, outKm: km || 0, extraKm: xtraKm, shortageKm: shrtKm, gst: withGst, bankAcctId, igst: withGst && isInterstate(v, db.settings) };
 
     /* Billed month by month: each raise takes the next unbilled slice and gives
        it its own number, period and due date. The flex and fabrication ride on
@@ -14847,7 +14853,8 @@ function VibeCRM() {
       openDoc({ ...ord, invNo: part.invNo, invDate: part.date, dueDate: part.dueDate,
                 start: part.from, end: part.to, dayWise: true, days: part.days,
                 fabrication: part.first ? ord.fabrication : 0, flex: part.first ? ord.flex : 0,
-                outKm: part.last ? (km || 0) : 0, extraItems: part.first ? ord.extraItems : [] }, "invoice");
+                outKm: part.last ? (km || 0) : 0, extraKm: part.last ? ord.extraKm : 0, shortageKm: part.last ? ord.shortageKm : 0,
+                extraItems: part.first ? ord.extraItems : [] }, "invoice");
       return;
     }
 
@@ -17349,6 +17356,9 @@ function VibeCRM() {
         const rate = quotedOutRate(o, db.settings);
         const km = +invAsk.km || 0;
         const extra = Math.round(rate * km);
+        const kmRate = +o.kmRate || KM_RATE_DEFAULT;
+        const xtraKm = +invAsk.extraKm || 0, shrtKm = +invAsk.shortageKm || 0;
+        const extraKmAmt = Math.round(xtraKm * kmRate), shortageKmAmt = Math.round(shrtKm * kmRate);
         return (
           <Sheet title="Raise invoice" onClose={() => setInvAsk(null)}>
             <F label="Invoice type">
@@ -17375,19 +17385,33 @@ function VibeCRM() {
               Outstation running is charged at {inr(rate)} per kilometre. Enter the total
               extra kilometres for this campaign, or leave it blank if there were none.
             </div>
-            <F label="Total extra kilometres">
+            <F label="Outstation extra kilometres">
               <input type="number" inputMode="numeric" min="0" autoFocus placeholder="0"
                 value={invAsk.km}
                 onChange={e => setInvAsk({ ...invAsk, km: e.target.value.replace(/\D/g, "").slice(0, 6) })} />
             </F>
+            <div className="vz-meta" style={{ marginBottom:10 }}>
+              Daily-allowance reconciliation — billed at {inr(kmRate)} per km. Extra km is added to the
+              invoice; shortage km is credited back. Leave both blank if there is nothing to adjust.
+            </div>
+            <F label="Extra km — over the daily allowance (added)">
+              <input type="number" inputMode="numeric" min="0" placeholder="0"
+                value={invAsk.extraKm}
+                onChange={e => setInvAsk({ ...invAsk, extraKm: e.target.value.replace(/\D/g, "").slice(0, 6) })} />
+            </F>
+            <F label="Shortage km — under the daily allowance (credited)">
+              <input type="number" inputMode="numeric" min="0" placeholder="0"
+                value={invAsk.shortageKm}
+                onChange={e => setInvAsk({ ...invAsk, shortageKm: e.target.value.replace(/\D/g, "").slice(0, 6) })} />
+            </F>
             {(() => {
               const v = vendorOf(o.vendorId);
               const monthly = billingOf(o, v) === "monthly";
-              const slice = monthly ? nextSlice({ ...o, outKm: km }, v) : null;
+              const slice = monthly ? nextSlice({ ...o, outKm: km, extraKm: xtraKm, shortageKm: shrtKm }, v) : null;
               const oForCalc = { ...o, gst: invAsk.withGst, igst: invAsk.withGst && isInterstate(v, db.settings) };
               const total = monthly
                 ? (slice ? cnMath(oForCalc, slice.sub).total : 0)
-                : orderMath({ ...oForCalc, outKm: km }).total;
+                : orderMath({ ...oForCalc, outKm: km, extraKm: xtraKm, shortageKm: shrtKm }).total;
               return (
                 <>
                   <div className="vz-card" style={{ background:"#FAFBFC" }}>
@@ -17401,6 +17425,18 @@ function VibeCRM() {
                       <span>{km ? km + " km × " + inr(rate) : "Extra running"}</span>
                       <b className="vz-money">{extra ? inr(extra) : "—"}</b>
                     </div>
+                    {extraKmAmt > 0 && (
+                      <div className="vz-kv">
+                        <span>Extra km {xtraKm} × {inr(kmRate)}</span>
+                        <b className="vz-money">{inr(extraKmAmt)}</b>
+                      </div>
+                    )}
+                    {shortageKmAmt > 0 && (
+                      <div className="vz-kv">
+                        <span>Shortage km {shrtKm} × {inr(kmRate)}</span>
+                        <b className="vz-money" style={{ color:"#E5484D" }}>−{inr(shortageKmAmt)}</b>
+                      </div>
+                    )}
                     <div className="vz-kv">
                       <span style={{ fontWeight:700, color:"#12192A" }}>Invoice total</span>
                       <b className="vz-money" style={{ fontSize:16 }}>{inr(total)}</b>
@@ -17416,7 +17452,7 @@ function VibeCRM() {
                       This bills one month only. The outstation running is added to the final month's invoice.
                     </div>
                   )}
-                  <button className="vz-btn" disabled={monthly && !slice} onClick={() => raiseInvoice(o, km, { withGst: invAsk.withGst, bankAcctId: invAsk.bankAcctId })}>
+                  <button className="vz-btn" disabled={monthly && !slice} onClick={() => raiseInvoice(o, km, { withGst: invAsk.withGst, bankAcctId: invAsk.bankAcctId, extraKm: xtraKm, shortageKm: shrtKm })}>
                     {monthly
                       ? (slice ? (invAsk.withGst ? "Raise invoice for " : "Raise bill for ") + dmy(slice.from) + " – " + dmy(slice.to) : "Nothing left to invoice")
                       : (invAsk.withGst
