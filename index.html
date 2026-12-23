@@ -17633,7 +17633,8 @@ function VibeCRM() {
         const co = orderOf(sheet.orderId);
         if (!co) return null;
         const isInv = sheet.kind === "invoice";
-        const canEditNumber = !isInv || roleKey(db.adminRole) === "Super Admin";
+        // Every login may edit the document number — invoices included (owner's call).
+        const canEditNumber = true;
         return (
           <DocEditSheet kind={sheet.kind} order={co} settings={db.settings} canEditNumber={canEditNumber}
             onClose={() => { setSheet(null); setOpenOrder(co.id); }}
