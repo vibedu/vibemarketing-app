@@ -8057,11 +8057,15 @@ function DashboardHome({ db, settings, perm, onGo, onOpenOrder, onSheet }) {
         {perm.money && <span className="vz-meta" style={{ marginLeft:"auto" }}>money vs previous {P.single ? "day" : "period"}</span>}
       </div>
       {(() => {
+        // Current money position as of today — the same walk the Finance
+        // Dashboard shows as "Closing balance" (opening balance + every
+        // payment in, minus every expense and wage out).
+        const bankBal = cashFlow(db, "1970-01-01", today()).closing;
         const tiles = [
           { label:"On the road", value:onRoad, was:P.single ? "vans out today" : (vanWord + " on campaigns"), icon:"fleet", go:() => (P.single && onSheet) ? onSheet({ type:"vansout", date: P.from }) : (onGo && onGo("daysheet")) },
           perm.money && { label:"On rent", value:inr(rentAmt), vtone:"in", was:rentCount + " " + vanWord, icon:"wallet", go:() => (P.single && onSheet) ? onSheet({ type:"vansrent", date: P.from }) : (onGo && onGo("daysheet")) },
           { label:"Clients served", value:clientsServed, was:"vans ran " + dayWord, icon:"vendor", go:() => onSheet ? onSheet({ type:"clientsserved", from:P.from, to:P.to, label:P.label }) : (onGo && onGo("vendors")) },
-          perm.money && { label:"Collections", value:inr(fig.collected), vtone:"in", icon:"money", delta:mkDelta(fig.collected, prevCollected), was:prevCollected ? "was " + inr(prevCollected) : "received " + dayWord, go:() => onSheet ? onSheet({ type:"collections", from:P.from, to:P.to, label:P.label }) : (onGo && onGo("money")) },
+          perm.money && { label:"Bank balance", value:inr(bankBal), vtone:bankBal >= 0 ? "in" : "out", icon:"money", was:"in the bank now", go:() => onGo && onGo("money") },
           perm.money && { label:"Expenses", value:inr(expenses), vtone:"out", icon:"trendDown", delta:mkDelta(expenses, prevExpenses, true), was:prevExpenses ? "was " + inr(prevExpenses) : (fig.spend.length + " " + dayWord), go:() => onSheet ? onSheet({ type:"expensespop", from:P.from, to:P.to, label:P.label }) : (onGo && onGo("money")) },
           perm.money && { label:"Net cash flow", value:inr(fig.collected - expenses), vtone:(fig.collected - expenses) >= 0 ? "in" : "out", icon:"trendUp", delta:mkDelta(fig.collected - expenses, prevCollected - prevExpenses), was:"money in \u2212 out", go:() => onSheet ? onSheet({ type:"netcash", from:P.from, to:P.to, label:P.label }) : (onGo && onGo("money")) },
           perm.money && { label:"Receivables due", value:inr(rec.total), vtone:"out", icon:"calendar", was:"owed now", go:() => onSheet && onSheet({ type:"receivablespop" }) },
