@@ -724,6 +724,11 @@ const ROLES = {
 /* Names used before these levels existed. Accounts keep working unchanged. */
 const ROLE_ALIAS = { "Director":"Super Admin", "":"Super Admin", "Field manager":"Manager" };
 const roleKey = (r) => { const k = ROLE_ALIAS[r || ""] || r; return ROLES[k] ? k : "Salesperson"; };   // unknown role: least access
+// Display name for a role. The TOP level is stored as "Super Admin" (the backend
+// and db.php gate admin access on that exact word), but is shown to people as
+// "System Admin". Only the label changes — the stored value and every permission
+// check stay "Super Admin", so nothing server-side breaks.
+const roleLabel = (r) => { const k = roleKey(r); return k === "Super Admin" ? "System Admin" : k; };
 const STAFF_ROLES = ["Manager", "Finance", "Salesperson"];
 // logins each level may create or remove
 const ROLE_NAMES = ["Super Admin", "Admin", ...STAFF_ROLES];
@@ -6655,7 +6660,7 @@ function OfficeUsersSheet({ setToast, onClose, myRole, myEmail, onAudit, onSelfR
     setBusy(false);
     if (!res || res.error) { setToast(res && res.error ? res.error : "Could not create that login"); return; }
     setMade({ ...f });
-    if (onAudit) onAudit("Login created", "login", f.email, f.name + " (" + f.email + ") as " + f.role);
+    if (onAudit) onAudit("Login created", "login", f.email, f.name + " (" + f.email + ") as " + roleLabel(f.role));
     set({ name:"", email:"", password:"", role:"Salesperson" });
     load();
   };
@@ -6680,8 +6685,8 @@ function OfficeUsersSheet({ setToast, onClose, myRole, myEmail, onAudit, onSelfR
     const res = await apiPost("admin_users.php", { setrole_id: u.id, role: roleVal });
     setBusy(false);
     if (!res || res.error) { setToast(res && res.error ? res.error : "Could not change the level"); return; }
-    setToast("Level changed to " + roleVal);
-    if (onAudit) onAudit("Login level changed", "login", u.email, (u.name || u.email) + ": " + roleKey(u.role) + " → " + roleVal);
+    setToast("Level changed to " + roleLabel(roleVal));
+    if (onAudit) onAudit("Login level changed", "login", u.email, (u.name || u.email) + ": " + roleLabel(u.role) + " → " + roleLabel(roleVal));
     setRoleEditId(null); load();
   };
 
@@ -6730,7 +6735,7 @@ function OfficeUsersSheet({ setToast, onClose, myRole, myEmail, onAudit, onSelfR
               <div className="vz-meta" style={{ wordBreak:"break-all" }}>{u.email}</div>
             </div>
             <div style={{ textAlign:"right" }}>
-              <Chip c={roleKey(u.role) === "Super Admin" ? "c-red" : roleKey(u.role) === "Admin" ? "c-blue" : "c-green"}>{roleKey(u.role)}</Chip>
+              <Chip c={roleKey(u.role) === "Super Admin" ? "c-red" : roleKey(u.role) === "Admin" ? "c-blue" : "c-green"}>{roleLabel(u.role)}</Chip>
             </div>
           </div>
           {editId === u.id ? (
@@ -6741,7 +6746,7 @@ function OfficeUsersSheet({ setToast, onClose, myRole, myEmail, onAudit, onSelfR
           ) : roleEditId === u.id ? (
             <div className="vz-inline" style={{ gap:8, flexWrap:"wrap", alignItems:"center" }}>
               <select value={roleVal} onChange={e => setRoleVal(e.target.value)} style={{ flex:"1 1 160px", minWidth:140 }}>
-                {canSet.map(r => <option key={r} value={r}>{r}</option>)}
+                {canSet.map(r => <option key={r} value={r}>{roleLabel(r)}</option>)}
               </select>
               <button className="vz-btn" style={{ marginBottom:0, width:"auto" }} disabled={busy} onClick={() => saveRole(u)}>{busy ? "Saving…" : "Save level"}</button>
               <button className="vz-btn alt" style={{ marginBottom:0, width:"auto" }} onClick={() => { setRoleEditId(null); setRoleVal(""); }}>Cancel</button>
@@ -6752,7 +6757,7 @@ function OfficeUsersSheet({ setToast, onClose, myRole, myEmail, onAudit, onSelfR
               {canSet.includes(roleKey(u.role)) && <button className="vz-btn alt" style={{ marginBottom:0 }} onClick={() => { setRoleEditId(u.id); setRoleVal(roleKey(u.role)); }}>Change level</button>}
               {canSet.includes(roleKey(u.role))
                 ? <button className="vz-btn warn" style={{ marginBottom:0 }} onClick={() => remove(u)}>Remove this login</button>
-                : !canEdit(u) && <div className="vz-meta">Only a Super Admin can change this login.</div>}
+                : !canEdit(u) && <div className="vz-meta">Only a System Admin can change this login.</div>}
             </div>
           )}
         </div>
@@ -6768,7 +6773,7 @@ function OfficeUsersSheet({ setToast, onClose, myRole, myEmail, onAudit, onSelfR
       </F>
       <F label="Role">
         <select value={f.role} onChange={e => set({ ...f, role: e.target.value })}>
-          {[...canSet].reverse().map(r => <option key={r} value={r}>{r} — {ROLE_HINT[r]}</option>)}
+          {[...canSet].reverse().map(r => <option key={r} value={r}>{roleLabel(r)} — {ROLE_HINT[r]}</option>)}
         </select>
       </F>
       <button className="vz-btn" disabled={!ready || busy} onClick={create}>{busy ? "Creating…" : "Create login"}</button>
@@ -16574,9 +16579,9 @@ function VibeCRM() {
           <div className="vz-eyebrow">Office logins</div>
           <div className="vz-card">
             <div className="vz-meta" style={{ marginTop:0 }}>
-              Give every person their own login rather than sharing yours. Levels: Super Admin and
+              Give every person their own login rather than sharing yours. Levels: System Admin and
               Admin run the app; Manager, Finance and Salesperson are staff and see only what the
-              job needs. {perm.danger ? "As Super Admin you can create any level." : "As Admin you can create and remove staff logins."}
+              job needs. {perm.danger ? "As System Admin you can create any level." : "As Admin you can create and remove staff logins."}
             </div>
             <button className="vz-btn alt" style={{ marginTop:10 }} onClick={() => setSheet({ type:"users" })}>Manage office logins</button>
             <button className="vz-btn alt" style={{ marginTop:8, marginBottom:0 }} onClick={() => setSheet({ type:"audit" })}>Open the audit log</button>
