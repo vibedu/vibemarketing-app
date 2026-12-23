@@ -6635,7 +6635,7 @@ function TrashSheet({ trash, vendorOf, onRestore, onPurge, onClose }) {
 /* Office logins, managed by a Super Admin (any level) or an Admin (staff only). The password is set here and never
    comes back from the server, so it has to be handed over at the time — the
    sheet keeps it on screen until it is dismissed for exactly that reason. */
-function OfficeUsersSheet({ setToast, onClose, myRole, myEmail, onAudit, onSelfRenamed }) {
+function OfficeUsersSheet({ setToast, onClose, myRole, myEmail, onAudit, onSelfRenamed, onSelfUsernameChanged }) {
   const canSet = rolesManagedBy(myRole);           // the levels this person may create or remove
   const [users, setUsers] = useState(null);        // null = still loading
   const [err, setErr] = useState("");
@@ -6646,6 +6646,8 @@ function OfficeUsersSheet({ setToast, onClose, myRole, myEmail, onAudit, onSelfR
   const [editName, setEditName] = useState("");
   const [roleEditId, setRoleEditId] = useState(null); // the login whose level is being changed
   const [roleVal, setRoleVal] = useState("");
+  const [userEditId, setUserEditId] = useState(null); // the login whose username is being changed
+  const [userVal, setUserVal] = useState("");
 
   const load = async () => {
     const res = await apiGet("admin_users.php");
@@ -6688,6 +6690,21 @@ function OfficeUsersSheet({ setToast, onClose, myRole, myEmail, onAudit, onSelfR
     setToast("Level changed to " + roleLabel(roleVal));
     if (onAudit) onAudit("Login level changed", "login", u.email, (u.name || u.email) + ": " + roleLabel(u.role) + " → " + roleLabel(roleVal));
     setRoleEditId(null); load();
+  };
+
+  const saveUsername = async (u) => {
+    const username = userVal.trim().toLowerCase();
+    if (username === String(u.email || "").toLowerCase()) { setUserEditId(null); setUserVal(""); return; }
+    if (!/^[a-z0-9._-]{2,40}$/.test(username)) { setToast("Username: 2–40 characters — letters, numbers and . _ - only (no spaces or @)"); return; }
+    setBusy(true);
+    const res = await apiPost("admin_users.php", { username_id: u.id, username });
+    setBusy(false);
+    if (!res || res.error) { setToast(res && res.error ? res.error : "Could not change the username"); return; }
+    setToast("Username changed to " + username);
+    if (onAudit) onAudit("Login username changed", "login", username, (u.name || u.email) + ": " + u.email + " → " + username);
+    // If it was my own login, keep this session in step (I stay signed in; the new name is what I type next time).
+    if (String(u.email || "").toLowerCase() === String(myEmail || "").toLowerCase() && onSelfUsernameChanged) onSelfUsernameChanged(username);
+    setUserEditId(null); setUserVal(""); load();
   };
 
   const remove = async (u) => {
@@ -6751,9 +6768,20 @@ function OfficeUsersSheet({ setToast, onClose, myRole, myEmail, onAudit, onSelfR
               <button className="vz-btn" style={{ marginBottom:0, width:"auto" }} disabled={busy} onClick={() => saveRole(u)}>{busy ? "Saving…" : "Save level"}</button>
               <button className="vz-btn alt" style={{ marginBottom:0, width:"auto" }} onClick={() => { setRoleEditId(null); setRoleVal(""); }}>Cancel</button>
             </div>
+          ) : userEditId === u.id ? (
+            <div>
+              <div className="vz-inline" style={{ gap:8, flexWrap:"wrap", alignItems:"center" }}>
+                <input value={userVal} onChange={e => setUserVal(e.target.value)} placeholder="new username"
+                  autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} autoFocus style={{ flex:"1 1 160px", minWidth:140 }} />
+                <button className="vz-btn" style={{ marginBottom:0, width:"auto" }} disabled={busy || !userVal.trim()} onClick={() => saveUsername(u)}>{busy ? "Saving…" : "Save username"}</button>
+                <button className="vz-btn alt" style={{ marginBottom:0, width:"auto" }} onClick={() => { setUserEditId(null); setUserVal(""); }}>Cancel</button>
+              </div>
+              <div className="vz-meta" style={{ marginTop:4 }}>Lowercase letters, numbers and . _ - only — no spaces or @. This is what they type to sign in.</div>
+            </div>
           ) : (
             <div className="vz-inline" style={{ gap:8, flexWrap:"wrap" }}>
               {canEdit(u) && <button className="vz-btn alt" style={{ marginBottom:0 }} onClick={() => { setEditId(u.id); setEditName(u.name || ""); }}>Edit name</button>}
+              {canEdit(u) && <button className="vz-btn alt" style={{ marginBottom:0 }} onClick={() => { setUserEditId(u.id); setUserVal(u.email || ""); }}>Change username</button>}
               {canSet.includes(roleKey(u.role)) && <button className="vz-btn alt" style={{ marginBottom:0 }} onClick={() => { setRoleEditId(u.id); setRoleVal(roleKey(u.role)); }}>Change level</button>}
               {canSet.includes(roleKey(u.role))
                 ? <button className="vz-btn warn" style={{ marginBottom:0 }} onClick={() => remove(u)}>Remove this login</button>
@@ -16926,7 +16954,8 @@ function VibeCRM() {
         onClose={() => setSheet(null)} />}
       {sheet?.type === "settings" && Settings()}
       {sheet?.type === "gst" && <GstSheet db={db} vendorOf={vendorOf} onClose={() => setSheet(null)} />}
-      {sheet?.type === "users" && <OfficeUsersSheet setToast={setToast} onClose={() => setSheet(null)} myRole={db.adminRole} myEmail={meId.email} onAudit={logAudit} onSelfRenamed={(name) => setDb(d => ({ ...d, adminName: name, users: (d.users || []).map(u => (u.id === d.userId ? { ...u, name } : u)) }))} />}
+      {sheet?.type === "users" && <OfficeUsersSheet setToast={setToast} onClose={() => setSheet(null)} myRole={db.adminRole} myEmail={meId.email} onAudit={logAudit} onSelfRenamed={(name) => setDb(d => ({ ...d, adminName: name, users: (d.users || []).map(u => (u.id === d.userId ? { ...u, name } : u)) }))}
+        onSelfUsernameChanged={(username) => setDb(d => ({ ...d, adminEmail: username }))} />}
       {sheet?.type === "audit" && <AuditSheet rows={db.audit} onClose={() => setSheet(null)} />}
       {sheet?.type === "trash" && <TrashSheet trash={db.trash} vendorOf={vendorOf} onRestore={(k, i) => { restoreFromTrash(k, i); setToast("Restored — it will sync back to everyone."); }} onPurge={(k, i) => { purgeTrash(k, i); setToast("Removed for good."); }} onClose={() => setSheet(null)} />}
       {sheet?.type === "ratecard" && <RateCardSheet settings={db.settings} onSet={(patch) => Object.entries(patch).forEach(([k, v]) => setSetting(k, v))} onClose={() => setSheet(null)} />}
