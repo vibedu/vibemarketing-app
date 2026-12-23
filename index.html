@@ -2891,6 +2891,13 @@ const SYNC_KEYS = { vendors:"vendor", suppliers:"supplier", orders:"order", paym
    hand-kept, so it can never fall out of step with SYNC_KEYS above. The record
    kinds are canonical server-side in api/sync-rbac.json. */
 const SYNC_KEY_OF = Object.fromEntries(Object.entries(SYNC_KEYS).map(([coll, kind]) => [kind, coll]));
+/* Company-wide money baselines typed once (opening/bank balances, petty float).
+   They live in db.settings, which does NOT sync, so each login kept its own and
+   the bank balance differed device to device. These ride a single shared config
+   record ("money", in the already-synced crmCfg collection) so a figure set on
+   one login reaches them all. Only these keys sync; the rest of settings stays
+   per-device. */
+const MONEY_SYNC_KEYS = ["openingBalance", "openingBalanceDate", "bankOpeningBalance", "bankOpeningDate", "pettyBalance", "pettyBalanceDate"];
 
 /* Festival / occasion campaigns to remind customers about ahead of time.
    Dates are approximate — the admin can edit or add more. Reminders fire at each offset. */
@@ -12869,6 +12876,15 @@ function VibeCRM() {
             next[key] = mine ? list.map(x => (x.id === r.id ? rec : x)) : [rec, ...list];
           }
         });
+        // The company-wide money baselines ride a shared "money" config record;
+        // once it's pulled, copy its figures into settings so the balance reads
+        // the same on this login as on the one that set it.
+        const moneyRec = (next.crmCfg || []).find(c => c.id === "money");
+        if (moneyRec) {
+          const settings = { ...next.settings };
+          MONEY_SYNC_KEYS.forEach(mk => { if (moneyRec[mk] !== undefined) settings[mk] = moneyRec[mk]; });
+          next.settings = settings;
+        }
         // Tombstones the server has taken no longer need repeating (measured on
         // our own clock, for the same reason as the push filter above).
         // Keep tombstones rather than dropping them the moment they're pushed: a
@@ -13346,7 +13362,19 @@ function VibeCRM() {
     if (keys.length > 60) keys.slice(0, keys.length - 60).forEach(k => { delete next[k]; });
     return next;
   });
-  const setSetting = (k, v) => setDb(d => ({ ...d, settings: { ...d.settings, [k]: v } }));
+  const setSetting = (k, v) => {
+    setDb(d => ({ ...d, settings: { ...d.settings, [k]: v } }));
+    // A money baseline is company-wide: mirror the whole set into the shared
+    // "money" config record so it travels to every login (put() stamps it and
+    // schedules the push). Other settings stay local to this device.
+    if (MONEY_SYNC_KEYS.includes(k)) {
+      const cur = { ...db.settings, [k]: v };
+      const prev = (db.crmCfg || []).find(c => c.id === "money") || {};
+      const money = { ...prev, id: "money" };
+      MONEY_SYNC_KEYS.forEach(mk => { money[mk] = cur[mk]; });
+      put("crmCfg", money);
+    }
+  };
 
   const vendorOf = (id) => db.vendors.find(v => v.id === id);
   const orderOf = (id) => db.orders.find(o => o.id === id);
