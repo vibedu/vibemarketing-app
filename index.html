@@ -967,6 +967,23 @@ const orderMath = (o) => {
   return { base, extras, extrasAdd, extraList, discount, sub, gst, cgst, sgst, igst, inter, total, roundOff, days, outRate, outKm, outstation, extraKm, shortageKm, extraKmAmt, shortageKmAmt, kmRate, advance };
 };
 
+/* A proforma or an invoice can be edited into its own document, with figures
+   that differ from the quotation. The edited copy lives on the campaign
+   (o.proformaDoc / o.invoiceDoc); when it is in use we merge it over the
+   campaign just to draw that one document — the campaign itself never changes.
+   These are the billing inputs a document copy may carry. */
+const DOC_OVERRIDE_FIELDS = ["vehicles","rate","dayWise","days","start","end","months","fabrication","flex","discount","advanceMode","advancePct","advanceAmount","outRate","outKm","kmRate","extraKm","shortageKm","igst","extraItems"];
+const mergeDocOverride = (o, kind) => {
+  const d = kind === "proforma" ? (o && o.proformaDoc) : kind === "invoice" ? (o && o.invoiceDoc) : null;
+  if (!d || !d.use) return o;
+  const out = { ...o };
+  DOC_OVERRIDE_FIELDS.forEach(k => { if (d[k] !== undefined) out[k] = d[k]; });
+  if (kind === "proforma") { if (d.date) out.piDate = d.date; if (d.number) out.piNo = d.number; }
+  if (kind === "invoice")  { if (d.date) out.invDate = d.date; if (d.number) out.invNo = d.number; if (d.gst !== undefined) out.gst = d.gst; }
+  if (d.terms != null && String(d.terms).trim() !== "") out._docTerms = d.terms;
+  return out;
+};
+
 /* A day-wise campaign ("quote for a number of days, no fixed dates") has no
    start or end field to bind anything to — and several places in the app
    need one anyway: when the advance is due, which attendance and expense
@@ -1448,6 +1465,9 @@ const newDocPage = () => {
    paying nothing up front, or 30%, would then contradict its own figures — so
    term 2 is rewritten to match this campaign before it is printed. */
 const termsForOrder = (s, o) => {
+  // A document (proforma/invoice) can carry its own terms, typed in its editor.
+  if (o && o._docTerms != null && String(o._docTerms).trim() !== "")
+    return String(o._docTerms).split("\n").map(t => t.trim()).filter(Boolean);
   const amtMode = o && o.advanceMode === "amount";
   const pct = advanceRate(o);
   const advAmt = amtMode ? orderMath(o).advance : 0;
@@ -4394,6 +4414,104 @@ const EXTRA_PRESETS = [
   { label: "Barricade",           desc: "Barricade branding",       hsn: "998912" },
   { label: "Excess km",           desc: "Excess kilometres run",    hsn: "998365" },
 ];
+
+/* Edit a proforma (and, in a later phase, an invoice) as its own document.
+   It opens as a copy of the campaign's billing; whatever is changed here is
+   saved onto the campaign as that document's own figures, so the proforma can
+   differ from the quotation without touching the campaign or the quotation. */
+function DocEditSheet({ kind, order, settings = {}, canEditNumber = true, onSave, onClose }) {
+  const isInv = kind === "invoice";
+  const label = isInv ? "invoice" : "proforma";
+  const Label = isInv ? "Invoice" : "Proforma";
+  const prior = (isInv ? order.invoiceDoc : order.proformaDoc) || null;
+  const seed = () => {
+    const base = { ...order, ...(prior && prior.use ? prior : {}) };
+    return {
+      date:   (prior && prior.date)   || (isInv ? (order.invDate || today()) : (order.piDate || today())),
+      number: (prior && prior.number) || (isInv ? (order.invNo || "") : (order.piNo || "")),
+      vehicles: +base.vehicles || 0, rate: +base.rate || 0,
+      dayWise: !!base.dayWise, days: +base.days || (spanDays(base.start, base.end) || 0),
+      start: base.start || "", end: base.end || "", months: +base.months || 0,
+      fabrication: +base.fabrication || 0, flex: +base.flex || 0, discount: +base.discount || 0,
+      advanceMode: base.advanceMode || "pct",
+      advancePct: base.advancePct != null && base.advancePct !== "" ? +base.advancePct : 50,
+      advanceAmount: +base.advanceAmount || 0,
+      outRate: base.outRate, outKm: base.outKm, kmRate: base.kmRate, extraKm: base.extraKm, shortageKm: base.shortageKm,
+      igst: base.igst, gst: isInv ? (prior && prior.gst !== undefined ? prior.gst : !!order.gst) : order.gst,
+      extraItems: (Array.isArray(base.extraItems) ? base.extraItems : []).map(x => ({ ...x })),
+      terms: (prior && prior.terms != null) ? prior.terms : (settings.invTerms || ""),
+    };
+  };
+  const [f, set] = useState(seed);
+  const num = (k, { max = Infinity } = {}) => (e) => {
+    const raw = e.target.value;
+    if (raw === "") return set({ ...f, [k]: "" });
+    set({ ...f, [k]: Math.min(max, Math.max(0, Math.floor(Number(raw) || 0))) });
+  };
+  const setDays = (e) => {
+    const raw = e.target.value;
+    const d = raw === "" ? "" : Math.max(0, Math.floor(Number(raw) || 0));
+    const next = { ...f, days: d };
+    if (!f.dayWise && f.start && d !== "") next.end = addDays(f.start, Math.max(1, d) - 1);
+    set(next);
+  };
+  const extra = Array.isArray(f.extraItems) ? f.extraItems : [];
+  const setExtra = (i, k, val) => { const a = extra.slice(); a[i] = { ...a[i], [k]: val }; set({ ...f, extraItems: a }); };
+  const addExtra = () => set({ ...f, extraItems: [...extra, { id: uid(), desc: "", qty: "", rate: "", amount: "" }] });
+  const delExtra = (i) => set({ ...f, extraItems: extra.filter((_, j) => j !== i) });
+  const m = orderMath(f);
+  const save = () => {
+    const doc = {
+      use: true, date: f.date, number: String(f.number || "").trim(),
+      vehicles: +f.vehicles || 0, rate: +f.rate || 0, dayWise: f.dayWise,
+      days: +f.days || 0, start: f.start, end: f.end, months: +f.months || 0,
+      fabrication: +f.fabrication || 0, flex: +f.flex || 0, discount: +f.discount || 0,
+      advanceMode: f.advanceMode, advancePct: +f.advancePct || 0, advanceAmount: +f.advanceAmount || 0,
+      outRate: f.outRate, outKm: f.outKm, kmRate: f.kmRate, extraKm: f.extraKm, shortageKm: f.shortageKm,
+      igst: f.igst, extraItems: extra, terms: f.terms, editedAt: new Date().toISOString(),
+    };
+    if (isInv) doc.gst = f.gst;
+    onSave(doc);
+  };
+  return (
+    <Sheet title={"Edit " + label} onClose={onClose}>
+      <div className="vz-meta" style={{ marginBottom: 10 }}>
+        This {label} starts as a copy of the campaign. Change anything below and it is saved as this {label}'s own figures — the quotation and the campaign stay as they are.
+      </div>
+      <F label={Label + " date"}><input type="date" value={f.date || ""} onChange={e => set({ ...f, date: e.target.value })} /></F>
+      <F label={Label + " number"}>
+        <input value={f.number || ""} onChange={e => set({ ...f, number: e.target.value })} placeholder="auto" disabled={!canEditNumber} />
+      </F>
+      {!canEditNumber && <div className="vz-meta" style={{ marginTop: -6, marginBottom: 8 }}>Only a System Admin can change the invoice number.</div>}
+      <F label="Vehicles"><input inputMode="numeric" value={f.vehicles} onChange={num("vehicles")} /></F>
+      <F label="Rate / vehicle / day ₹"><input inputMode="numeric" value={f.rate} onChange={num("rate")} /></F>
+      <F label="Days"><input inputMode="numeric" value={f.days} onChange={setDays} /></F>
+      <F label="Fabrication ₹"><input inputMode="numeric" value={f.fabrication} onChange={num("fabrication")} /></F>
+      <F label="Flex printing ₹"><input inputMode="numeric" value={f.flex} onChange={num("flex")} /></F>
+      <F label="Discount ₹"><input inputMode="numeric" value={f.discount} onChange={num("discount")} /></F>
+      <F label={f.advanceMode === "amount" ? "Advance ₹" : "Advance %"}>
+        <input inputMode="numeric" value={f.advanceMode === "amount" ? f.advanceAmount : f.advancePct}
+          onChange={f.advanceMode === "amount" ? num("advanceAmount") : num("advancePct", { max: 100 })} />
+      </F>
+      <div className="vz-field">
+        <label>Extra line items</label>
+        {extra.map((it, i) => (
+          <div key={it.id || i} className="vz-inline" style={{ gap: 6, marginBottom: 6, alignItems: "center" }}>
+            <input style={{ flex: "1 1 150px" }} placeholder="Description" value={it.desc || ""} onChange={e => setExtra(i, "desc", e.target.value)} />
+            <input style={{ width: 120 }} inputMode="numeric" placeholder="Amount ₹" value={it.amount || ""} onChange={e => setExtra(i, "amount", e.target.value)} />
+            <button className="vz-chip c-grey" onClick={() => delExtra(i)}>✕</button>
+          </div>
+        ))}
+        <button className="vz-chip c-blue" onClick={addExtra} style={{ marginTop: 4 }}>+ Add line</button>
+      </div>
+      <F label="Terms &amp; conditions">
+        <textarea rows={6} value={f.terms} onChange={e => set({ ...f, terms: e.target.value })} placeholder="One term per line" />
+      </F>
+      <div className="vz-meta" style={{ margin: "10px 0" }}>This {label} total: <b style={{ color: "var(--ink)" }}>{inr(m.total)}</b> · advance {inr(m.advance)}</div>
+      <button className="vz-btn go" onClick={save} style={{ marginBottom: 0 }}>Save {label}</button>
+    </Sheet>
+  );
+}
 
 function OrderForm({ init, vendors, settings = {}, onSave, onClose, presetVendorId }) {
   const [f, set] = useState(init || {
@@ -13756,8 +13874,11 @@ function VibeCRM() {
   const openDoc = async (o0, kind0) => {
     const kind = (kind0 === "TAX INVOICE" || kind0 === "invoice") ? "invoice" : kind0 === "proforma" ? "proforma" : "quotation";
     if (kind === "proforma" && !isConfirmed(o0)) { setToast("Record the customer's confirmation before issuing a proforma invoice"); return; }
-    const { rec: o, fresh } = withDocNo(o0, kind);
-    if (fresh) put("orders", o);
+    const { rec: recNo, fresh } = withDocNo(o0, kind);
+    if (fresh) put("orders", recNo);
+    // If this proforma/invoice has been edited into its own document, draw it
+    // from that edited copy rather than the campaign's live figures.
+    const o = mergeDocOverride(recNo, kind);
     const v = effVendor(vendorOf(o.vendorId), o), m = orderMath(o);
     // Print the chosen bank account (set when raising the invoice), else the default.
     const s = withBankAccount(db.settings, o.bankAcctId ? bankAccountById(db.settings, o.bankAcctId) : null);
@@ -14679,10 +14800,12 @@ function VibeCRM() {
             : <>
                 <div className="vz-meta">
                   {piIssued ? docNoOf(o, "proforma") + " · " + dmy(o.piDate || o.created) + " · " : ""}
-                  Advance {inr(m.advance)}{advancePctLabel(o)} · received {inr(paid)}
+                  {(() => { const pm = (o.proformaDoc && o.proformaDoc.use) ? orderMath(mergeDocOverride(o, "proforma")) : m;
+                    return "Advance " + inr(pm.advance) + advancePctLabel(o) + " · received " + inr(paid) + ((o.proformaDoc && o.proformaDoc.use) ? " · edited" : ""); })()}
                 </div>
                 <div className="vz-inline" style={{ marginTop:8, flexWrap:"wrap" }}>
                   <button className="vz-chip c-blue" disabled={docBusy} onClick={() => openDoc(o, "proforma")}>{docBusy ? "Preparing…" : "View / PDF"}</button>
+                  <button className="vz-chip c-grey" onClick={() => { setOpenOrder(null); setSheet({ type:"docedit", kind:"proforma", orderId:o.id }); }}>Edit proforma</button>
                   <button className="vz-chip c-green" onClick={() => { setOpenOrder(null); sendDoc(o, "proforma"); }}>Send</button>
                   <button className="vz-chip c-yellow" onClick={() => { setOpenOrder(null); setSheet({ type:"paylink", data:o }); }}>Payment link</button>
                 </div>
@@ -17456,6 +17579,23 @@ function VibeCRM() {
             if (!sheet.data && db.settings.autoSendProforma) setTimeout(() => openDoc(recH, "quotation"), 250);
           }} />
       )}
+      {sheet?.type === "docedit" && (() => {
+        const co = orderOf(sheet.orderId);
+        if (!co) return null;
+        const isInv = sheet.kind === "invoice";
+        const canEditNumber = !isInv || roleKey(db.adminRole) === "Super Admin";
+        return (
+          <DocEditSheet kind={sheet.kind} order={co} settings={db.settings} canEditNumber={canEditNumber}
+            onClose={() => { setSheet(null); setOpenOrder(co.id); }}
+            onSave={(doc) => {
+              const key = isInv ? "invoiceDoc" : "proformaDoc";
+              const also = isInv ? {} : { piNo: doc.number || co.piNo, piDate: doc.date || co.piDate };
+              put("orders", { ...co, [key]: doc, ...also });
+              setSheet(null); setOpenOrder(co.id);
+              setToast((isInv ? "Invoice" : "Proforma") + " saved");
+            }} />
+        );
+      })()}
       {sheet?.type === "confirm" && (() => {
         const co = orderOf(sheet.orderId);
         if (!co) return null;
