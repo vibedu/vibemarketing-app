@@ -12776,10 +12776,21 @@ function VibeCRM() {
     syncingRef.current = false;
   };
 
+  /* Push local edits out quickly: a debounced sync fires a couple of seconds
+     after the last change, so another device sees it without waiting for the
+     poll below or anyone tapping "Sync now". Collapsed if several edits land
+     together; runSync itself no-ops when one is already in flight. */
+  const syncSoonRef = useRef(null);
+  const scheduleSync = () => {
+    if (!dbRef.current || !dbRef.current.adminToken) return;
+    clearTimeout(syncSoonRef.current);
+    syncSoonRef.current = setTimeout(() => runSync({ quiet: true }), 2500);
+  };
+
   useEffect(() => {
     if (!loaded || mode !== "manager" || !db.adminToken) return;
     const t = setTimeout(() => runSync({ quiet: true }), 800);   // shortly after opening
-    const iv = setInterval(() => runSync({ quiet: true }), 60000);
+    const iv = setInterval(() => runSync({ quiet: true }), 30000);
     const onBack = () => { if (document.visibilityState === "visible") runSync({ quiet: true }); };
     window.addEventListener("online", onBack);
     document.addEventListener("visibilitychange", onBack);
@@ -12985,12 +12996,15 @@ function VibeCRM() {
   /* Records carry the moment they last changed so the server can decide which
      copy wins, and deletes leave a tombstone so they reach other devices too
      (a removed row would otherwise be re-created by the next pull). */
-  const put = (key, item) => setDb(d => {
-    const arr = d[key] || [];
-    const rec = SYNC_KEYS[key] ? { ...item, updatedAt: new Date().toISOString() } : item;
-    return { ...d, [key]: arr.some(x => x.id === rec.id) ? arr.map(x => (x.id === rec.id ? rec : x)) : [rec, ...arr] };
-  });
-  const drop = (key, id) => setDb(d => {
+  const put = (key, item) => {
+    setDb(d => {
+      const arr = d[key] || [];
+      const rec = SYNC_KEYS[key] ? { ...item, updatedAt: new Date().toISOString() } : item;
+      return { ...d, [key]: arr.some(x => x.id === rec.id) ? arr.map(x => (x.id === rec.id ? rec : x)) : [rec, ...arr] };
+    });
+    if (SYNC_KEYS[key]) scheduleSync();
+  };
+  const drop = (key, id) => { if (SYNC_KEYS[key]) scheduleSync(); return setDb(d => {
     const gone = (d[key] || []).find(x => x.id === id);
     const next = { ...d, [key]: (d[key] || []).filter(x => x.id !== id) };
     if (SYNC_KEYS[key]) {
@@ -13008,7 +13022,7 @@ function VibeCRM() {
       }
     }
     return next;
-  });
+  }); };
   /* Bring a deleted record back: re-stamp it (newer than its tombstone so the
      server accepts it), drop the tombstone so the next pull won't remove it again,
      and take it out of Trash. */
