@@ -13177,7 +13177,7 @@ function VibeCRM() {
   const finNavRef = useRef(false);
   useEffect(() => {
     if (tab === "money") {
-      if (!finNavRef.current) { setFinView("menu"); setSheet({ type:"ledger" }); }
+      if (!finNavRef.current) { setFinView("menu"); setSheet(perm.users ? null : { type:"ledger" }); }
       finNavRef.current = false;
     }
   }, [tab]);
@@ -15360,7 +15360,6 @@ function VibeCRM() {
       const pay = payables(db);
       const nCards = (db.fuelCards || []).length;
       const menu = [
-        ...(perm.users ? [{ title:"Overview", tint:"#2E5FD0", icon:"M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z", sub:"Balances, charts, campaign profit & forecast.", onClick:() => setFinView("overview") }] : []),
         { title:"Daily ledger",          tint:"#1E2A44", icon:"M4 5a2 2 0 0 1 2-2h12v18H6a2 2 0 0 1-2-2zM8 7h8M8 11h8M8 15h5", sub:"Money in & out / expenses, with the running total.", onClick:() => setSheet({ type:"ledger" }) },
         { title:"Day book",              tint:"#E5601F", icon:"M12 6c-1.5-1-4-1.5-6-1v12c2-.5 4.5 0 6 1 1.5-1 4-1.5 6-1V5c-2-.5-4.5 0-6 1zM12 6v12", sub: pendingVouchers > 0 ? pendingVouchers + " entr" + (pendingVouchers === 1 ? "y" : "ies") + " still to post." : "All posted for this month.", onClick:() => setSheet({ type:"daybook" }) },
         { title:"Pending from clients",  tint:"#B7791F", icon:"M12 8v4l3 2M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z", sub: rec.rows.length === 0 ? "Every invoice settled." : inr(rec.total) + " · " + rec.rows.length + " invoice" + (rec.rows.length === 1 ? "" : "s") + (rec.overdue > 0 ? " · " + inr(rec.overdue) + " overdue" : ""), onClick:() => setSheet({ type:"receivables" }) },
@@ -15399,9 +15398,19 @@ function VibeCRM() {
 
     return (
       <>
-        {(finView !== "overview" || !perm.users) ? financeMenu : (
+        {!perm.users ? financeMenu : (
           <>
-            <button className="vz-btn alt" style={{ marginBottom:12, width:"auto", display:"inline-flex", alignItems:"center", gap:6, padding:"9px 14px" }} onClick={() => setFinView("menu")}>← Back to Finance</button>
+            {(db.payFails || []).length > 0 && (
+              <button className="vz-card vz-tapcard" style={{ width:"100%", textAlign:"left", background:"#FDECEC", borderColor:"#F3C0C0", marginBottom:10 }}
+                onClick={() => setSheet({ type:"payissues" })}>
+                <div className="vz-row">
+                  <div style={{ minWidth:0 }}>
+                    <div className="vz-title" style={{ color:"#B4262A" }}>⚠ {(db.payFails || []).length} payment problem{(db.payFails || []).length === 1 ? "" : "s"}</div>
+                    <div className="vz-meta">A customer's payment failed, or a link was cancelled/expired — tap to follow up.</div>
+                  </div>
+                </div>
+              </button>
+            )}
         <div className="vz-eyebrow" style={{ marginTop:0 }}>Finance Dashboard</div>
         <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fit, minmax(230px, 1fr))", gap:8, marginBottom:12 }}>
           {[
@@ -16601,13 +16610,12 @@ function VibeCRM() {
                 {g.title && <div className="vz-navgroup">{g.title}</div>}
                 {items.map(it => (
                   <React.Fragment key={it.k}>
-                    <button data-on={tab === it.k ? "1" : "0"} onClick={() => { setTab(it.k); setSheet(it.k === "money" ? { type:"ledger" } : null); setQ(""); }}>
+                    <button data-on={tab === it.k ? "1" : "0"} onClick={() => { setTab(it.k); setSheet(it.k === "money" ? (perm.users ? null : { type:"ledger" }) : null); setQ(""); }}>
                       <Icon d={navIcon(it.k)} /><span>{it.l}</span>
                     </button>
                     {it.k === "money" && (() => { const onMoney = tab === "money"; return (
                       <div className="vz-subnav">
                         {[
-                          ...(perm.users ? [{ label:"Overview", on: onMoney && finView === "overview" && !sheet, go:() => { setFinView("overview"); setSheet(null); } }] : []),
                           { label:"Daily ledger",           on: onMoney && sheet?.type === "ledger",        go:() => setSheet({ type:"ledger" }) },
                           { label:"Day book",               on: onMoney && sheet?.type === "daybook",       go:() => setSheet({ type:"daybook" }) },
                           { label:"Pending from clients",   on: onMoney && sheet?.type === "receivables",   go:() => setSheet({ type:"receivables" }) },
