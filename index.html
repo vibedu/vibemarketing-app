@@ -5762,6 +5762,11 @@ function LedgerSheet({ db, onClose, onAddIncome, onAddExpense, onRemove, onOpenO
   const totIn = rows.filter(r => r.kind === "in").reduce((s, r) => s + r.amount, 0);
   const totOut = rows.filter(r => r.kind === "out").reduce((s, r) => s + r.amount, 0);
   const net = totIn - totOut;
+  // The running money position as of the period's end — opening balance plus
+  // every payment in, minus every expense and wage out. Same walk the dashboard
+  // "Bank balance" tile uses, so the statement here and the CRM tile always
+  // agree. (It's the whole-book position, not the filtered slice above.)
+  const closingBal = cashFlow(db, "1970-01-01", bounds.to).closing;
 
   const catValue = f.cat === "__other" ? f.customCat.trim() : f.cat;
   const ready = +f.amount > 0 && !!catValue;
@@ -5836,6 +5841,14 @@ function LedgerSheet({ db, onClose, onAddIncome, onAddExpense, onRemove, onOpenO
         {[["both", "In & out"], ["in", "In only"], ["out", "Out only"]].map(([k, lbl]) => <button key={k} className={"vz-chip " + (dir === k ? "c-blue" : "c-grey")} onClick={() => setDir(k)}>{lbl}</button>)}
         <span style={{ flex: 1 }} />
         {[["all", "All accounts"], ["cash", "Cash"], ["bank", "Bank"]].map(([k, lbl]) => <button key={k} className={"vz-chip " + (acct === k ? "c-blue" : "c-grey")} onClick={() => setAcct(k)}>{lbl}</button>)}
+      </div>
+
+      <div className="vz-card" style={{ marginTop: 10, marginBottom: 6, background: "#1E2A44", borderColor: "#1E2A44", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+        <div>
+          <div className="vz-eyebrow" style={{ margin: 0, color: "#AEB8CC" }}>Balance</div>
+          <div className="vz-meta" style={{ margin: 0, color: "#AEB8CC" }}>as of {dmy(bounds.to)} · opening + in − out</div>
+        </div>
+        <b style={{ fontSize: 22, color: closingBal >= 0 ? "#4ED38A" : "#FF6B6B" }}>{inr(closingBal)}</b>
       </div>
 
       <div className="vz-grid" style={{ marginTop: 10, marginBottom: 6 }}>
