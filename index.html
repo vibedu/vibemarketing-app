@@ -13180,6 +13180,22 @@ function VibeCRM() {
     return () => { clearTimeout(t); clearInterval(iv); window.removeEventListener("online", onBack); document.removeEventListener("visibilitychange", onBack); };
   }, [loaded, mode, db.adminToken]);
 
+  /* One-time self-heal for bank accounts: they ride the shared "money" record
+     (MONEY_SYNC_KEYS) so every login gets them, but accounts saved before that
+     was wired never made it into the record. On open, if this login holds MORE
+     accounts than the shared record, push its set up. The "more than" test means
+     a login that hasn't yet pulled the full set can never overwrite it with a
+     smaller one — only the device with the complete list heals the record. */
+  const bankHealRef = useRef(false);
+  useEffect(() => {
+    if (!loaded || mode !== "manager" || !db.adminToken || bankHealRef.current) return;
+    const arr = Array.isArray(db.settings && db.settings.bankAccounts) ? db.settings.bankAccounts : null;
+    if (!arr || !arr.length) return;
+    const money = (db.crmCfg || []).find(c => c.id === "money");
+    const inMoney = money && Array.isArray(money.bankAccounts) ? money.bankAccounts.length : 0;
+    if (arr.length > inMoney) { bankHealRef.current = true; setSetting("bankAccounts", arr); }
+  }, [loaded, mode, db.adminToken, db.crmCfg, db.settings]);
+
   /* Keep retrying anything the outbox is holding: on load, when the network
      comes back, and every couple of minutes while the app is open. */
   const [pending, setPending] = useState(0);
