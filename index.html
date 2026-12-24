@@ -5635,6 +5635,11 @@ function PaymentForm({ orders, vendors, paidOn, initOrderId, initKind, onSave, o
           {+f.tds > 0 && <button className="vz-chip c-grey" onClick={() => set({ ...f, tds: "" })}>No TDS</button>}
         </div>
       )}
+      {ord && due > 0 && (
+        <div className="vz-inline" style={{ marginBottom:8 }}>
+          <button className="vz-chip c-green" onClick={() => set({ ...f, amount: String(due), kind: "Final settlement" })}>Received in full · {inr(due)}</button>
+        </div>
+      )}
       {ord && <div className="vz-kv" style={{ borderBottom:"none" }}><span>Outstanding on this campaign</span><b className="vz-money">{inr(due)}</b></div>}
       {+f.tds > 0 && <div className="vz-kv" style={{ borderBottom:"none" }}>
         <span>Settles</span><b className="vz-money">{inr(settles)} <small style={{ fontWeight:400 }}>({inr(+f.amount || 0)} received + {inr(+f.tds)} TDS)</small></b>
@@ -11365,7 +11370,7 @@ function EndDateFixRow({ o, v, due, onSetEnd }) {
   );
 }
 
-function ReceivablesSheet({ db, paidOn, perm, onOpenOrder, onSend, onFollowup, onAddManual, onEditManual, onDeleteManual, onDeleteOrder, onSetEnd, onClose }) {
+function ReceivablesSheet({ db, paidOn, perm, onOpenOrder, onSend, onFollowup, onRecordPayment, onAddManual, onEditManual, onDeleteManual, onDeleteOrder, onSetEnd, onClose }) {
   const [view, setView] = useState("invoice");      // invoice (ledger-style table) | customer (grouped cards)
   const [delId, setDelId] = useState(null);         // row key awaiting a delete confirm (Super Admin)
   const [paidFrom, setPaidFrom] = useState("");     // Paid-on date range for the settled table
@@ -11487,6 +11492,9 @@ function ReceivablesSheet({ db, paidOn, perm, onOpenOrder, onSend, onFollowup, o
               </div>
             ) : (
               <div className="vz-inline" style={{ gap:8, marginBottom:8, flexWrap:"wrap" }}>
+                {perm && perm.money && onRecordPayment && (
+                  <button className="vz-chip c-green" onClick={() => onRecordPayment(x.o.id)}>Record payment</button>
+                )}
                 <button className={"vz-chip " + (dueIds.has(x.o.id) ? "c-red" : "c-blue")}
                   onClick={() => onFollowup(x)}>
                   {last ? "Log another follow-up" : "Log a follow-up"}
@@ -11529,6 +11537,7 @@ function ReceivablesSheet({ db, paidOn, perm, onOpenOrder, onSend, onFollowup, o
               <button className="vz-chip c-red" onClick={() => onDeleteManual && onDeleteManual(x.entry.id)}>Delete</button>
             </> : <>
               <button className="vz-chip c-blue" onClick={() => onOpenOrder(x.o.id)}>Open</button>
+              {perm && perm.money && onRecordPayment && <button className="vz-chip c-green" onClick={() => onRecordPayment(x.o.id)}>Record payment</button>}
               <button className={"vz-chip " + (dueIds.has(x.o.id) ? "c-red" : "c-grey")} onClick={() => onFollowup(x)}>{last ? "Follow-up +" : "Follow-up"}</button>
               {perm && perm.danger && onDeleteOrder && (delId === delKey
                 ? <button className="vz-chip c-red" onClick={() => { onDeleteOrder(x.o.id); setDelId(null); }}>Confirm</button>
@@ -17421,6 +17430,7 @@ function VibeCRM() {
           onOpenOrder={(id) => { setSheet(null); setOpenOrder(id); }}
           onSend={sendStatement}
           onFollowup={(row) => setSheet({ type:"followup", data:row })}
+          onRecordPayment={(id) => setSheet({ type:"payment", data:{ orderId:id, kind:"Part payment", back:"receivables" } })}
           onAddManual={() => setSheet({ type:"manualrcv" })}
           onEditManual={(e) => setSheet({ type:"manualrcv", data:e })}
           onDeleteManual={(id) => { drop("manualReceivables", id); setToast("Pending amount removed"); }}
@@ -17776,9 +17786,10 @@ function VibeCRM() {
       {sheet?.type === "payment" && (
         <PaymentForm orders={db.orders} vendors={db.vendors} paidOn={paidOn}
           initOrderId={sheet.data && sheet.data.orderId} initKind={sheet.data && sheet.data.kind}
-          onClose={() => setSheet(null)}
+          onClose={() => setSheet(sheet.data && sheet.data.back ? { type: sheet.data.back } : null)}
           onSave={(x) => {
-            put("payments", x); setSheet(null);
+            const back = sheet.data && sheet.data.back;
+            put("payments", x); setSheet(back ? { type: back } : null);
             // Whoever just recorded it has already seen the toast — mark it seen
             // so the receipt alert doesn't fire a second time on this device (it
             // still fires on everyone else's app when the payment syncs in).
