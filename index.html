@@ -9769,7 +9769,7 @@ function FuelCardsSheet({ db, vehOf, perm, balanceOnly, onAddCard, onEditCard, o
       {canManage && <button className="vz-btn alt" onClick={() => onAddCard()}>+ Add a card</button>}
       {balanceOnly && <div className="vz-meta" style={{ marginTop:2 }}>View only — add, recharge or edit cards in <b>Fleet → Petrol cards</b>.</div>}
 
-      <div className="vz-eyebrow">Recent recharges</div>
+      <div className="vz-eyebrow">Recent activity</div>
       {(db.fuelTxns || []).slice().sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, 12).map(t => {
         const card = (db.fuelCards || []).find(c => c.id === t.cardId);
         const veh = card ? vehOf(card.vehicleId) : null;
@@ -9802,7 +9802,7 @@ function FuelCardForm({ init, db, vehOf, onSave, onDelete, onClose }) {
         <F label="Company (optional)"><input value={f.label} onChange={u("label")} placeholder="Indian Oil, HP…" /></F>
       </div>
       <div className="vz-2">
-        <F label="Balance on it today ₹"><input type="number" value={f.balance} onChange={u("balance")} inputMode="numeric" /></F>
+        <F label="Balance on it today ₹"><input type="number" min="0" value={f.balance} onChange={u("balance")} inputMode="numeric" /></F>
         <F label="Usual van (optional)">
           <select value={f.vehicleId} onChange={u("vehicleId")}>
             <option value="">— not tied to a van —</option>
@@ -9814,7 +9814,7 @@ function FuelCardForm({ init, db, vehOf, onSave, onDelete, onClose }) {
         Cards are a shared pool — on the day sheet you pick which card a van is using that day. "Usual van" is just an optional default.
       </div>
       <button className="vz-btn" disabled={!numOk}
-        onClick={() => onSave({ ...f, id: f.id || uid(), number: String(f.number).trim(), balance: +f.balance || 0, balanceAt: today() })}>
+        onClick={() => onSave({ ...f, id: f.id || uid(), number: String(f.number).trim(), balance: Math.max(0, +f.balance || 0), balanceAt: today() })}>
         Save card
       </button>
       {init && <button className="vz-btn warn" onClick={() => { if (window.confirm("Remove this card? The recharges already recorded stay.")) onDelete(init.id); }}>Remove card</button>}
@@ -9841,7 +9841,7 @@ function FuelTxnForm({ card, vehOf, kind, onSave, onClose }) {
         </F>
         <F label="Date"><input type="date" value={date} onChange={e => setDate(e.target.value)} /></F>
       </div>
-      <button className="vz-btn" disabled={!(n > 0) && !(!recharge && amount !== "")}
+      <button className="vz-btn" disabled={!(n > 0) && !(!recharge && amount !== "" && n >= 0)}
         onClick={() => onSave({ id: uid(), cardId: card.id, date, type: recharge ? "recharge" : "reading",
                                 amount: recharge ? n : 0, balance: recharge ? cardBalance(card) + n : n })}>
         {recharge ? "Record recharge of " + inr(n) : "Set balance to " + inr(n)}
