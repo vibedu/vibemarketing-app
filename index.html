@@ -13182,19 +13182,24 @@ function VibeCRM() {
 
   /* One-time self-heal for bank accounts: they ride the shared "money" record
      (MONEY_SYNC_KEYS) so every login gets them, but accounts saved before that
-     was wired never made it into the record. On open, if this login holds MORE
-     accounts than the shared record, push its set up. The "more than" test means
-     a login that hasn't yet pulled the full set can never overwrite it with a
-     smaller one — only the device with the complete list heals the record. */
+     was wired never made it into the record. If this login holds MORE accounts
+     than the shared record, push its set up. The "more than" test means a login
+     with fewer accounts can never overwrite the record with a smaller set.
+     ⚠ Only run AFTER the first full sync has completed (syncState.at): until
+     then the local copy of the shared record is pre-reconcile, so a login that
+     opens with a partial list could race ahead and clobber the real set before
+     ever pulling it. Waiting for one pull means `inMoney` reflects the true
+     shared record, so only a device that genuinely has more ever writes. */
   const bankHealRef = useRef(false);
   useEffect(() => {
     if (!loaded || mode !== "manager" || !db.adminToken || bankHealRef.current) return;
+    if (!syncState.at) return;   // wait for the first pull to reconcile the shared record
     const arr = Array.isArray(db.settings && db.settings.bankAccounts) ? db.settings.bankAccounts : null;
     if (!arr || !arr.length) return;
     const money = (db.crmCfg || []).find(c => c.id === "money");
     const inMoney = money && Array.isArray(money.bankAccounts) ? money.bankAccounts.length : 0;
     if (arr.length > inMoney) { bankHealRef.current = true; setSetting("bankAccounts", arr); }
-  }, [loaded, mode, db.adminToken, db.crmCfg, db.settings]);
+  }, [loaded, mode, db.adminToken, db.crmCfg, db.settings, syncState.at]);
 
   /* Keep retrying anything the outbox is holding: on load, when the network
      comes back, and every couple of minutes while the app is open. */
