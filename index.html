@@ -9689,7 +9689,8 @@ function GstSheet({ db, vendorOf, onClose }) {
 /* ---------------------------- petrol cards ----------------------------
    The first job of the morning: which van's card is empty. Sorted lowest
    first, because that is the order she works down. */
-function FuelCardsSheet({ db, vehOf, perm, onAddCard, onEditCard, onRecharge, onBalance, onSetThreshold, onClose }) {
+function FuelCardsSheet({ db, vehOf, perm, balanceOnly, onAddCard, onEditCard, onRecharge, onBalance, onSetThreshold, onClose }) {
+  const canManage = perm.money && !balanceOnly;
   const cards = cardsToWatch(db);
   const low = cards.filter(c => cardLow(c, db.settings));
   const threshold = +((db.settings || {}).fuelLow) || LOW_FUEL_DEFAULT;
@@ -9701,12 +9702,12 @@ function FuelCardsSheet({ db, vehOf, perm, onAddCard, onEditCard, onRecharge, on
   const [thresholdVal, setThresholdVal] = useState(String(threshold));
 
   return (
-    <Sheet title="Petrol cards" onClose={onClose}>
+    <Sheet title={balanceOnly ? "Petrol card balances" : "Petrol cards"} onClose={onClose}>
       <div className="vz-grid" style={{ marginBottom:6 }}>
         <div className="vz-stat"><i>Need a recharge</i>
           <b style={{ fontSize:18, color: low.length ? "#E5484D" : "#178951" }}>{low.length}</b>
           <small>of {cards.length} card{cards.length === 1 ? "" : "s"} · under {inr(threshold)}</small>
-          {perm.money && !editingThreshold && (
+          {canManage && !editingThreshold && (
             <button className="vz-link" style={{ padding:"4px 0 0", textAlign:"left" }} onClick={() => { setThresholdVal(String(threshold)); setEditingThreshold(true); }}>Edit</button>
           )}
           {editingThreshold && (
@@ -9754,7 +9755,7 @@ function FuelCardsSheet({ db, vehOf, perm, onAddCard, onEditCard, onRecharge, on
                 {isLow && <Chip c="c-red">recharge</Chip>}
               </div>
             </div>
-            {perm.money && (
+            {canManage && (
               <div className="vz-inline" style={{ marginTop:9, flexWrap:"wrap" }}>
                 <button className="vz-chip c-green" onClick={() => onRecharge(c)}>Recharge</button>
                 <button className="vz-chip c-blue" onClick={() => onBalance(c)}>Balance today</button>
@@ -9765,7 +9766,8 @@ function FuelCardsSheet({ db, vehOf, perm, onAddCard, onEditCard, onRecharge, on
         );
       })}
 
-      {perm.money && <button className="vz-btn alt" onClick={() => onAddCard()}>+ Add a card</button>}
+      {canManage && <button className="vz-btn alt" onClick={() => onAddCard()}>+ Add a card</button>}
+      {balanceOnly && <div className="vz-meta" style={{ marginTop:2 }}>View only — add, recharge or edit cards in <b>Fleet → Petrol cards</b>.</div>}
 
       <div className="vz-eyebrow">Recent recharges</div>
       {(db.fuelTxns || []).slice().sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, 12).map(t => {
@@ -15306,7 +15308,7 @@ function VibeCRM() {
         {fieldView === "ops" ? (
           <>
             <div className="vz-eyebrow">Drivers &amp; licences</div>
-            <div className="vz-meta" style={{ marginTop:0 }}>Each driver with their licence front &amp; back. On the day sheet you pick the driver and see their licence status. Petrol cards are managed in Finance → Petrol cards.</div>
+            <div className="vz-meta" style={{ marginTop:0 }}>Each driver with their licence front &amp; back. On the day sheet you pick the driver and see their licence status. Petrol cards are managed in Fleet → Petrol cards.</div>
             {(db.drivers || []).filter(d => String(d.active) !== "0").length === 0 && <Empty head="No drivers yet" sub="Add each driver with their licence front &amp; back." />}
             {(db.drivers || []).filter(d => String(d.active) !== "0").map(d => {
               const hasPhotos = (d.dlFrontId || d.dlFrontUrl) && (d.dlBackId || d.dlBackUrl);
@@ -15454,6 +15456,10 @@ function VibeCRM() {
           Papers{stats.alerts.length ? " (" + stats.alerts.length + ")" : ""}
         </button>
       </div>
+
+      <button className="vz-btn alt" style={{ marginTop:0 }} onClick={() => setSheet({ type:"fuel" })}>
+        {"\u26FD Petrol cards"}{(db.fuelCards || []).length ? " · " + inr((db.fuelCards || []).reduce((s, c) => s + cardBalance(c), 0)) + " on " + (db.fuelCards || []).length + " card" + ((db.fuelCards || []).length === 1 ? "" : "s") : " · add a card"}
+      </button>
 
       {fleetView === "vehicles" && db.vehicles.length > 0 && (
         <div className="vz-card">
@@ -16035,6 +16041,19 @@ function VibeCRM() {
           );
         })()}
 
+        {/* Petrol card balances — a read-only view in Finance; cards are added
+            and recharged in Fleet. */}
+        {(db.fuelCards || []).length > 0 && (
+          <button className="vz-card vz-tapcard" style={{ width:"100%", textAlign:"left", display:"flex", justifyContent:"space-between", alignItems:"baseline", gap:12, cursor:"pointer" }}
+            onClick={() => setSheet({ type:"fuel", balanceOnly:true })}>
+            <span>
+              <span className="vz-eyebrow" style={{ marginTop:0 }}>Petrol card balances</span>
+              <small style={{ display:"block", color:"var(--muted)" }}>{(db.fuelCards || []).length} card{(db.fuelCards || []).length === 1 ? "" : "s"}{lowCards.length ? " · " + lowCards.length + " low" : ""} · view only</small>
+            </span>
+            <b className="vz-money" style={{ color: lowCards.length ? "#B4262A" : "var(--ink)" }}>{inr((db.fuelCards || []).reduce((s, c) => s + cardBalance(c), 0))}</b>
+          </button>
+        )}
+
         {/* The morning's work, before anything else: which cards are empty and
             who has to be called back today. */}
         {(lowCards.length > 0 || callsDue.length > 0) && (
@@ -16042,7 +16061,7 @@ function VibeCRM() {
             <div className="vz-eyebrow" style={{ marginTop:0 }}>Today</div>
             {lowCards.length > 0 && (
               <button className="vz-kv vz-tapcard" style={{ display:"flex", justifyContent:"space-between", alignItems:"baseline", width:"100%", textAlign:"left", background:"transparent", border:0, padding:"6px 0", gap:12 }}
-                onClick={() => setSheet({ type:"fuel" })}>
+                onClick={() => setSheet({ type:"fuel", balanceOnly:true })}>
                 <span>{lowCards.length} petrol card{lowCards.length === 1 ? "" : "s"} need a recharge</span>
                 <b style={{ color:"#B4262A" }}>{lowCards.map(c => (vehOf(c.vehicleId) || {}).plate).filter(Boolean).slice(0, 3).join(", ")}</b>
               </button>
@@ -17484,7 +17503,7 @@ function VibeCRM() {
           onSave={(x) => { put("followups", x); setSheet({ type:"receivables" }); setToast("Follow-up saved"); }} />
       )}
       {sheet?.type === "fuel" && (
-        <FuelCardsSheet db={db} vehOf={vehOf} perm={perm} onClose={() => setSheet(null)}
+        <FuelCardsSheet db={db} vehOf={vehOf} perm={perm} balanceOnly={sheet.balanceOnly} onClose={() => setSheet(null)}
           onAddCard={() => setSheet({ type:"fuelcard" })}
           onEditCard={(c) => setSheet({ type:"fuelcard", data:c })}
           onRecharge={(c) => setSheet({ type:"fueltxn", data:c, kind:"recharge" })}
