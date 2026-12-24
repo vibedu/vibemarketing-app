@@ -5595,11 +5595,18 @@ function StaffForm({ init, initRates, vehicles, onSave, onDelete, onClose }) {
   );
 }
 
-function PaymentForm({ orders, vendors, paidOn, initOrderId, initKind, onSave, onClose }) {
+function PaymentForm({ orders, vendors, paidOn, initOrderId, initKind, initDue, onSave, onClose }) {
   const [f, set] = useState({ orderId: initOrderId || orders[0]?.id || "", date: today(), amount:"", mode:"UPI", kind: initKind || "Advance", ref:"", tds:"" });
   const u = (k) => (e) => set({ ...f, [k]: e.target.value });
   const ord = orders.find(o => o.id === f.orderId);
-  const due = ord ? Math.max(0, orderMath(ord).total - (paidOn ? paidOn(ord.id) : 0)) : 0;
+  // When opened from the receivables list, trust the outstanding it passed in —
+  // that is the true invoiced balance (invoice total − paid − credit notes),
+  // which can differ from the campaign's own line-total. Fall back to the
+  // campaign math for every other entry point, and whenever the user switches
+  // the campaign away from the one the figure was for.
+  const due = (initDue != null && f.orderId === initOrderId)
+    ? Math.max(0, initDue)
+    : (ord ? Math.max(0, orderMath(ord).total - (paidOn ? paidOn(ord.id) : 0)) : 0);
   const settles = (+f.amount || 0) + (+f.tds || 0);
   const over = settles > due && due >= 0 && ord;
   // 194C on advertising is 2% of the taxable value for a company, 1% for an
@@ -11493,7 +11500,7 @@ function ReceivablesSheet({ db, paidOn, perm, onOpenOrder, onSend, onFollowup, o
             ) : (
               <div className="vz-inline" style={{ gap:8, marginBottom:8, flexWrap:"wrap" }}>
                 {perm && perm.money && onRecordPayment && (
-                  <button className="vz-chip c-green" onClick={() => onRecordPayment(x.o.id)}>Record payment</button>
+                  <button className="vz-chip c-green" onClick={() => onRecordPayment(x.o.id, dueByOrder[x.o.id] != null ? dueByOrder[x.o.id] : x.due)}>Record payment</button>
                 )}
                 <button className={"vz-chip " + (dueIds.has(x.o.id) ? "c-red" : "c-blue")}
                   onClick={() => onFollowup(x)}>
@@ -11537,7 +11544,7 @@ function ReceivablesSheet({ db, paidOn, perm, onOpenOrder, onSend, onFollowup, o
               <button className="vz-chip c-red" onClick={() => onDeleteManual && onDeleteManual(x.entry.id)}>Delete</button>
             </> : <>
               <button className="vz-chip c-blue" onClick={() => onOpenOrder(x.o.id)}>Open</button>
-              {perm && perm.money && onRecordPayment && <button className="vz-chip c-green" onClick={() => onRecordPayment(x.o.id)}>Record payment</button>}
+              {perm && perm.money && onRecordPayment && <button className="vz-chip c-green" onClick={() => onRecordPayment(x.o.id, dueByOrder[x.o.id] != null ? dueByOrder[x.o.id] : x.due)}>Record payment</button>}
               <button className={"vz-chip " + (dueIds.has(x.o.id) ? "c-red" : "c-grey")} onClick={() => onFollowup(x)}>{last ? "Follow-up +" : "Follow-up"}</button>
               {perm && perm.danger && onDeleteOrder && (delId === delKey
                 ? <button className="vz-chip c-red" onClick={() => { onDeleteOrder(x.o.id); setDelId(null); }}>Confirm</button>
@@ -17430,7 +17437,7 @@ function VibeCRM() {
           onOpenOrder={(id) => { setSheet(null); setOpenOrder(id); }}
           onSend={sendStatement}
           onFollowup={(row) => setSheet({ type:"followup", data:row })}
-          onRecordPayment={(id) => setSheet({ type:"payment", data:{ orderId:id, kind:"Part payment", back:"receivables" } })}
+          onRecordPayment={(id, due) => setSheet({ type:"payment", data:{ orderId:id, kind:"Part payment", back:"receivables", due } })}
           onAddManual={() => setSheet({ type:"manualrcv" })}
           onEditManual={(e) => setSheet({ type:"manualrcv", data:e })}
           onDeleteManual={(id) => { drop("manualReceivables", id); setToast("Pending amount removed"); }}
@@ -17786,6 +17793,7 @@ function VibeCRM() {
       {sheet?.type === "payment" && (
         <PaymentForm orders={db.orders} vendors={db.vendors} paidOn={paidOn}
           initOrderId={sheet.data && sheet.data.orderId} initKind={sheet.data && sheet.data.kind}
+          initDue={sheet.data && sheet.data.due}
           onClose={() => setSheet(sheet.data && sheet.data.back ? { type: sheet.data.back } : null)}
           onSave={(x) => {
             const back = sheet.data && sheet.data.back;
