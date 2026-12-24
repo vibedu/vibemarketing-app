@@ -9033,7 +9033,7 @@ function PayFailsSheet({ db, onDismiss, onOpenOrder, onClose }) {
    paid vs still pending. Read-only: it reads the same day-sheet logs the tile
    counts, so the list length matches the tile. Rent-outs are money, not a
    campaign van, so they're left out here (they show under On rent). */
-function VansOutSheet({ db, date, onOpenOrder, onClose }) {
+function VansOutSheet({ db, date, onOpenOrder, onAssign, onNewCampaign, onClose }) {
   const d = String(date || today()).slice(0, 10);
   const vehById = (id) => (db.vehicles || []).find(v => v.id === id) || {};
   const clientName = (id) => ((db.vendors || []).find(c => c.id === id) || {}).name || "";
@@ -9056,6 +9056,12 @@ function VansOutSheet({ db, date, onOpenOrder, onClose }) {
     }
     return { l, v, o, driverId, clientId, total, paid, days, span, win };
   });
+
+  // Campaigns offered on an ad-hoc row's "Add campaign" dropdown — newest first,
+  // each labelled with its client so the right one is easy to spot.
+  const campaignOpts = (db.orders || []).slice()
+    .sort((a, b) => String(b.created || "").localeCompare(String(a.created || "")))
+    .map(o => ({ id: o.id, label: (o.title || "Campaign") + " \u00B7 " + (clientName(o.vendorId) || "no client") }));
 
   return (
     <div className="vz-scrim" onClick={onClose}>
@@ -9090,7 +9096,17 @@ function VansOutSheet({ db, date, onOpenOrder, onClose }) {
                       <td style={{ fontWeight:700 }}>{v.plate || "Van"}</td>
                       <td>{clientId ? clientName(clientId) : "\u2014"}</td>
                       <td>{drvName(driverId) || <span style={{ color:"#B4262A" }}>not set</span>}</td>
-                      <td style={o ? { color:"#2C6FD1", fontWeight:600 } : { color:"var(--muted)" }}>{o ? (o.title || "Campaign") : "ad-hoc (no campaign)"}</td>
+                      <td style={o ? { color:"#2C6FD1", fontWeight:600 } : undefined}>
+                        {o ? (o.title || "Campaign") : (
+                          <select value="" style={{ maxWidth:200, fontSize:12 }}
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={(e) => { const val = e.target.value; if (val === "__new") onNewCampaign && onNewCampaign(l); else if (val) onAssign && onAssign(l, val); }}>
+                            <option value="">{"ad-hoc \u2014 + add campaign\u2026"}</option>
+                            {campaignOpts.map(c => <option key={c.id} value={c.id}>{c.label}</option>)}
+                            <option value="__new">{"\u002B New campaign\u2026"}</option>
+                          </select>
+                        )}
+                      </td>
                       <td style={{ whiteSpace:"nowrap" }}>{dayCell}</td>
                       <td className="num" style={{ color: o ? "#178951" : "var(--muted)", fontWeight:600 }}>{o ? inr(paid) : "\u2014"}</td>
                       <td className="num" style={{ color: !o ? "var(--muted)" : pending > 0 ? "#E5484D" : "#178951", fontWeight:600 }}>{o ? (pending > 0 ? inr(pending) : "Paid") : "\u2014"}</td>
@@ -17367,7 +17383,13 @@ function VibeCRM() {
       })()}
       {sheet?.type === "vansout" && (
         <VansOutSheet db={db} date={sheet.date} onClose={() => setSheet(null)}
-          onOpenOrder={(id) => { setSheet(null); setOpenOrder(id); }} />
+          onOpenOrder={(id) => { setSheet(null); setOpenOrder(id); }}
+          onAssign={(log, orderId) => {
+            const o = (db.orders || []).find(x => x.id === orderId);
+            put("kmLogs", { ...log, orderId, clientId: (o && o.vendorId) || log.clientId });
+            setToast("Campaign linked");
+          }}
+          onNewCampaign={(log) => { setSheet({ type: "order", presetVendorId: log.clientId || "", linkKmLogId: log.id }); }} />
       )}
       {sheet?.type === "vansrent" && (
         <VansRentSheet db={db} date={sheet.date} onClose={() => setSheet(null)} />
@@ -17633,6 +17655,12 @@ function VibeCRM() {
             const recH = withHistory("order", sheet.data, rec);
             put("orders", recH);
             syncPricingApproval(recH);
+            // Created from an ad-hoc van row in "Vans on the road": tie that van's
+            // day log to this brand-new campaign so it stops showing as ad-hoc.
+            if (sheet.linkKmLogId) {
+              const kl = (db.kmLogs || []).find(x => x.id === sheet.linkKmLogId);
+              if (kl) put("kmLogs", { ...kl, orderId: recH.id, clientId: recH.vendorId || kl.clientId });
+            }
             setSheet(null);
             // The proper document, not a text message: this used to fire the
             // plain-text version automatically while the actual formatted PDF
