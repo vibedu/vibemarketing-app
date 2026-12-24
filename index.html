@@ -978,7 +978,7 @@ const mergeDocOverride = (o, kind) => {
   if (!d || !d.use) return o;
   const out = { ...o };
   DOC_OVERRIDE_FIELDS.forEach(k => { if (d[k] !== undefined) out[k] = d[k]; });
-  if (kind === "proforma") { if (d.date) out.piDate = d.date; if (d.number) out.piNo = d.number; }
+  if (kind === "proforma") { if (d.date) out.piDate = d.date; if (d.number) out.piNo = d.number; if (d.bankAcctId !== undefined) out.bankAcctId = d.bankAcctId; }
   if (kind === "invoice")  { if (d.date) out.invDate = d.date; if (d.number) out.invNo = d.number; if (d.gst !== undefined) out.gst = d.gst; if (d.bankAcctId !== undefined) out.bankAcctId = d.bankAcctId; }
   if (d.terms != null && String(d.terms).trim() !== "") out._docTerms = d.terms;
   return out;
@@ -4466,7 +4466,7 @@ function DocEditSheet({ kind, order, settings = {}, canEditNumber = true, onSave
       igst: base.igst, gst: isInv ? (prior && prior.gst !== undefined ? prior.gst : !!order.gst) : order.gst,
       extraItems: (Array.isArray(base.extraItems) ? base.extraItems : []).map(x => ({ ...x })),
       terms: (prior && prior.terms != null) ? prior.terms : (settings.invTerms || ""),
-      bankAcctId: isInv ? ((prior && prior.bankAcctId) || order.bankAcctId || (defaultBankAccount(settings) || {}).id || "") : "",
+      bankAcctId: (prior && prior.bankAcctId) || order.bankAcctId || (defaultBankAccount(settings) || {}).id || "",
     };
   };
   const [f, set] = useState(seed);
@@ -4497,7 +4497,8 @@ function DocEditSheet({ kind, order, settings = {}, canEditNumber = true, onSave
       outRate: f.outRate, outKm: f.outKm, kmRate: f.kmRate, extraKm: f.extraKm, shortageKm: f.shortageKm,
       igst: f.igst, extraItems: extra, terms: f.terms, editedAt: new Date().toISOString(),
     };
-    if (isInv) { doc.gst = f.gst; doc.bankAcctId = f.bankAcctId || ""; }
+    doc.bankAcctId = f.bankAcctId || "";
+    if (isInv) { doc.gst = f.gst; }
     onSave(doc);
   };
   return (
@@ -4518,8 +4519,8 @@ function DocEditSheet({ kind, order, settings = {}, canEditNumber = true, onSave
           </div>
         </F>
       )}
-      {isInv && bankAccountsOf(settings).length > 1 && (
-        <F label="Bank account on this invoice">
+      {bankAccountsOf(settings).length > 1 && (
+        <F label={"Bank account on this " + label}>
           <select value={f.bankAcctId || ""} onChange={e => set({ ...f, bankAcctId: e.target.value })}>
             {bankAccountsOf(settings).map(a => (
               <option key={a.id} value={a.id}>{(a.label || a.bankName || "Account") + (a.bankAcNo ? " · " + a.bankAcNo : "")}</option>
@@ -4565,6 +4566,7 @@ function OrderForm({ init, vendors, settings = {}, onSave, onClose, presetVendor
     // Left blank on purpose: every quotation states the standing rate anyway,
     // so this is only filled in to quote one customer something different.
     outRate: "",
+    bankAcctId: (defaultBankAccount(settings) || {}).id || "",
   });
   const u = (k) => (e) => set({ ...f, [k]: e.target.value });
   // Money and counts can't be negative, and an advance over 100% would ask for
@@ -4792,6 +4794,15 @@ function OrderForm({ init, vendors, settings = {}, onSave, onClose, presetVendor
       )}
 
       <label className="vz-check"><input type="checkbox" checked={!!f.gst} onChange={(e) => set({ ...f, gst: e.target.checked })} />Add GST @ 18%</label>
+      {bankAccountsOf(settings).length > 1 && (
+        <F label="Bank account on the quotation, proforma & invoice">
+          <select value={f.bankAcctId || (defaultBankAccount(settings) || {}).id || ""} onChange={e => set({ ...f, bankAcctId: e.target.value })}>
+            {bankAccountsOf(settings).map(a => (
+              <option key={a.id} value={a.id}>{(a.label || a.bankName || "Account") + (a.bankAcNo ? " · " + a.bankAcNo : "")}</option>
+            ))}
+          </select>
+        </F>
+      )}
       <div className="vz-card" style={{ background:"#FAFBFC" }}>
         <div className="vz-kv"><span>Duration</span><b>{m.days ? m.days + " days" : "—"}</b></div>
         <div className="vz-kv"><span>Display charges</span><b className="vz-money">{inr(m.base)}</b></div>
