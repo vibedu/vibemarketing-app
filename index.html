@@ -15455,11 +15455,10 @@ function VibeCRM() {
         <button data-on={fleetView === "docs" ? "1" : "0"} onClick={() => setFleetView("docs")}>
           Papers{stats.alerts.length ? " (" + stats.alerts.length + ")" : ""}
         </button>
+        <button data-on={sheet && sheet.type === "fuel" ? "1" : "0"} onClick={() => setSheet({ type:"fuel" })}>
+          Petrol cards{(db.fuelCards || []).length ? " (" + (db.fuelCards || []).length + ")" : ""}
+        </button>
       </div>
-
-      <button className="vz-btn alt" style={{ marginTop:0 }} onClick={() => setSheet({ type:"fuel" })}>
-        {"\u26FD Petrol cards"}{(db.fuelCards || []).length ? " · " + inr((db.fuelCards || []).reduce((s, c) => s + cardBalance(c), 0)) + " on " + (db.fuelCards || []).length + " card" + ((db.fuelCards || []).length === 1 ? "" : "s") : " · add a card"}
-      </button>
 
       {fleetView === "vehicles" && db.vehicles.length > 0 && (
         <div className="vz-card">
