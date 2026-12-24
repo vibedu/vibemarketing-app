@@ -5960,7 +5960,7 @@ function LedgerSheet({ db, onClose, onAddIncome, onAddExpense, onRemove, onOpenO
     "Campaign payment", "Advance from customer", "Other income",
     "Interest received", "Capital introduced", "Refund received"]);
   const OUT_CATS = EXPENSE_CATS;
-  const [f, setF] = useState({ date: today(), type: "in", cat: INCOME_CATS[0], customCat: "", amount: "", mode: "Cash", note: "", extra: "" });
+  const [f, setF] = useState({ date: today(), type: "in", cat: INCOME_CATS[0], customCat: "", amount: "", mode: "Cash", bank: "", note: "", extra: "" });
   const [preset, setPreset] = useState("month");
   const [range, setRange] = useState({ from: "", to: "" });
   const [acct, setAcct] = useState("all");
@@ -5972,6 +5972,11 @@ function LedgerSheet({ db, onClose, onAddIncome, onAddExpense, onRemove, onOpenO
   const modes = f.type === "in" ? ["Cash", "Bank transfer", "UPI", "Cheque"] : ["Cash", "Petty cash", "UPI", "Bank transfer", "Card", "Cheque"];
   const uf = (k) => (e) => setF({ ...f, [k]: e.target.value });
   const switchType = (t) => setF({ ...f, type: t, cat: (t === "in" ? INCOME_CATS : OUT_CATS)[0], customCat: "", mode: "Cash", extra: "" });
+  // Which of Vibe Marketing's own bank accounts a bank-transfer entry landed in /
+  // went out of, so the ledger shows the bank (and the Excel export carries it).
+  const bankAccts = bankAccountsOf(db.settings);
+  const defBankId = (defaultBankAccount(db.settings) || {}).id || "";
+  const bankNameOf = (id) => { const a = id && bankAccountById(db.settings, id); return a ? (a.bankName || a.label || "") : ""; };
 
   const bounds = (() => {
     const t = today();
@@ -5993,21 +5998,21 @@ function LedgerSheet({ db, onClose, onAddIncome, onAddExpense, onRemove, onOpenO
     const manual = !p.orderId || p.ledgerIncome;
     all.push({ id: "p_" + p.id, recId: p.id, coll: "payments", kind: "in",
       date: String(p.date || "").slice(0, 10), amount: +p.amount || 0, tds: +p.tds || 0, gst: 0,
-      account: p.mode || "—", category: manual ? (p.cat || "Other income") : "Campaign payment",
+      account: p.mode || "—", bank: bankNameOf(p.bankAcctId), category: manual ? (p.cat || "Other income") : "Campaign payment",
       narration: manual ? (p.note || "") : (((o && o.title) || "") + (v ? " · " + v.name : "")),
       auto: !manual, source: manual ? "manual" : "campaign", orderId: p.orderId || "" });
   });
   (db.expenses || []).forEach(e => {
     all.push({ id: "e_" + e.id, recId: e.id, coll: "expenses", kind: "out",
       date: String(e.date || "").slice(0, 10), amount: +e.amount || 0, tds: 0, gst: +e.gstPaid || 0,
-      account: e.mode || "—", category: e.cat || "Other", narration: e.note || "",
+      account: e.mode || "—", bank: bankNameOf(e.bankAcctId), category: e.cat || "Other", narration: e.note || "",
       auto: false, source: "expense", orderId: e.orderId || "" });
   });
   (db.payruns || []).forEach(p => {
     if (p.status !== "paid" || !p.paidOn) return;
     all.push({ id: "pr_" + p.id, recId: p.id, coll: "payruns", kind: "out",
       date: String(p.paidOn).slice(0, 10), amount: +p.total || 0, tds: 0, gst: 0,
-      account: p.mode || "—", category: "Salaries & wages", narration: "Payroll · week ending " + dmy(p.weekEnd),
+      account: p.mode || "—", bank: bankNameOf(p.bankAcctId), category: "Salaries & wages", narration: "Payroll · week ending " + dmy(p.weekEnd),
       auto: true, source: "payroll", orderId: "" });
   });
 
@@ -6028,12 +6033,14 @@ function LedgerSheet({ db, onClose, onAddIncome, onAddExpense, onRemove, onOpenO
   const save = () => {
     const amt = Math.round(+f.amount || 0);
     if (amt <= 0 || !catValue) return;
+    // Record which bank only for a bank transfer; other modes carry no bank.
+    const bankId = f.mode === "Bank transfer" ? (f.bank || defBankId) : "";
     let ok;
     if (f.type === "in") {
       ok = onAddIncome({ id: uid(), orderId: null, ledgerIncome: true, date: f.date, amount: amt,
-        mode: f.mode, cat: catValue, note: f.note || "", ref: "", tds: Math.round(+f.extra || 0) });
+        mode: f.mode, bankAcctId: bankId, cat: catValue, note: f.note || "", ref: "", tds: Math.round(+f.extra || 0) });
     } else {
-      ok = onAddExpense({ id: uid(), date: f.date, amount: amt, mode: f.mode, cat: catValue,
+      ok = onAddExpense({ id: uid(), date: f.date, amount: amt, mode: f.mode, bankAcctId: bankId, cat: catValue,
         note: f.note || "", gstPaid: Math.round(+f.extra || 0), vehicleId: "", orderId: "", supplierId: "" });
     }
     if (ok !== false) setF({ ...f, amount: "", note: "", extra: "", customCat: "", cat: cats[0] });
@@ -6070,6 +6077,11 @@ function LedgerSheet({ db, onClose, onAddIncome, onAddExpense, onRemove, onOpenO
           <F label="Category"><select value={f.cat} onChange={uf("cat")}>{cats.map(c => <option key={c} value={c}>{c}</option>)}<option value="__other">Other (type below)…</option></select></F>
           <F label={f.type === "in" ? "Received in" : "Paid from"}><select value={f.mode} onChange={uf("mode")}>{modes.map(m => <option key={m}>{m}</option>)}</select></F>
         </div>
+        {f.mode === "Bank transfer" && bankAccts.length > 0 && (
+          <F label="Which bank"><select value={f.bank || defBankId} onChange={uf("bank")}>
+            {bankAccts.map(a => <option key={a.id} value={a.id}>{(a.label || a.bankName || "Account") + (a.bankAcNo ? " · " + a.bankAcNo : "")}</option>)}
+          </select></F>
+        )}
         {f.cat === "__other" && <F label="New category"><input value={f.customCat} onChange={uf("customCat")} placeholder="type the category" /></F>}
         <F label={f.type === "in" ? "TDS the customer kept back ₹ (optional)" : "GST in it ₹ (only with a tax invoice)"}>
           <input type="number" value={f.extra} onChange={uf("extra")} inputMode="numeric" placeholder="0" />
@@ -6116,9 +6128,9 @@ function LedgerSheet({ db, onClose, onAddIncome, onAddExpense, onRemove, onOpenO
         <div className="vz-eyebrow" style={{ margin: 0 }}>Entries <span className="vz-chip c-grey" style={{ marginLeft: 4 }}>{rows.length} entr{rows.length === 1 ? "y" : "ies"}</span></div>
         {rows.length > 0 && (
           <button className="vz-chip c-blue" onClick={() => {
-            const head = ["Date", "Type", "Category", "Amount", "GST / TDS", "Account", "Narration", "Source"];
+            const head = ["Date", "Type", "Category", "Amount", "GST / TDS", "Account", "Bank", "Narration", "Source"];
             const body = rows.map(r => [r.date, r.kind === "in" ? "In" : "Out", r.category, r.amount,
-              r.gst > 0 ? r.gst : r.tds > 0 ? r.tds : "", r.account, r.narration, r.auto ? "auto" : "manual"]);
+              r.gst > 0 ? r.gst : r.tds > 0 ? r.tds : "", r.account, r.bank || "", r.narration, r.auto ? "auto" : "manual"]);
             downloadCsv("daily-ledger_" + bounds.from + "_to_" + bounds.to + ".csv", [head, ...body]);
           }}>⬇ Export Excel</button>
         )}
@@ -6130,7 +6142,7 @@ function LedgerSheet({ db, onClose, onAddIncome, onAddExpense, onRemove, onOpenO
           <table className="vz-ltable">
             <thead><tr>
               <th>Date</th><th>Type</th><th>Category</th><th className="num">Amount</th>
-              <th className="num">GST / TDS</th><th>Account</th><th>Narration</th><th></th>
+              <th className="num">GST / TDS</th><th>Account</th><th>Bank</th><th>Narration</th><th></th>
             </tr></thead>
             <tbody>
               {rows.map(r => (
@@ -6141,6 +6153,7 @@ function LedgerSheet({ db, onClose, onAddIncome, onAddExpense, onRemove, onOpenO
                   <td className="num" style={{ color: r.kind === "in" ? "#178951" : "#E5484D", fontWeight: 700 }}>{r.kind === "in" ? "+" : "−"}{inr(r.amount)}</td>
                   <td className="num" style={{ color: "#8593AE" }}>{r.gst > 0 ? inr(r.gst) : r.tds > 0 ? inr(r.tds) : "—"}</td>
                   <td style={{ whiteSpace: "nowrap", color: "#5A6579" }}>{r.account}</td>
+                  <td style={{ whiteSpace: "nowrap", color: "#5A6579" }}>{r.bank || "—"}</td>
                   <td style={{ color: "#5A6579", minWidth: 160 }}>{r.narration || "—"}</td>
                   <td className="num">
                     {r.source === "campaign" && r.orderId && <button className="vz-chip c-blue" onClick={() => onOpenOrder(r.orderId)}>Open</button>}
