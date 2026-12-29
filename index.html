@@ -410,6 +410,20 @@ const CSS = `
 .vz-subnote .vz-meta { margin:0; line-height:1.5; }
 @media (max-width:900px) { .vz-cols3 { grid-template-columns:1fr 1fr; } }
 @media (max-width:620px) { .vz-cols3 { grid-template-columns:1fr; } }
+/* Stacked settings cards (Invoicing, Automation, Money, Admin) below the identity row. */
+.vz-scard { grid-column:1 / -1; position:relative; overflow:hidden; background:var(--card); border:1px solid var(--line); border-radius:14px; padding:20px 20px 10px; margin-bottom:16px; box-shadow:0 1px 3px rgba(18,25,42,.05); display:grid; grid-template-columns:repeat(auto-fill, minmax(240px, 1fr)); gap:0 24px; align-items:start; }
+.vz-scard::before { content:""; position:absolute; top:0; left:0; right:0; height:3px; background:var(--muted); }
+.vz-scard.inv::before { background:var(--ink); }
+.vz-scard.auto::before { background:var(--orange); }
+.vz-scard.money::before { background:var(--green); }
+.vz-scard.admin::before { background:var(--red); }
+.vz-scard > * { grid-column:1 / -1; }
+.vz-scard > .vz-f { grid-column:auto; max-width:none; }
+.vz-scard > .vz-f:has(textarea) { grid-column:1 / -1; }
+.vz-scard .vz-2 { display:contents; }
+.vz-scard .vz-f { max-width:none; }
+.vz-scard-h { grid-column:1 / -1; font-size:13px; letter-spacing:1.4px; text-transform:uppercase; font-weight:800; color:var(--ink); padding-bottom:12px; margin-bottom:14px; border-bottom:1px solid var(--line); }
+.vz-scard > .vz-eyebrow:first-of-type { margin-top:0; }
 .vz-btn { width:100%; background:var(--ink); color:#fff; padding:14px; border-radius:11px; font-weight:700; font-size:15px; margin-top:6px; }
 .vz-btn.alt { background:#EDEFF3; color:var(--ink); }
 .vz-btn.warn { background:var(--red); color:#fff; }
@@ -16666,6 +16680,8 @@ function VibeCRM() {
         </div>
       </div>
 
+      <div className="vz-scard inv">
+      <div className="vz-scard-h">Invoicing</div>
       <div className="vz-eyebrow">Invoice numbers</div>
       <F label="GST tax-invoice prefix"><input value={db.settings.invGstPrefix ?? "VM/GI/"} onChange={e => setSetting("invGstPrefix", e.target.value)} placeholder="VM/GI/" /></F>
       <F label="Next GST tax-invoice number"><input type="number" inputMode="numeric" min="1" value={db.settings.invGstNext || 1} onChange={e => setSetting("invGstNext", Math.max(1, Math.floor(+e.target.value || 1)))} /></F>
@@ -16694,7 +16710,10 @@ function VibeCRM() {
         <label>Remind customer after (days unconfirmed)</label>
         <input type="number" value={db.settings.remindDays} onChange={e => setSetting("remindDays", +e.target.value)} inputMode="numeric" />
       </div>
+      </div>
 
+      <div className="vz-scard auto">
+      <div className="vz-scard-h">Automation &amp; alerts</div>
       <div className="vz-eyebrow">Payment discipline</div>
       <div className="vz-meta" style={{ marginTop:0 }}>
         50% advance before a campaign's vehicles go out, the remaining 50% by its own midpoint —
@@ -16800,10 +16819,10 @@ function VibeCRM() {
         A friendly "your campaign ends on … — shall we continue?" to the customer, so running campaigns don't quietly lapse. Extending a campaign resets its end date, so a later stint earns a fresh nudge.
       </div>
 
-      <div className="vz-eyebrow">Business details</div>
-      <F label="Company name"><input value={db.settings.company || ""} onChange={e => setSetting("company", e.target.value)} /></F>
-      <F label="Your GSTIN"><input value={db.settings.gstin || ""} onChange={e => setSetting("gstin", e.target.value)} /></F>
+      </div>
 
+      <div className="vz-scard money">
+      <div className="vz-scard-h">Money</div>
       {perm.money && (
         <>
           <div className="vz-eyebrow">Opening balance</div>
@@ -16837,34 +16856,6 @@ function VibeCRM() {
           </div>
         </>
       )}
-
-      <div className="vz-eyebrow">Backup to server</div>
-      <div className="vz-card">
-        <div className="vz-row">
-          <div style={{ minWidth:0 }}>
-            <div className="vz-title">
-              {syncState.error ? "Not backed up" : db.lastSync ? "Customers &amp; campaigns are backed up" : "Not backed up yet"}
-            </div>
-            <div className="vz-meta">
-              {syncState.busy ? "Syncing…"
-                : syncState.error ? syncState.error
-                : db.lastSync ? "Last synced " + clock(db.lastSync) + " · " + dmy(db.lastSync)
-                : "Run the first sync to copy this phone's records to the server."}
-            </div>
-          </div>
-          <Chip c={syncState.error ? "c-red" : db.lastSync ? "c-green" : "c-yellow"}>
-            {syncState.error ? "Error" : db.lastSync ? "On" : "Off"}
-          </Chip>
-        </div>
-        <div className="vz-kv" style={{ marginTop:8 }}>
-          <span>Records mirrored</span>
-          <b>{Object.keys(SYNC_KEYS).reduce((sum, k) => sum + (db[k] || []).length, 0)}</b>
-        </div>
-        <div className="vz-meta">Customers, campaigns, payments, vehicles, expenses and payroll records. Settings, photos, workshop jobs and renewal history stay on this device.</div>
-        <button className="vz-btn alt" style={{ marginTop:10 }} disabled={syncState.busy} onClick={() => runSync()}>
-          {syncState.busy ? "Syncing…" : "Sync now"}
-        </button>
-      </div>
 
       <div className="vz-eyebrow">Online payments (Razorpay)</div>
       <div className="vz-card">
@@ -16904,6 +16895,38 @@ function VibeCRM() {
             )}
           </>
         )}
+      </div>
+
+      </div>
+
+      <div className="vz-scard admin">
+      <div className="vz-scard-h">Admin &amp; security</div>
+      <div className="vz-eyebrow">Backup to server</div>
+      <div className="vz-card">
+        <div className="vz-row">
+          <div style={{ minWidth:0 }}>
+            <div className="vz-title">
+              {syncState.error ? "Not backed up" : db.lastSync ? "Customers &amp; campaigns are backed up" : "Not backed up yet"}
+            </div>
+            <div className="vz-meta">
+              {syncState.busy ? "Syncing…"
+                : syncState.error ? syncState.error
+                : db.lastSync ? "Last synced " + clock(db.lastSync) + " · " + dmy(db.lastSync)
+                : "Run the first sync to copy this phone's records to the server."}
+            </div>
+          </div>
+          <Chip c={syncState.error ? "c-red" : db.lastSync ? "c-green" : "c-yellow"}>
+            {syncState.error ? "Error" : db.lastSync ? "On" : "Off"}
+          </Chip>
+        </div>
+        <div className="vz-kv" style={{ marginTop:8 }}>
+          <span>Records mirrored</span>
+          <b>{Object.keys(SYNC_KEYS).reduce((sum, k) => sum + (db[k] || []).length, 0)}</b>
+        </div>
+        <div className="vz-meta">Customers, campaigns, payments, vehicles, expenses and payroll records. Settings, photos, workshop jobs and renewal history stay on this device.</div>
+        <button className="vz-btn alt" style={{ marginTop:10 }} disabled={syncState.busy} onClick={() => runSync()}>
+          {syncState.busy ? "Syncing…" : "Sync now"}
+        </button>
       </div>
 
       <div className="vz-eyebrow">Admin password</div>
@@ -16993,6 +17016,7 @@ function VibeCRM() {
           setTimeout(() => runSync(), 400);
         }}>Erase all records</button>
       </>}
+      </div>
       </div>
     </Sheet>
   );
