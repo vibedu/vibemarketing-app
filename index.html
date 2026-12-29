@@ -13976,6 +13976,7 @@ function VibeCRM() {
   const [invAsk, setInvAsk] = useState(null); // "how far did it run?" before an invoice
   const [killOrder, setKillOrder] = useState(null); // campaign pending delete confirmation
   const [killClient, setKillClient] = useState(null); // client pending delete confirmation (id)
+  const [killPay, setKillPay] = useState(null); // payment pending delete confirmation (id)
   // Delete a campaign with an in-app confirm (window.confirm is dead in the app
   // webview). Same guards as before: payments must be cleared first and a filed
   // GST period can't be disturbed.
@@ -16162,8 +16163,14 @@ function VibeCRM() {
                 <div><div className="vz-title">{v ? v.name : "—"}</div><div className="vz-meta">{p.kind} · {p.mode} · {dmy(p.date)}{p.ref ? " · " + p.ref : ""}</div></div>
                 <div style={{ textAlign:"right" }}>
                   <div className="vz-money" style={{ color:"#178951" }}>{inr(p.amount)}</div>
-                  {perm.del && <button className="vz-chip c-red" style={{ marginTop:6 }}
-                    onClick={() => { if (window.confirm("Delete this payment entry?")) { drop("payments", p.id); setToast("Payment deleted"); } }}>Delete</button>}
+                  {perm.del && (killPay === p.id ? (
+                    <div className="vz-inline" style={{ marginTop:6, justifyContent:"flex-end", flexWrap:"wrap" }}>
+                      <button className="vz-chip c-red" onClick={() => { drop("payments", p.id); logAudit("Payment deleted", "payment", p.id, (v ? v.name : "") + " · " + inr(p.amount)); setKillPay(null); setToast("Payment deleted"); }}>Confirm delete</button>
+                      <button className="vz-chip c-grey" onClick={() => setKillPay(null)}>Cancel</button>
+                    </div>
+                  ) : (
+                    <button className="vz-chip c-red" style={{ marginTop:6 }} onClick={() => setKillPay(p.id)}>Delete</button>
+                  ))}
                 </div>
               </div>
             </div>
