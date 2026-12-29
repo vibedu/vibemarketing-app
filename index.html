@@ -6075,7 +6075,7 @@ function LedgerSheet({ db, onClose, onAddIncome, onAddExpense, onRemove, onOpenO
 
   const acctOk = (m) => acct === "all" || (acct === "cash" ? modeLedger(m) === LEDGERS.cash : modeLedger(m) === LEDGERS.bank);
   const rows = all.filter(r => r.date && r.date >= bounds.from && r.date <= bounds.to && acctOk(r.account) && (dir === "both" || dir === r.kind))
-    .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : (a.ts < b.ts ? 1 : a.ts > b.ts ? -1 : 0)));
+    .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0)));
   const totIn = rows.filter(r => r.kind === "in").reduce((s, r) => s + r.amount, 0);
   const totOut = rows.filter(r => r.kind === "out").reduce((s, r) => s + r.amount, 0);
   const net = totIn - totOut;
