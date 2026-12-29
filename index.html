@@ -6021,7 +6021,7 @@ function LedgerImport({ incomeCats, outCats, onAddIncome, onAddExpense, onDone }
   );
 }
 
-function LedgerSheet({ db, onClose, onAddIncome, onAddExpense, onRemove, onOpenOrder }) {
+function LedgerSheet({ db, onClose, onAddIncome, onAddExpense, onRemove, onSetBank, onOpenOrder }) {
   const INCOME_CATS = ((db.settings && db.settings.ledgerIncomeCats) || [
     "Campaign payment", "Advance from customer", "Other income",
     "Interest received", "Capital introduced", "Refund received"]);
@@ -6064,7 +6064,7 @@ function LedgerSheet({ db, onClose, onAddIncome, onAddExpense, onRemove, onOpenO
     const manual = !p.orderId || p.ledgerIncome;
     all.push({ id: "p_" + p.id, recId: p.id, coll: "payments", kind: "in", ts: p.updatedAt || p.date || "",
       date: String(p.date || "").slice(0, 10), amount: +p.amount || 0, tds: +p.tds || 0, gst: 0,
-      account: p.mode || "—", bank: bankNameOf(p.bankAcctId), category: manual ? (p.cat || "Other income") : "Campaign payment",
+      account: p.mode || "—", bankAcctId: p.bankAcctId || "", bank: bankNameOf(p.bankAcctId), category: manual ? (p.cat || "Other income") : "Campaign payment",
       narration: manual ? (p.note || "") : (((o && o.title) || "") + (v ? " · " + v.name : "")),
       auto: !manual, source: manual ? "manual" : "campaign", orderId: p.orderId || "" });
   });
@@ -6078,7 +6078,7 @@ function LedgerSheet({ db, onClose, onAddIncome, onAddExpense, onRemove, onOpenO
     if (p.status !== "paid" || !p.paidOn) return;
     all.push({ id: "pr_" + p.id, recId: p.id, coll: "payruns", kind: "out", ts: p.updatedAt || p.paidOn || "",
       date: String(p.paidOn).slice(0, 10), amount: +p.total || 0, tds: 0, gst: 0,
-      account: p.mode || "—", bank: bankNameOf(p.bankAcctId), category: "Salaries & wages", narration: "Payroll · week ending " + dmy(p.weekEnd),
+      account: p.mode || "—", bankAcctId: p.bankAcctId || "", bank: bankNameOf(p.bankAcctId), category: "Salaries & wages", narration: "Payroll · week ending " + dmy(p.weekEnd),
       auto: true, source: "payroll", orderId: "" });
   });
 
@@ -6219,7 +6219,15 @@ function LedgerSheet({ db, onClose, onAddIncome, onAddExpense, onRemove, onOpenO
                   <td className="num" style={{ color: r.kind === "in" ? "#178951" : "#E5484D", fontWeight: 700 }}>{r.kind === "in" ? "+" : "−"}{inr(r.amount)}</td>
                   <td className="num" style={{ color: "#8593AE" }}>{r.gst > 0 ? inr(r.gst) : r.tds > 0 ? inr(r.tds) : "—"}</td>
                   <td style={{ whiteSpace: "nowrap", color: "#5A6579" }}>{r.account}</td>
-                  <td style={{ whiteSpace: "nowrap", color: "#5A6579" }}>{r.bank || "—"}</td>
+                  <td style={{ whiteSpace: "nowrap", color: "#5A6579" }}>
+                    {r.auto && onSetBank && bankAccts.length > 0 && modeLedger(r.account) === LEDGERS.bank
+                      ? <select value={r.bankAcctId || ""} onChange={e => onSetBank(r.coll, r.recId, e.target.value)}
+                          style={{ fontSize: 12, padding: "2px 4px", border: "1px solid var(--line)", borderRadius: 6, background: "#fff", color: "#12192A", maxWidth: 150 }}>
+                          <option value="">— pick account —</option>
+                          {bankAccts.map(a => <option key={a.id} value={a.id}>{a.bankName || a.label || "Account"}</option>)}
+                        </select>
+                      : (r.bank || "—")}
+                  </td>
                   <td style={{ color: "#5A6579", minWidth: 160 }}>{r.narration || "—"}</td>
                   <td className="num">
                     {r.source === "campaign" && r.orderId && <button className="vz-chip c-blue" onClick={() => onOpenOrder(r.orderId)}>Open</button>}
@@ -17959,6 +17967,12 @@ function VibeCRM() {
             put("expenses", x); setToast("Entry saved"); return true;
           }}
           onRemove={(coll, id) => { drop(coll, id); setToast("Entry removed"); }}
+          onSetBank={(coll, id, bankAcctId) => {
+            const rec = (db[coll] || []).find(x => x.id === id);
+            if (!rec) return;
+            put(coll, { ...rec, bankAcctId });
+            setToast(bankAcctId ? "Bank updated" : "Bank cleared");
+          }}
           onOpenOrder={(id) => { setSheet(null); setOpenOrder(id); }} />
       )}
       {sheet?.type === "job" && <JobForm vehicles={db.vehicles} onClose={() => setSheet(null)} onSave={saveFleetJob} />}
