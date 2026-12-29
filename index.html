@@ -397,6 +397,12 @@ const CSS = `
 .vz-settingsgrid > * { grid-column:1 / -1; }
 .vz-settingsgrid > .vz-f { grid-column:auto; }
 .vz-settingsgrid > .vz-f:has(textarea) { grid-column:1 / -1; }
+/* Identity row: Main, Business and Banks side by side in three columns. */
+.vz-cols3 { grid-column:1 / -1; display:grid; grid-template-columns:repeat(3, 1fr); gap:0 26px; align-items:start; margin-bottom:6px; }
+.vz-cols3 .vz-col { min-width:0; }
+.vz-cols3 .vz-col .vz-f { max-width:none; }
+@media (max-width:900px) { .vz-cols3 { grid-template-columns:1fr 1fr; } }
+@media (max-width:620px) { .vz-cols3 { grid-template-columns:1fr; } }
 .vz-btn { width:100%; background:var(--ink); color:#fff; padding:14px; border-radius:11px; font-weight:700; font-size:15px; margin-top:6px; }
 .vz-btn.alt { background:#EDEFF3; color:var(--ink); }
 .vz-btn.warn { background:var(--red); color:#fff; }
@@ -16611,41 +16617,45 @@ function VibeCRM() {
   const Settings = () => (
     <Sheet title="Automation & settings" onClose={() => setSheet(null)}>
       <div className="vz-formgrid vz-settingsgrid">
-      <div className="vz-eyebrow" style={{ marginTop:0 }}>Who the app sends as</div>
-      <div className="vz-card" style={{ background:"#FAFBFC" }}>
-        <div className="vz-meta" style={{ marginTop:0 }}>
-          Quotations, invoices, payment links, greetings and reminders all go out in this name,
-          and this number is printed on every document so customers have one place to reply.
+      <div className="vz-cols3">
+        <div className="vz-col">
+          <div className="vz-eyebrow" style={{ marginTop:0 }}>Main</div>
+          <div className="vz-card" style={{ background:"#FAFBFC" }}>
+            <div className="vz-meta" style={{ marginTop:0 }}>
+              Quotations, invoices, payment links, greetings and reminders all go out in this name,
+              and this number is printed on every document so customers have one place to reply.
+            </div>
+          </div>
+          <F label="Contact name"><input value={db.settings.contactName || ""} onChange={e => setSetting("contactName", e.target.value)} placeholder="Raj Mohan" /></F>
+          <F label="WhatsApp / mobile"><input value={db.settings.contactPhone || ""} onChange={e => setSetting("contactPhone", e.target.value)} inputMode="tel" placeholder="9150070422" /></F>
+          <F label="Email"><input value={db.settings.contactEmail || ""} onChange={e => setSetting("contactEmail", e.target.value)} inputMode="email" placeholder="name@example.com" /></F>
+        </div>
+
+        <div className="vz-col">
+          <div className="vz-eyebrow" style={{ marginTop:0 }}>Business</div>
+          <F label="Business name"><input value={db.settings.company || ""} onChange={e => setSetting("company", e.target.value)} /></F>
+          <F label="GSTIN"><input value={db.settings.gstin || ""} onChange={e => setSetting("gstin", e.target.value)} /></F>
+          <F label="Address"><textarea rows={2} value={db.settings.address || ""} onChange={e => setSetting("address", e.target.value)} /></F>
+          <F label="Phone"><input value={db.settings.bizPhone || ""} onChange={e => setSetting("bizPhone", e.target.value)} /></F>
+          <F label="Website"><input value={db.settings.website || ""} onChange={e => setSetting("website", e.target.value)} /></F>
+          <F label="Email"><input value={db.settings.bizEmail || ""} onChange={e => setSetting("bizEmail", e.target.value)} /></F>
+        </div>
+
+        <div className="vz-col">
+          <div className="vz-eyebrow" style={{ marginTop:0 }}>Banks</div>
+          <div className="vz-meta" style={{ marginTop:-4, marginBottom:8 }}>
+            Add one or more Vibe Marketing accounts. The <b>default</b> prints on documents;
+            when raising a tax invoice you can pick which account to show.
+          </div>
+          <BankAccounts accounts={bankAccountsOf(db.settings)} onSave={list => {
+            setSetting("bankAccounts", list);
+            // Keep the legacy single-account fields in step with the default, so any
+            // older code path still reads the right account.
+            const def = list.find(a => a.isDefault) || list[0] || null;
+            BANK_FIELDS.forEach(f => setSetting(f, def ? (def[f] || "") : ""));
+          }} />
         </div>
       </div>
-      <F label="Contact name"><input value={db.settings.contactName || ""} onChange={e => setSetting("contactName", e.target.value)} placeholder="Raj Mohan" /></F>
-      <div className="vz-2">
-        <F label="WhatsApp / mobile"><input value={db.settings.contactPhone || ""} onChange={e => setSetting("contactPhone", e.target.value)} inputMode="tel" placeholder="9150070422" /></F>
-        <F label="Email"><input value={db.settings.contactEmail || ""} onChange={e => setSetting("contactEmail", e.target.value)} inputMode="email" placeholder="name@example.com" /></F>
-      </div>
-
-      <div className="vz-eyebrow">Business &amp; GST (on invoices)</div>
-      <F label="Business name"><input value={db.settings.company || ""} onChange={e => setSetting("company", e.target.value)} /></F>
-      <F label="GSTIN"><input value={db.settings.gstin || ""} onChange={e => setSetting("gstin", e.target.value)} /></F>
-      <F label="Address"><textarea rows={2} value={db.settings.address || ""} onChange={e => setSetting("address", e.target.value)} /></F>
-      <div className="vz-2">
-        <F label="Phone"><input value={db.settings.bizPhone || ""} onChange={e => setSetting("bizPhone", e.target.value)} /></F>
-        <F label="Website"><input value={db.settings.website || ""} onChange={e => setSetting("website", e.target.value)} /></F>
-      </div>
-      <F label="Email"><input value={db.settings.bizEmail || ""} onChange={e => setSetting("bizEmail", e.target.value)} /></F>
-
-      <div className="vz-eyebrow">Bank accounts (on invoices)</div>
-      <div className="vz-meta" style={{ marginTop:-4, marginBottom:8 }}>
-        Add one or more Vibe Marketing accounts. The <b>default</b> prints on documents;
-        when raising a tax invoice you can pick which account to show.
-      </div>
-      <BankAccounts accounts={bankAccountsOf(db.settings)} onSave={list => {
-        setSetting("bankAccounts", list);
-        // Keep the legacy single-account fields in step with the default, so any
-        // older code path still reads the right account.
-        const def = list.find(a => a.isDefault) || list[0] || null;
-        BANK_FIELDS.forEach(f => setSetting(f, def ? (def[f] || "") : ""));
-      }} />
 
       <div className="vz-eyebrow">Invoice numbers</div>
       <F label="GST tax-invoice prefix"><input value={db.settings.invGstPrefix ?? "VM/GI/"} onChange={e => setSetting("invGstPrefix", e.target.value)} placeholder="VM/GI/" /></F>
