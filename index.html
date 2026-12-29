@@ -397,10 +397,17 @@ const CSS = `
 .vz-settingsgrid > * { grid-column:1 / -1; }
 .vz-settingsgrid > .vz-f { grid-column:auto; }
 .vz-settingsgrid > .vz-f:has(textarea) { grid-column:1 / -1; }
-/* Identity row: Main, Business and Banks side by side in three columns. */
-.vz-cols3 { grid-column:1 / -1; display:grid; grid-template-columns:repeat(3, 1fr); gap:0 26px; align-items:start; margin-bottom:6px; }
-.vz-cols3 .vz-col { min-width:0; }
+/* Identity row: Main, Business and Banks as three side-by-side cards. */
+.vz-cols3 { grid-column:1 / -1; display:grid; grid-template-columns:repeat(3, 1fr); gap:20px; align-items:start; margin:2px 0 10px; }
+.vz-cols3 .vz-col { min-width:0; position:relative; overflow:hidden; background:var(--card); border:1px solid var(--line); border-radius:14px; padding:20px 20px 10px; box-shadow:0 1px 3px rgba(18,25,42,.05); }
+.vz-cols3 .vz-col::before { content:""; position:absolute; top:0; left:0; right:0; height:3px; background:var(--blue); }
+.vz-cols3 .vz-col:nth-child(2)::before { background:var(--ink); }
+.vz-cols3 .vz-col:nth-child(3)::before { background:var(--green); }
+.vz-cols3 .vz-col > .vz-eyebrow { margin:0 0 15px !important; padding-bottom:11px; font-size:12px; letter-spacing:1.5px; font-weight:800; color:var(--ink); border-bottom:1px solid var(--line); }
 .vz-cols3 .vz-col .vz-f { max-width:none; }
+.vz-cols3 .vz-col .vz-f:last-child { margin-bottom:6px; }
+.vz-subnote { background:#F6F8FC; border:1px solid #E8EDF6; border-radius:10px; padding:11px 13px; margin-bottom:14px; }
+.vz-subnote .vz-meta { margin:0; line-height:1.5; }
 @media (max-width:900px) { .vz-cols3 { grid-template-columns:1fr 1fr; } }
 @media (max-width:620px) { .vz-cols3 { grid-template-columns:1fr; } }
 .vz-btn { width:100%; background:var(--ink); color:#fff; padding:14px; border-radius:11px; font-weight:700; font-size:15px; margin-top:6px; }
@@ -16620,7 +16627,7 @@ function VibeCRM() {
       <div className="vz-cols3">
         <div className="vz-col">
           <div className="vz-eyebrow" style={{ marginTop:0 }}>Main</div>
-          <div className="vz-card" style={{ background:"#FAFBFC" }}>
+          <div className="vz-subnote">
             <div className="vz-meta" style={{ marginTop:0 }}>
               Quotations, invoices, payment links, greetings and reminders all go out in this name,
               and this number is printed on every document so customers have one place to reply.
@@ -16643,9 +16650,11 @@ function VibeCRM() {
 
         <div className="vz-col">
           <div className="vz-eyebrow" style={{ marginTop:0 }}>Banks</div>
-          <div className="vz-meta" style={{ marginTop:-4, marginBottom:8 }}>
-            Add one or more Vibe Marketing accounts. The <b>default</b> prints on documents;
-            when raising a tax invoice you can pick which account to show.
+          <div className="vz-subnote">
+            <div className="vz-meta" style={{ marginTop:0 }}>
+              Add one or more Vibe Marketing accounts. The <b>default</b> prints on documents;
+              when raising a tax invoice you can pick which account to show.
+            </div>
           </div>
           <BankAccounts accounts={bankAccountsOf(db.settings)} onSave={list => {
             setSetting("bankAccounts", list);
