@@ -390,6 +390,11 @@ const CSS = `
 .vz-formgrid .vz-2 { display:contents; }
 .vz-formgrid > .vz-meta { grid-column:1 / -1; margin-bottom:8px; }
 .vz-sheet .vz-formgrid .vz-f { max-width:none; }
+/* Settings page: fill the width with the plain fields flowing into columns,
+   while section headers, cards, toggles, buttons and textareas span the row. */
+.vz-settingsgrid > * { grid-column:1 / -1; }
+.vz-settingsgrid > .vz-f { grid-column:auto; }
+.vz-settingsgrid > .vz-f:has(textarea) { grid-column:1 / -1; }
 .vz-btn { width:100%; background:var(--ink); color:#fff; padding:14px; border-radius:11px; font-weight:700; font-size:15px; margin-top:6px; }
 .vz-btn.alt { background:#EDEFF3; color:var(--ink); }
 .vz-btn.warn { background:var(--red); color:#fff; }
@@ -16603,6 +16608,7 @@ function VibeCRM() {
   /* ---------------- settings ---------------- */
   const Settings = () => (
     <Sheet title="Automation & settings" onClose={() => setSheet(null)}>
+      <div className="vz-formgrid vz-settingsgrid">
       <div className="vz-eyebrow" style={{ marginTop:0 }}>Account</div>
       <button className="vz-btn alt" onClick={signOut}>Log out</button>
 
@@ -16969,6 +16975,7 @@ function VibeCRM() {
           setTimeout(() => runSync(), 400);
         }}>Erase all records</button>
       </>}
+      </div>
     </Sheet>
   );
 
