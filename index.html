@@ -5640,8 +5640,8 @@ function StaffForm({ init, initRates, vehicles, onSave, onDelete, onClose }) {
   );
 }
 
-function PaymentForm({ orders, vendors, paidOn, initOrderId, initKind, initDue, onSave, onClose }) {
-  const [f, set] = useState({ orderId: initOrderId || orders[0]?.id || "", date: today(), amount:"", mode:"UPI", kind: initKind || "Advance", ref:"", tds:"" });
+function PaymentForm({ orders, vendors, paidOn, settings, initOrderId, initKind, initDue, onSave, onClose }) {
+  const [f, set] = useState({ orderId: initOrderId || orders[0]?.id || "", date: today(), amount:"", mode:"UPI", kind: initKind || "Advance", ref:"", tds:"", bankAcctId: (defaultBankAccount(settings) || {}).id || "" });
   const u = (k) => (e) => set({ ...f, [k]: e.target.value });
   const ord = orders.find(o => o.id === f.orderId);
   // When opened from the receivables list, trust the outstanding it passed in —
@@ -5676,6 +5676,15 @@ function PaymentForm({ orders, vendors, paidOn, initOrderId, initKind, initDue, 
         <F label="Type"><select value={f.kind} onChange={u("kind")}>{["Advance","Part payment","Final settlement"].map(k => <option key={k}>{k}</option>)}</select></F>
         <F label="Mode"><select value={f.mode} onChange={u("mode")}>{["UPI","Cash","Bank transfer","Cheque"].map(k => <option key={k}>{k}</option>)}</select></F>
       </div>
+      {f.mode !== "Cash" && bankAccountsOf(settings).length > 0 && (
+        <F label="Into which account">
+          <select value={f.bankAcctId || ""} onChange={u("bankAcctId")}>
+            {bankAccountsOf(settings).map(a => (
+              <option key={a.id} value={a.id}>{(a.label || a.bankName || "Account") + (a.bankAcNo ? " · " + a.bankAcNo : "")}</option>
+            ))}
+          </select>
+        </F>
+      )}
       <F label="Reference / UTR"><input value={f.ref} onChange={u("ref")} /></F>
       <F label="TDS deducted by the customer ₹">
         <input type="number" value={f.tds} onChange={u("tds")} inputMode="numeric" placeholder="0 — most customers pay in full" />
@@ -5700,7 +5709,7 @@ function PaymentForm({ orders, vendors, paidOn, initOrderId, initKind, initDue, 
         This settles more than the {inr(due)} outstanding — the campaign will show as overpaid.
       </div>}
       <button className="vz-btn" disabled={!(+f.amount > 0)}
-        onClick={() => { if (+f.amount > 0) onSave({ ...f, id: uid(), amount: +f.amount, tds: +f.tds || 0 }); }}>Save payment</button>
+        onClick={() => { if (+f.amount > 0) onSave({ ...f, id: uid(), amount: +f.amount, tds: +f.tds || 0, bankAcctId: f.mode === "Cash" ? "" : (f.bankAcctId || "") }); }}>Save payment</button>
     </Sheet>
   );
 }
@@ -17926,7 +17935,7 @@ function VibeCRM() {
           onClose={() => setSheet(null)} />
       )}
       {sheet?.type === "payment" && (
-        <PaymentForm orders={db.orders} vendors={db.vendors} paidOn={paidOn}
+        <PaymentForm orders={db.orders} vendors={db.vendors} paidOn={paidOn} settings={db.settings}
           initOrderId={sheet.data && sheet.data.orderId} initKind={sheet.data && sheet.data.kind}
           initDue={sheet.data && sheet.data.due}
           onClose={() => setSheet(sheet.data && sheet.data.back ? { type: sheet.data.back } : null)}
