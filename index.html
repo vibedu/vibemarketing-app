@@ -13977,6 +13977,7 @@ function VibeCRM() {
   const [killOrder, setKillOrder] = useState(null); // campaign pending delete confirmation
   const [killClient, setKillClient] = useState(null); // client pending delete confirmation (id)
   const [killPay, setKillPay] = useState(null); // payment pending delete confirmation (id)
+  const [killProof, setKillProof] = useState(null); // field photo pending delete confirmation (id)
   // Delete a campaign with an in-app confirm (window.confirm is dead in the app
   // webview). Same guards as before: payments must be cleared first and a filed
   // GST period can't be disturbed.
@@ -15422,6 +15423,18 @@ function VibeCRM() {
                       <div className="vz-inline" style={{ flexWrap:"wrap" }}>
                         {!p.sentVendor && <button className="vz-chip c-blue" onClick={() => sendProof(p, "vendor")}>Send customer</button>}
                         {!p.sentManager && <button className="vz-chip c-yellow" onClick={() => sendProof(p, "manager")}>Manager</button>}
+                        {perm.del && (killProof === p.id ? (
+                          <>
+                            <button className="vz-chip c-red" onClick={() => {
+                              // remember it, or the 15-second pull would put it straight back
+                              setDb(d => ({ ...d, hiddenProofs: [...(d.hiddenProofs || []).filter(x => x !== p.id), p.id].slice(-3000) }));
+                              drop("proofs", p.id); logAudit("Photo deleted", "proof", p.id, head); setKillProof(null); setToast("Photo deleted");
+                            }}>Confirm delete</button>
+                            <button className="vz-chip c-grey" onClick={() => setKillProof(null)}>Cancel</button>
+                          </>
+                        ) : (
+                          <button className="vz-chip c-red" onClick={() => setKillProof(p.id)}>Delete</button>
+                        ))}
                       </div>
                     </div>
                   </div>
@@ -17129,7 +17142,7 @@ function VibeCRM() {
         </div>
       )}
       {mode === "manager" && !adminGated && (() => {
-        const navIcon = (k) => ICONS[k === "vendors" ? "vendor" : k === "orders" ? "order" : k === "leads" ? "user" : k === "suppliers" ? "supplier" : k === "sales" ? "trendUp" : k];
+        const navIcon = (k) => ICONS[k === "vendors" ? "vendor" : k === "orders" ? "order" : k === "leads" ? "user" : k === "suppliers" ? "supplier" : k === "sales" ? "trendUp" : k === "settings" ? "gear" : k];
         const navGroups = [
           { items: [{ k:"home", l:"Home", show: perm.tabs.includes("home") }] },
           { title:"Marketing", items: [
@@ -17152,6 +17165,9 @@ function VibeCRM() {
           { items: [
             { k:"reports", l:"Reports", show: perm.users },
           ] },
+          { items: [
+            { k:"settings", l:"Settings", show: perm.settings },
+          ] },
         ];
         return (
         <nav className="vz-nav">
@@ -17163,7 +17179,7 @@ function VibeCRM() {
                 {g.title && <div className="vz-navgroup">{g.title}</div>}
                 {items.map(it => (
                   <React.Fragment key={it.k}>
-                    <button data-on={tab === it.k ? "1" : "0"} onClick={() => { setTab(it.k); setSheet(it.k === "money" ? (perm.users ? null : { type:"ledger" }) : null); setQ(""); }}>
+                    <button data-on={(it.k === "settings" ? sheet?.type === "settings" : tab === it.k) ? "1" : "0"} onClick={() => { if (it.k === "settings") { setSheet({ type:"settings" }); setQ(""); return; } setTab(it.k); setSheet(it.k === "money" ? (perm.users ? null : { type:"ledger" }) : null); setQ(""); }}>
                       <Icon d={navIcon(it.k)} /><span>{it.l}</span>
                     </button>
                     {it.k === "money" && (() => { const onMoney = tab === "money"; return (
