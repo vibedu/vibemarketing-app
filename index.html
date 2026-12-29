@@ -3148,7 +3148,7 @@ const seedData = () => {
 // Finance reports and ledgers fill the width ("wide"); forms sit in a centred
 // column so they don't pin to the left with empty space on a wide monitor; a few
 // tiny confirm-style dialogs stay a small centred card.
-const WIDE_SHEETS = new Set(["ledger","daybook","receivables","payables","pettycash","bankrecon","fuel","gst","attendance","creditnote","debitnote","forecast","pnl","profitability","vendor","supplier"]);
+const WIDE_SHEETS = new Set(["ledger","daybook","receivables","payables","pettycash","bankrecon","fuel","gst","attendance","creditnote","debitnote","forecast","pnl","profitability","vendor","supplier","settings"]);
 const COMPACT_SHEETS = new Set(["confirm"]);
 const sheetMode = (t) => (!t || COMPACT_SHEETS.has(t)) ? "" : WIDE_SHEETS.has(t) ? "wide" : "form";
 const FullSheetCtx = React.createContext("");
