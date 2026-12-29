@@ -17028,7 +17028,6 @@ function VibeCRM() {
                 {stats.alerts.length > 0 && <span className="vz-badge">{stats.alerts.length}</span>}
               </button>
             )}
-            {mode === "manager" && !adminGated && perm.settings && <button className="vz-gear" onClick={() => setSheet({ type:"settings" })}><Icon d={ICONS.gear} /></button>}
             {mode === "manager" && <button className="vz-logout" onClick={signOut} aria-label="Log out"><Icon d={ICONS.out} />Log out</button>}
           </div>
         </div>
